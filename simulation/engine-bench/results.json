@@ -1,0 +1,870 @@
+[
+  {
+    "name": "servo-desktop",
+    "probe": [
+      {
+        "phase": "home",
+        "originalBridge": false,
+        "inner": [
+          1440,
+          816
+        ],
+        "errors": [],
+        "mockedPosts": 0,
+        "title": true,
+        "cards": 7,
+        "wifiTabs": 0,
+        "monitor": false,
+        "sms": 0,
+        "settings": false,
+        "backdrop": false,
+        "animation": false,
+        "resize": true,
+        "intersection": false,
+        "hasSelector": false,
+        "grid": true
+      },
+      {
+        "phase": "switch",
+        "originalBridge": false,
+        "inner": [
+          1440,
+          816
+        ],
+        "errors": [],
+        "mockedPosts": 4,
+        "title": false,
+        "cards": 0,
+        "wifiTabs": 2,
+        "monitor": false,
+        "sms": 0,
+        "settings": true,
+        "backdrop": false,
+        "animation": false,
+        "resize": true,
+        "intersection": false,
+        "hasSelector": false,
+        "grid": true
+      },
+      {
+        "phase": "end",
+        "originalBridge": false,
+        "inner": [
+          1440,
+          816
+        ],
+        "errors": [],
+        "mockedPosts": 4,
+        "title": false,
+        "cards": 0,
+        "wifiTabs": 2,
+        "monitor": false,
+        "sms": 0,
+        "settings": true,
+        "backdrop": false,
+        "animation": false,
+        "resize": true,
+        "intersection": false,
+        "hasSelector": false,
+        "grid": true
+      }
+    ],
+    "requests": 111,
+    "samples": [
+      [
+        5,
+        1,
+        139.4,
+        265.22,
+        217.67
+      ],
+      [
+        7,
+        1,
+        139.58,
+        265.22,
+        217.86
+      ],
+      [
+        9,
+        1,
+        139.58,
+        265.22,
+        217.86
+      ],
+      [
+        11,
+        1,
+        139.71,
+        265.22,
+        217.98
+      ]
+    ],
+    "medianMiB": {
+      "uss": 139.58,
+      "commit": 265.22,
+      "rss": 217.86
+    },
+    "exitBeforeEnd": null
+  },
+  {
+    "name": "edge-desktop",
+    "probe": [
+      {
+        "phase": "home",
+        "originalBridge": true,
+        "inner": [
+          1440,
+          816
+        ],
+        "errors": [],
+        "mockedPosts": 0,
+        "title": true,
+        "cards": 7,
+        "wifiTabs": 0,
+        "monitor": false,
+        "sms": 0,
+        "settings": false,
+        "backdrop": true,
+        "animation": true,
+        "resize": true,
+        "intersection": true,
+        "hasSelector": true,
+        "grid": true
+      },
+      {
+        "phase": "switch",
+        "originalBridge": true,
+        "inner": [
+          1440,
+          816
+        ],
+        "errors": [],
+        "mockedPosts": 0,
+        "title": false,
+        "cards": 0,
+        "wifiTabs": 2,
+        "monitor": false,
+        "sms": 0,
+        "settings": true,
+        "backdrop": true,
+        "animation": true,
+        "resize": true,
+        "intersection": true,
+        "hasSelector": true,
+        "grid": true
+      },
+      {
+        "phase": "end",
+        "originalBridge": true,
+        "inner": [
+          1440,
+          816
+        ],
+        "errors": [],
+        "mockedPosts": 0,
+        "title": false,
+        "cards": 0,
+        "wifiTabs": 2,
+        "monitor": false,
+        "sms": 0,
+        "settings": true,
+        "backdrop": true,
+        "animation": true,
+        "resize": true,
+        "intersection": true,
+        "hasSelector": true,
+        "grid": true
+      }
+    ],
+    "requests": 85,
+    "samples": [
+      [
+        5,
+        7,
+        102.09,
+        285.41,
+        403.68
+      ],
+      [
+        7,
+        7,
+        101.02,
+        284.01,
+        402.51
+      ],
+      [
+        9,
+        7,
+        101.02,
+        284.01,
+        402.54
+      ],
+      [
+        11,
+        7,
+        101.11,
+        283.65,
+        402.74
+      ]
+    ],
+    "medianMiB": {
+      "uss": 101.06,
+      "commit": 284.01,
+      "rss": 402.64
+    },
+    "exitBeforeEnd": null,
+    "version": "159.0.4402.78"
+  },
+  {
+    "name": "servo-wifi",
+    "probe": [
+      {
+        "phase": "home",
+        "originalBridge": false,
+        "inner": [
+          450,
+          555
+        ],
+        "errors": [],
+        "mockedPosts": 1,
+        "title": true,
+        "cards": 0,
+        "wifiTabs": 16,
+        "monitor": true,
+        "sms": 2,
+        "settings": false,
+        "backdrop": false,
+        "animation": false,
+        "resize": true,
+        "intersection": false,
+        "hasSelector": false,
+        "grid": true
+      },
+      {
+        "phase": "switch",
+        "originalBridge": false,
+        "inner": [
+          450,
+          555
+        ],
+        "errors": [],
+        "mockedPosts": 2,
+        "title": true,
+        "cards": 0,
+        "wifiTabs": 16,
+        "monitor": true,
+        "sms": 5,
+        "settings": false,
+        "backdrop": false,
+        "animation": false,
+        "resize": true,
+        "intersection": false,
+        "hasSelector": false,
+        "grid": true
+      },
+      {
+        "phase": "end",
+        "originalBridge": false,
+        "inner": [
+          450,
+          555
+        ],
+        "errors": [],
+        "mockedPosts": 2,
+        "title": true,
+        "cards": 0,
+        "wifiTabs": 16,
+        "monitor": true,
+        "sms": 5,
+        "settings": false,
+        "backdrop": false,
+        "animation": false,
+        "resize": true,
+        "intersection": false,
+        "hasSelector": false,
+        "grid": true
+      }
+    ],
+    "requests": 19,
+    "samples": [
+      [
+        5,
+        1,
+        195.85,
+        277.42,
+        273.42
+      ],
+      [
+        7,
+        1,
+        193.84,
+        273.05,
+        271.41
+      ],
+      [
+        9,
+        1,
+        194.6,
+        275.11,
+        272.17
+      ],
+      [
+        11,
+        1,
+        194.89,
+        276.16,
+        272.46
+      ]
+    ],
+    "medianMiB": {
+      "uss": 194.75,
+      "commit": 275.63,
+      "rss": 272.31
+    },
+    "exitBeforeEnd": null
+  },
+  {
+    "name": "edge-wifi",
+    "probe": [
+      {
+        "phase": "home",
+        "originalBridge": true,
+        "inner": [
+          450,
+          555
+        ],
+        "errors": [],
+        "mockedPosts": 0,
+        "title": true,
+        "cards": 0,
+        "wifiTabs": 16,
+        "monitor": true,
+        "sms": 2,
+        "settings": false,
+        "backdrop": true,
+        "animation": true,
+        "resize": true,
+        "intersection": true,
+        "hasSelector": true,
+        "grid": true
+      },
+      {
+        "phase": "switch",
+        "originalBridge": true,
+        "inner": [
+          450,
+          555
+        ],
+        "errors": [],
+        "mockedPosts": 0,
+        "title": true,
+        "cards": 0,
+        "wifiTabs": 16,
+        "monitor": true,
+        "sms": 5,
+        "settings": false,
+        "backdrop": true,
+        "animation": true,
+        "resize": true,
+        "intersection": true,
+        "hasSelector": true,
+        "grid": true
+      },
+      {
+        "phase": "end",
+        "originalBridge": true,
+        "inner": [
+          450,
+          555
+        ],
+        "errors": [],
+        "mockedPosts": 0,
+        "title": true,
+        "cards": 0,
+        "wifiTabs": 16,
+        "monitor": true,
+        "sms": 5,
+        "settings": false,
+        "backdrop": true,
+        "animation": true,
+        "resize": true,
+        "intersection": true,
+        "hasSelector": true,
+        "grid": true
+      }
+    ],
+    "requests": 18,
+    "samples": [
+      [
+        5,
+        7,
+        124.87,
+        272.37,
+        427.3
+      ],
+      [
+        7,
+        7,
+        123.21,
+        267.87,
+        425.63
+      ],
+      [
+        9,
+        7,
+        123.07,
+        266.79,
+        425.5
+      ],
+      [
+        11,
+        7,
+        121.66,
+        243.2,
+        424.19
+      ]
+    ],
+    "medianMiB": {
+      "uss": 123.14,
+      "commit": 267.33,
+      "rss": 425.56
+    },
+    "exitBeforeEnd": null,
+    "version": "159.0.4402.78"
+  },
+  {
+    "name": "edge-desktop",
+    "probe": [
+      {
+        "phase": "home",
+        "originalBridge": true,
+        "inner": [
+          1440,
+          816
+        ],
+        "errors": [],
+        "mockedPosts": 0,
+        "title": true,
+        "cards": 7,
+        "wifiTabs": 0,
+        "monitor": false,
+        "sms": 0,
+        "settings": false,
+        "backdrop": true,
+        "animation": true,
+        "resize": true,
+        "intersection": true,
+        "hasSelector": true,
+        "grid": true
+      },
+      {
+        "phase": "switch",
+        "originalBridge": true,
+        "inner": [
+          1440,
+          816
+        ],
+        "errors": [],
+        "mockedPosts": 0,
+        "title": false,
+        "cards": 0,
+        "wifiTabs": 2,
+        "monitor": false,
+        "sms": 0,
+        "settings": true,
+        "backdrop": true,
+        "animation": true,
+        "resize": true,
+        "intersection": true,
+        "hasSelector": true,
+        "grid": true
+      },
+      {
+        "phase": "end",
+        "originalBridge": true,
+        "inner": [
+          1440,
+          816
+        ],
+        "errors": [],
+        "mockedPosts": 0,
+        "title": false,
+        "cards": 0,
+        "wifiTabs": 2,
+        "monitor": false,
+        "sms": 0,
+        "settings": true,
+        "backdrop": true,
+        "animation": true,
+        "resize": true,
+        "intersection": true,
+        "hasSelector": true,
+        "grid": true
+      }
+    ],
+    "requests": 85,
+    "samples": [
+      [
+        5,
+        7,
+        102.93,
+        288.02,
+        404.56
+      ],
+      [
+        7,
+        7,
+        101.18,
+        285.97,
+        402.71
+      ],
+      [
+        9,
+        7,
+        101.18,
+        285.97,
+        402.74
+      ],
+      [
+        11,
+        7,
+        101.34,
+        285.7,
+        403.01
+      ]
+    ],
+    "medianMiB": {
+      "uss": 101.26,
+      "commit": 285.97,
+      "rss": 402.88
+    },
+    "exitBeforeEnd": null,
+    "version": "159.0.4402.78"
+  },
+  {
+    "name": "servo-desktop",
+    "probe": [
+      {
+        "phase": "home",
+        "originalBridge": false,
+        "inner": [
+          1440,
+          816
+        ],
+        "errors": [],
+        "mockedPosts": 0,
+        "title": true,
+        "cards": 7,
+        "wifiTabs": 0,
+        "monitor": false,
+        "sms": 0,
+        "settings": false,
+        "backdrop": false,
+        "animation": false,
+        "resize": true,
+        "intersection": false,
+        "hasSelector": false,
+        "grid": true
+      },
+      {
+        "phase": "switch",
+        "originalBridge": false,
+        "inner": [
+          1440,
+          816
+        ],
+        "errors": [],
+        "mockedPosts": 4,
+        "title": false,
+        "cards": 0,
+        "wifiTabs": 2,
+        "monitor": false,
+        "sms": 0,
+        "settings": true,
+        "backdrop": false,
+        "animation": false,
+        "resize": true,
+        "intersection": false,
+        "hasSelector": false,
+        "grid": true
+      },
+      {
+        "phase": "end",
+        "originalBridge": false,
+        "inner": [
+          1440,
+          816
+        ],
+        "errors": [],
+        "mockedPosts": 4,
+        "title": false,
+        "cards": 0,
+        "wifiTabs": 2,
+        "monitor": false,
+        "sms": 0,
+        "settings": true,
+        "backdrop": false,
+        "animation": false,
+        "resize": true,
+        "intersection": false,
+        "hasSelector": false,
+        "grid": true
+      }
+    ],
+    "requests": 111,
+    "samples": [
+      [
+        5,
+        1,
+        139.41,
+        263.16,
+        217.66
+      ],
+      [
+        7,
+        1,
+        139.57,
+        263.44,
+        217.82
+      ],
+      [
+        9,
+        1,
+        139.57,
+        263.44,
+        217.82
+      ],
+      [
+        11,
+        1,
+        139.64,
+        263.62,
+        217.89
+      ]
+    ],
+    "medianMiB": {
+      "uss": 139.57,
+      "commit": 263.44,
+      "rss": 217.82
+    },
+    "exitBeforeEnd": null
+  },
+  {
+    "name": "edge-wifi",
+    "probe": [
+      {
+        "phase": "home",
+        "originalBridge": true,
+        "inner": [
+          450,
+          555
+        ],
+        "errors": [],
+        "mockedPosts": 0,
+        "title": true,
+        "cards": 0,
+        "wifiTabs": 16,
+        "monitor": true,
+        "sms": 2,
+        "settings": false,
+        "backdrop": true,
+        "animation": true,
+        "resize": true,
+        "intersection": true,
+        "hasSelector": true,
+        "grid": true
+      },
+      {
+        "phase": "switch",
+        "originalBridge": true,
+        "inner": [
+          450,
+          555
+        ],
+        "errors": [],
+        "mockedPosts": 0,
+        "title": true,
+        "cards": 0,
+        "wifiTabs": 16,
+        "monitor": true,
+        "sms": 5,
+        "settings": false,
+        "backdrop": true,
+        "animation": true,
+        "resize": true,
+        "intersection": true,
+        "hasSelector": true,
+        "grid": true
+      },
+      {
+        "phase": "end",
+        "originalBridge": true,
+        "inner": [
+          450,
+          555
+        ],
+        "errors": [],
+        "mockedPosts": 0,
+        "title": true,
+        "cards": 0,
+        "wifiTabs": 16,
+        "monitor": true,
+        "sms": 5,
+        "settings": false,
+        "backdrop": true,
+        "animation": true,
+        "resize": true,
+        "intersection": true,
+        "hasSelector": true,
+        "grid": true
+      }
+    ],
+    "requests": 18,
+    "samples": [
+      [
+        5,
+        7,
+        127.74,
+        274.91,
+        429.82
+      ],
+      [
+        7,
+        7,
+        126.06,
+        271.4,
+        428.1
+      ],
+      [
+        9,
+        7,
+        125.59,
+        255.88,
+        427.64
+      ],
+      [
+        11,
+        7,
+        123.67,
+        251.11,
+        425.82
+      ]
+    ],
+    "medianMiB": {
+      "uss": 125.83,
+      "commit": 263.64,
+      "rss": 427.87
+    },
+    "exitBeforeEnd": null,
+    "version": "159.0.4402.78"
+  },
+  {
+    "name": "servo-wifi",
+    "probe": [
+      {
+        "phase": "home",
+        "originalBridge": false,
+        "inner": [
+          450,
+          555
+        ],
+        "errors": [],
+        "mockedPosts": 1,
+        "title": true,
+        "cards": 0,
+        "wifiTabs": 16,
+        "monitor": true,
+        "sms": 2,
+        "settings": false,
+        "backdrop": false,
+        "animation": false,
+        "resize": true,
+        "intersection": false,
+        "hasSelector": false,
+        "grid": true
+      },
+      {
+        "phase": "switch",
+        "originalBridge": false,
+        "inner": [
+          450,
+          555
+        ],
+        "errors": [],
+        "mockedPosts": 2,
+        "title": true,
+        "cards": 0,
+        "wifiTabs": 16,
+        "monitor": true,
+        "sms": 5,
+        "settings": false,
+        "backdrop": false,
+        "animation": false,
+        "resize": true,
+        "intersection": false,
+        "hasSelector": false,
+        "grid": true
+      },
+      {
+        "phase": "end",
+        "originalBridge": false,
+        "inner": [
+          450,
+          555
+        ],
+        "errors": [],
+        "mockedPosts": 2,
+        "title": true,
+        "cards": 0,
+        "wifiTabs": 16,
+        "monitor": true,
+        "sms": 5,
+        "settings": false,
+        "backdrop": false,
+        "animation": false,
+        "resize": true,
+        "intersection": false,
+        "hasSelector": false,
+        "grid": true
+      }
+    ],
+    "requests": 19,
+    "samples": [
+      [
+        5,
+        1,
+        195.59,
+        276.95,
+        269.77
+      ],
+      [
+        7,
+        1,
+        193.96,
+        273.95,
+        268.15
+      ],
+      [
+        9,
+        1,
+        194.79,
+        276.19,
+        268.98
+      ],
+      [
+        11,
+        1,
+        195.43,
+        276.71,
+        269.62
+      ]
+    ],
+    "medianMiB": {
+      "uss": 195.11,
+      "commit": 276.45,
+      "rss": 269.3
+    },
+    "exitBeforeEnd": null
+  }
+]

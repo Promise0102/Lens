@@ -1,0 +1,11 @@
+# Preserve release hashes, including verbatim vendor files and UTF-16 INIs.
+* -text
+*.exe binary
+*.dll binary
+*.appx binary
+*.jar binary
+*.png binary
+*.wav binary
+*.woff2 binary
+*.ttf binary
+*.otf binary

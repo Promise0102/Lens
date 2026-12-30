@@ -1,0 +1,157 @@
+// Synthetic captions rendered on an isolated, non-input desktop.
+#include "platform/windows/dynamic_island/island_window.h"
+#include "platform/windows/dynamic_island/island_tools_data.h"
+#include "platform/windows/widget_ui/window_layer_policy.h"
+#include <gdiplus.h>
+#include <objbase.h>
+#include <iostream>
+#include <stdexcept>
+#include <thread>
+
+using namespace lume;
+using namespace lume::platform::windows;
+namespace {
+void Check(bool ok,const char* name){if(!ok)throw std::runtime_error(name);}
+void ModelChecks(){
+    using dynamic_island::TimedWordRanges;
+    dynamic_island::LyricCue words{2.,5.,L"测试 片段 A",{{2.,3.,L"测试"},{3.,4.,L"片段"},{4.,5.,L"A"}}};
+    const auto edges=TimedWordRanges(words,5.);
+    Check(edges.size()==3&&edges[1].begin==3&&edges.back().end==7,"preserve explicit word boundaries and spaces");
+    words.words[1].start=2.2;
+    Check(TimedWordRanges(words,5.).empty(),"overlap disables highlighting");
+    words.words[1].start=3.;words.words.back().text=L"B";
+    Check(TimedWordRanges(words,5.).empty(),"different text disables highlighting");
+    words.words.clear();
+    Check(TimedWordRanges(words,5.).empty(),"line-only cues never extrapolate word times");
+    dynamic_island::Model model;
+    dynamic_island::Media m;
+    m.session=12;m.id="synthetic";m.available=m.playing=true;m.app="test";
+    m.lyrics=std::make_shared<const std::vector<dynamic_island::LyricCue>>(
+        std::vector<dynamic_island::LyricCue>{{2,0,L"First"},{4,6,L"Second"},{14,16,L"Third"}});
+    m.lyricOffsetMs=9000;m.lyricFontSize=22;
+    model.Update(m);
+    Check(!model.Playback().lyrics&&model.Playback().lyricFontSize==17&&model.Playback().lyricOffsetMs==3000,
+          "unknown timing must not invent a clock");
+    m.liveLyric=L"Current\ncaption";m.liveLyricNext=L"Next";model.Update(m);
+    auto line=CurrentLyric(model.Playback(),0);
+    Check(line.live&&line.text==L"Current caption"&&line.next==L"Next","non-timed captions");
+    m.liveLyric.clear();m.positionKnown=true;m.lyricOffsetMs=500;m.lyricFontSize=5;
+    model.Update(m);
+    Check(model.Playback().liveLyricNext.empty()&&model.Playback().lyricFontSize==11,"clear old next line");
+    Check(CurrentLyric(model.Playback(),1.4).text.empty(),"no text before first cue");
+    line=CurrentLyric(model.Playback(),1.5);
+    Check(line.text==L"First"&&line.end==4&&line.next==L"Second","offset and implicit cue end");
+    Check(CurrentLyric(model.Playback(),3.5).text==L"Second","exact cue change");
+    Check(CurrentLyric(model.Playback(),11).text.empty(),"instrumental gap");
+    Check(CurrentLyric(model.Playback(),14).next.empty(),"last cue");
+    m.playing=false;model.Update(m);
+    Check(CurrentLyric(model.Playback(),2).text==L"First","paused cue");
+    m.available=false;model.Update(m);Check(!HasLyrics(model.Playback()),"stopped player");
+}
+void Save(const IslandWindow& island,const wchar_t* file,bool enabled){
+    if(!enabled)return;
+    const auto frame=island.Frame();RECT rect{};GetWindowRect(island.Handle(),&rect);
+    const int w=rect.right-rect.left,h=rect.bottom-rect.top;
+    Check(w>0&&h>0&&static_cast<unsigned>(w)<=frame.width&&static_cast<unsigned>(h)<=frame.height,"frame size");
+    const CLSID png{0x557cf406,0x1a04,0x11d3,{0x9a,0x73,0x00,0x00,0xf8,0x1e,0xf3,0x2e}};
+    Gdiplus::Bitmap image(w,h,static_cast<INT>(frame.width*4),PixelFormat32bppPARGB,
+                          reinterpret_cast<BYTE*>(const_cast<std::uint32_t*>(frame.pixels.data())));
+    Check(image.Save(file,&png,nullptr)==Gdiplus::Ok,"save frame");
+}
+void NativeChecks(bool save){
+    window_layer::Context context;
+    window_layer::contextReader=[&]{return context;};
+    window_layer::Start();
+    IslandWindow island(GetModuleHandleW(nullptr),{});
+    const auto tools=std::make_shared<IslandToolsData>();
+    tools->clipboardEnabled=tools->stashEnabled=false;island.SetToolsData(tools);
+    const RECT screen{0,0,1600,960};
+    island.SetMonitor({L"Test display",screen,screen,true});
+    widget::Preferences p;p.enabled=true;
+    IslandDisplay display;display.autoPopupEnabled=false;
+    Check(island.Start(p,display),"start island");
+    IslandPresentation view;auto& m=view.media;
+    m.session=1;m.id="test-1";m.available=m.playing=true;m.app="LumaDesk:preview";
+    m.title=L"灵动岛 · 歌词预览";m.artist=L"本地模拟";
+    const auto width=[&](){RECT r{};GetWindowRect(island.Handle(),&r);return r.right-r.left;};
+    island.Update(view);island.Settle();const int normal=width();
+    m.liveLyric=L"当前行 · 正在播放";m.liveLyricNext=L"下一行 · 即将显示";
+    island.Update(view);island.Settle();
+    Check(width()>normal,"caption lane width");
+    Check((GetWindowLongPtrW(island.Handle(),GWL_EXSTYLE)&WS_EX_TOPMOST)!=0,"captions above applications");
+    Save(island,L"compact.png",save);
+    island.Expand(true);island.Settle();Save(island,L"expanded.png",save);
+    const auto original=m;
+    m.id="timed-test";m.positionKnown=true;m.duration=10;m.lyricFontSize=17;
+    m.liveLyric.clear();m.liveLyricNext.clear();m.playing=false;
+    m.lyrics=std::make_shared<const std::vector<dynamic_island::LyricCue>>(
+        std::vector<dynamic_island::LyricCue>{
+            {0,4,L"正在检查逐字显示效果",{{0,.8,L"正在"},{.8,1.6,L"检查"},{1.6,2.4,L"逐字"},{2.4,3.2,L"显示"},{3.2,4,L"效果"}}},
+            {4,7,L"下一行将平滑进入"},
+            {7,10,L"播放进度已更新"}});
+    m.position=.4;
+    island.Update(view);island.Settle();
+    const auto early=island.Frame().pixels;
+    m.position=2.25;island.Update(view);island.Settle();
+    const auto half=island.Frame().pixels;
+    Check(half!=early,"explicit word times change the highlight");
+    island.Settle();Check(half==island.Frame().pixels,"pause freezes the highlight");
+    Save(island,L"words.png",save);
+    island.Expand(false);island.Settle();Save(island,L"words-compact.png",save);
+    island.Expand(true);island.Settle();
+    m.position=5.1;island.Update(view);island.Settle();
+    const auto whole=island.Frame().pixels;
+    m.position=6.1;island.Update(view);island.Settle();
+    Check(whole==island.Frame().pixels,"line-only cue does not paint synthetic character progress");
+    m.position=.4;island.Update(view);island.Settle();
+    Check(early==island.Frame().pixels,"seeking back restores word highlight immediately");
+    m.playing=true;m.position=3.95;island.Update(view);island.Settle();
+    m.position=4.05;island.Update(view);island.Settle();
+    if(save){
+        Sleep(120);island.Settle();Save(island,L"transition.png",true);
+        Sleep(495);island.Settle();Save(island,L"settled.png",true);
+    }
+    m=original;island.Update(view);island.Settle();
+    m.playing=false;island.Update(view);island.Settle();
+    const auto first=island.Frame().pixels;m.liveLyricNext=L"下一行 · 预览已更新";island.Update(view);island.Settle();
+    Check(island.Frame().pixels!=first,"next line refresh");
+    m.playing=true;island.Update(view);island.Expand(false);island.Settle();
+    display.leftWidget=dynamic_island::CompactWidget::Clock;
+    display.rightWidget=dynamic_island::CompactWidget::Weekday;
+    Check(island.SetDisplay(display),"side widgets");
+    island.Settle();Save(island,L"widgets.png",save);
+    context.fullscreen={screen};window_layer::balancedIdle=true;window_layer::Update(context);
+    Check(!window_layer::Suppressed(island.Handle()),"ordinary fullscreen");
+    m.lyricsFullscreen=false;island.Update(view);island.Settle();
+    Check(window_layer::Suppressed(island.Handle()),"fullscreen opt out");
+    m.lyricsFullscreen=true;island.Update(view);island.Settle();
+    Check(!window_layer::Suppressed(island.Handle()),"fullscreen opt in");
+    context.exclusive=true;window_layer::Update(context);
+    Check(window_layer::Suppressed(island.Handle()),"exclusive display mode");
+    context={};window_layer::balancedIdle=false;window_layer::Update(context);
+    island.SetDisplay(display);island.Settle();
+    m.id="test-2";m.liveLyric.clear();m.liveLyricNext.clear();island.Update(view);island.Settle();
+    Check((GetWindowLongPtrW(island.Handle(),GWL_EXSTYLE)&WS_EX_TOPMOST)==0,"restored original layer");
+    island.Stop();window_layer::Stop();window_layer::contextReader={};
+}
+}
+int main(int argc,char** argv){
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    const auto desktop=CreateDesktopW((L"Island-captions-"+std::to_wstring(GetCurrentProcessId())).c_str(),
+                                      nullptr,nullptr,0,GENERIC_ALL,nullptr);
+    if(!desktop)return 2;
+    std::string failure;
+    std::thread thread([&]{
+        try{
+            Check(SetThreadDesktop(desktop)!=FALSE,"isolated test desktop");
+            Check(SUCCEEDED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED)),"COM");
+            Gdiplus::GdiplusStartupInput startup;ULONG_PTR token=0;
+            Check(Gdiplus::GdiplusStartup(&token,&startup,nullptr)==Gdiplus::Ok,"GDI+");
+            ModelChecks();NativeChecks(argc==2&&std::string_view(argv[1])=="--save");
+            Gdiplus::GdiplusShutdown(token);CoUninitialize();
+        }catch(const std::exception& e){failure=e.what();}
+    });
+    thread.join();CloseDesktop(desktop);
+    if(!failure.empty()){std::cerr<<failure<<'\n';return 1;}
+    std::cout<<"PASS: timelines, live captions, compact and expanded island, dual widgets, fullscreen and track change.\n";
+}

@@ -1,0 +1,288 @@
+/* Loaded after compact.css. The router's built-in theme switch owns html.dark. */
+:root {
+  color-scheme: light;
+  --lm-page: #efeff2;
+  --lm-ink: #191a1e;
+  --lm-body: #3b3d44;
+  --lm-caption: #575962;
+  --lm-pane: rgb(255 255 255 / 84%);
+  --lm-float: rgb(251 251 253 / 94%);
+  --lm-hairline: rgb(25 26 33 / 10%);
+  --lm-edge: rgb(255 255 255 / 95%);
+  --lm-shine: rgb(255 255 255 / 36%);
+  --lm-recess: rgb(28 30 40 / 4.5%);
+  --lm-button: rgb(35 36 44 / 7%);
+  --lm-hover: rgb(35 36 44 / 12%);
+  --lm-selected: #28292f;
+  --lm-on-selected: white;
+  --lm-shadow: rgb(29 30 42 / 6%);
+  --lm-veil: rgb(38 39 49 / 22%);
+  --lm-danger: #b21d31;
+  --lm-warning: #8d4e02;
+  --lm-ok: #056941;
+  --lm-focus: #426baf;
+  --lm-new-sms: #0e979a;
+}
+html.dark {
+  color-scheme: dark;
+  --lm-page: rgb(2 4 7 / 54%);
+  --lm-ink: #fafafa;
+  --lm-body: #d6d6da;
+  --lm-caption: #b0b0b8;
+  --lm-pane: rgb(255 255 255 / 5.8%);
+  --lm-float: rgb(25 25 28 / 91%);
+  --lm-hairline: rgb(255 255 255 / 9.5%);
+  --lm-edge: rgb(255 255 255 / 19%);
+  --lm-shine: rgb(255 255 255 / 4%);
+  --lm-recess: rgb(255 255 255 / 4%);
+  --lm-button: rgb(255 255 255 / 8%);
+  --lm-hover: rgb(255 255 255 / 14%);
+  --lm-selected: #ededf0;
+  --lm-on-selected: #151519;
+  --lm-shadow: rgb(0 0 0 / 18%);
+  --lm-veil: rgb(0 0 0 / 50%);
+  --lm-danger: #ff9297;
+  --lm-warning: #ffcd76;
+  --lm-ok: #71dfad;
+  --lm-focus: #a9c6fa;
+  --lm-new-sms: #68dbe0;
+}
+
+html, body, #app { background: transparent; }
+#app, #app main, body > .fixed.inset-0 {
+  color: var(--lm-ink);
+  font-family: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+#app > .min-h-screen { background: var(--lm-page); }
+:is(#app, body > .fixed.inset-0) {
+  & :is(h1, h2, h3, .text-slate-900, .text-slate-800) { color: var(--lm-ink); }
+  & :is(h1, h2, h3, .font-bold) { font-weight: 700; }
+  & :is(.text-slate-700, .text-slate-600) { color: var(--lm-body); }
+  & :is(.text-slate-500, .text-slate-400, .text-gray-400) { color: var(--lm-caption); }
+  & :is(.border-t, .border-b, .border-r) { border-color: var(--lm-hairline); }
+  & :is(button, input, select, textarea, a):focus-visible {
+    outline: 2px solid var(--lm-focus);
+    outline-offset: 2px;
+  }
+  & :is(input:not([type="checkbox"], [type="radio"], [type="range"]), textarea, select) {
+    min-width: 0;
+    background: var(--lm-recess);
+    color: var(--lm-ink);
+    border: 1px solid var(--lm-hairline);
+    box-shadow: inset 0 1px 3px var(--lm-shadow);
+    caret-color: var(--lm-ink);
+  }
+  & :is(input, textarea)::placeholder { color: var(--lm-caption); }
+  & select option { background: Canvas; color: CanvasText; }
+  & :is(input, select, textarea):focus { border-color: var(--lm-focus); }
+  & :is(.text-green-400, .text-green-500, .text-green-600) { color: var(--lm-ok); }
+  & :is(.text-yellow-400, .text-yellow-500, .text-yellow-600, .text-orange-400,
+        .text-orange-500, .text-amber-500, .text-amber-600) { color: var(--lm-warning); }
+  & :is(.text-red-400, .text-red-500, .text-red-600) { color: var(--lm-danger); }
+}
+
+/* Surface hierarchy: only the floating controls and dialogs need a heavy backdrop blur. */
+#app main > header > div,
+#app main > header + div > :is(.space-y-4, .space-y-6) > :is(.rounded-2xl, .rounded-3xl, .overflow-x-auto.border),
+#app main > header + div > .space-y-6 > .grid > div.border,
+#app main .space-y-6:has(> .overflow-x-auto .fa-inbox) > :is(.space-y-4, .space-y-6) > div.border,
+#app main .space-y-6 > .space-y-4 > .space-y-3 > .group.cursor-pointer {
+  background: linear-gradient(152deg, var(--lm-shine), transparent 54%), var(--lm-pane);
+  border-color: var(--lm-hairline);
+  border-top-color: var(--lm-edge);
+  box-shadow: 0 3px 12px var(--lm-shadow), inset 0 1px 0 var(--lm-shine);
+  backdrop-filter: blur(10px) saturate(.85);
+}
+#app main > header > div {
+  background: linear-gradient(165deg, var(--lm-shine), transparent 60%), var(--lm-float);
+  border-color: var(--lm-hairline);
+  border-top-color: var(--lm-edge);
+  box-shadow: 0 4px 16px var(--lm-shadow);
+  backdrop-filter: blur(26px) saturate(.8);
+}
+#app main > header button,
+#app main > header .flex:has(> span.animate-pulse) {
+  color: var(--lm-ink);
+  background: var(--lm-button);
+  box-shadow: inset 0 0 0 1px var(--lm-hairline);
+}
+#app main > header button > svg { color: var(--lm-body); }
+#app main > header button:hover { background: var(--lm-hover); }
+
+/* Replace the decorative color washes and icon tiles without changing status lights or charts. */
+#app main :is(.absolute.blur-3xl, .absolute.blur-xl, .absolute.w-32.h-32.rounded-full, .absolute.inset-0.bg-gradient-to-br) {
+  background: none;
+  animation: none;
+}
+:is(#app, body > .fixed.inset-0) div.bg-gradient-to-br.flex.items-center.justify-center:not(.min-h-screen) {
+  background: linear-gradient(145deg, var(--lm-button), var(--lm-recess));
+  border-color: var(--lm-hairline);
+  box-shadow: inset 0 1px 0 var(--lm-edge), inset 0 0 0 1px var(--lm-hairline);
+  color: var(--lm-ink);
+}
+:is(#app, body > .fixed.inset-0) div.bg-gradient-to-br.flex.items-center.justify-center > :is(i, svg) {
+  color: var(--lm-ink);
+}
+#app main .grid > .group:not(button):hover { transform: none; }
+#app main .grid .grid > .group,
+#app main .rounded-3xl > .grid > .group,
+#app main div.rounded-xl:is(.bg-slate-50, .bg-slate-100):not(.border-amber-400),
+#app main div.bg-gradient-to-r.rounded-xl.border {
+  background: var(--lm-recess);
+  border-color: var(--lm-hairline);
+  box-shadow: inset 0 1px 0 var(--lm-shine);
+}
+#app main .space-y-6 > .relative:first-child > .relative > .grid > .group {
+  background: var(--lm-recess);
+  border-color: var(--lm-hairline);
+  box-shadow: inset 0 1px 0 var(--lm-shine);
+  backdrop-filter: none;
+}
+#app main .space-y-6 > .relative:first-child > .relative > .grid p:last-of-type,
+#app main p:is(.text-purple-600, .text-indigo-600, .text-cyan-600),
+#app main .grid > div > .relative > .flex.text-sm,
+#app main .grid.grid-cols-3 > div > .text-xs { color: var(--lm-body); }
+#app main .space-y-6 > .relative:first-child > .relative > .grid p.font-bold:last-of-type {
+  color: var(--lm-ink);
+  letter-spacing: .01em;
+}
+#app main .relative.h-8.rounded-full.overflow-hidden {
+  background: #42444b;
+  box-shadow: inset 0 1px 3px rgb(0 0 0 / 25%);
+}
+#app main .h-8.rounded-full > .absolute.from-green-500 { background: #28755d; }
+#app main .h-8.rounded-full > .absolute.from-red-500 { background: #a23741; }
+#app main .rounded-full > .absolute > .absolute.animate-pulse { animation: none; opacity: .3; }
+
+/* Controls, selected tabs, and primary actions have distinct levels of contrast. */
+:is(#app, body > .fixed.inset-0) {
+  & button:not(:disabled) { cursor: pointer; }
+  & button:is(.bg-slate-100, .bg-slate-200, [class*="bg-purple-500/20"], [class*="bg-emerald-500/20"],
+             [class*="bg-blue-500/20"], [class*="bg-violet-500/20"], [class*="bg-amber-500/20"]) {
+    background: var(--lm-button);
+    color: var(--lm-ink);
+    border-color: var(--lm-hairline);
+    box-shadow: inset 0 1px 0 var(--lm-shine);
+  }
+  & button:is(.bg-slate-100, .bg-slate-200, [class*="500/20"]):enabled:hover {
+    background: var(--lm-hover);
+  }
+  & button.bg-gradient-to-r:not(.group, .from-red-500, [class*="from-yellow-500/20"]) {
+    color: var(--lm-on-selected);
+    background: var(--lm-selected);
+    border-color: transparent;
+    font-weight: 650;
+    box-shadow: 0 1px 5px var(--lm-shadow);
+  }
+  & button.bg-gradient-to-r:enabled:hover { filter: brightness(.92); }
+  & button:is(.from-red-500, [class*="bg-red-500/20"]) {
+    background: color-mix(in srgb, var(--lm-danger) 11%, transparent);
+    color: var(--lm-danger);
+    border-color: color-mix(in srgb, var(--lm-danger) 30%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--lm-danger) 15%, transparent);
+  }
+  & button:is(.from-red-500, [class*="bg-red-500/20"]):enabled:hover {
+    background: color-mix(in srgb, var(--lm-danger) 19%, transparent);
+  }
+}
+#app main .overflow-x-auto > button:not(.bg-gradient-to-r):hover { background: var(--lm-button); color: var(--lm-ink); }
+#app main .space-y-6 > .space-y-4 > .space-y-3 > .group.cursor-pointer:hover {
+  background: var(--lm-hover);
+  border-color: var(--lm-edge);
+  transform: none;
+}
+#app main .group.cursor-pointer:has(.line-clamp-2) {
+  & .font-medium.truncate { font-weight: 650; }
+  & .absolute.bg-emerald-500 { background: var(--lm-ok); }
+  & .absolute.bg-slate-200 { background: var(--lm-hairline); }
+  & .text-red-600:enabled:hover { background: color-mix(in srgb, var(--lm-danger) 12%, transparent); }
+}
+#app main .space-y-6 > .space-y-4 > .space-y-3 > .group.cursor-pointer:has(input:checked) {
+  border-color: var(--lm-focus);
+  background: color-mix(in srgb, var(--lm-focus) 13%, var(--lm-pane));
+}
+/* The ring marks a new arrival. Leave the read stripe and batch-selection background intact. */
+#app main .space-y-6 > .space-y-4 > .space-y-3 > .group.cursor-pointer[data-luma-new-sms] {
+  outline: 1px solid color-mix(in srgb, var(--lm-new-sms) 78%, transparent);
+  outline-offset: -1px;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--lm-new-sms) 10%, transparent),
+              0 2px 12px color-mix(in srgb, var(--lm-new-sms) 13%, transparent);
+}
+
+/* AdvancedNetwork gives a selected band its own check badge. Preserve the badge and invert the tile. */
+#app main > header + div > .space-y-4:has(.grid > button.border-2, .fa-tower-cell) {
+  & > div > .justify-between:first-child { flex-wrap: wrap; gap: 8px; }
+  & .grid > button.border-2 {
+    min-height: 37px;
+    min-width: 0;
+    padding: 7px 3px;
+    background: var(--lm-recess);
+    border: 1px solid var(--lm-hairline);
+    border-radius: 11px;
+    box-shadow: inset 0 1px 0 var(--lm-shine);
+    transition-duration: 130ms;
+  }
+  & .grid > button.border-2:enabled:hover {
+    transform: none;
+    border-color: var(--lm-caption);
+    background: var(--lm-hover);
+  }
+  & .grid > button.border-2:has(> .absolute.rounded-full) {
+    background: var(--lm-selected);
+    border-color: var(--lm-selected);
+    box-shadow: 0 2px 6px var(--lm-shadow);
+
+    & p { color: var(--lm-on-selected); font-weight: 700; }
+    & > .absolute.rounded-full {
+      background: var(--lm-on-selected);
+      border: 1px solid var(--lm-selected);
+      color: var(--lm-selected);
+    }
+    & > .absolute.rounded-full > * { color: inherit; }
+  }
+  & .group.relative > button.opacity-0:enabled { opacity: .8; background: var(--lm-button); color: var(--lm-ink); }
+  & .group.relative > button.opacity-0:enabled:hover { opacity: 1; background: var(--lm-hover); }
+  & .p-3.bg-green-50 { background: color-mix(in srgb, var(--lm-ok) 6%, transparent); }
+  & :is(.grid, .flex) > .text-center { min-width: 0; overflow-wrap: anywhere; }
+}
+
+/* Login, security setup, unlock and Vue Teleport dialogs. Keep the scroll rules from compact.css. */
+:is(#app .fixed.inset-0, body > .fixed.inset-0) > .absolute.inset-0 {
+  background: var(--lm-veil);
+  backdrop-filter: blur(14px) saturate(.55);
+}
+#app .fixed.inset-0 > .relative.max-w-md:has(form) > .rounded-3xl,
+:is(#app .fixed.inset-0, body > .fixed.inset-0) > .w-full[class*="max-w-"]:is(.rounded-2xl, .rounded-3xl) {
+  background: linear-gradient(145deg, var(--lm-shine), transparent 48%), var(--lm-float);
+  border: 1px solid var(--lm-hairline);
+  border-top-color: var(--lm-edge);
+  border-radius: 20px;
+  box-shadow: 0 12px 35px var(--lm-shadow), inset 0 1px 0 var(--lm-shine);
+  backdrop-filter: blur(28px);
+}
+#app .fixed.inset-0 > .relative.max-w-md:has(form) {
+  & .px-8.py-4 { background: var(--lm-recess); }
+  & form + div button { color: var(--lm-body); }
+  & form + div button:hover { color: var(--lm-ink); text-decoration: underline; }
+  & form label input:checked + div { background: #147958; border-color: #147958; }
+  & form input:focus { box-shadow: inset 0 0 0 1px var(--lm-focus); }
+}
+html body > .fixed.inset-0 > .w-full.rounded-3xl > .border-b.bg-gradient-to-r {
+  background: var(--lm-float);
+  backdrop-filter: blur(18px);
+}
+body > .fixed.inset-0 .rounded-xl.bg-slate-50 {
+  background: var(--lm-recess);
+  border-color: var(--lm-hairline);
+}
+@media (max-width: 560px) {
+  #app main > header + div > .space-y-4 > .rounded-2xl {
+    padding: 12px;
+
+    & .grid.gap-3 { gap: 5px; }
+    & > .justify-between:first-child button { min-height: 34px; padding-inline: 10px; }
+    & .mt-3.p-3 > .hidden[class~="sm:flex"] { flex-wrap: wrap; }
+    & .mt-3.p-3 > .hidden[class~="sm:flex"] input.flex-1 { min-width: 85px; }
+  }
+}

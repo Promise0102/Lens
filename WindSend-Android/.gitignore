@@ -1,0 +1,19 @@
+.gradle/
+build/
+**/build/
+local.properties
+.idea/
+*.iml
+captures/
+.cxx/
+.kotlin/
+.vendor/
+dist/
+*.dpapi
+*.p12
+
+# Never commit release signing credentials or keystores.
+key.properties
+**/key.properties
+**/*.keystore
+**/*.jks

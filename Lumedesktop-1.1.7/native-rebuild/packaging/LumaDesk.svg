@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <title>Lens</title>
+  <path fill="#08090b" stroke="#ffffff" stroke-opacity=".23" stroke-width="3" d="M128 3 C181 3 205 3 225 17 Q253 36 253 92 V164 Q253 220 225 239 C205 253 181 253 128 253 C75 253 51 253 31 239 Q3 220 3 164 V92 Q3 36 31 17 C51 3 75 3 128 3Z"/>
+  <g id="prism" fill="#fff" transform="translate(3 3)">
+    <path d="M43 169 L86 69 Q89 62 97 59 L145 41 L96 151 Q93 158 87 161 L50 178 Q39 183 43 169Z"/>
+    <path d="M57 195 L115 166 Q124 161 134 161 H202 Q214 161 208 172 L195 198 Q192 205 182 205 H60 Q44 205 57 195Z"/>
+  </g>
+</svg>

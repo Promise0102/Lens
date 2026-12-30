@@ -1,0 +1,155 @@
+#include <windows.h>
+#include <wincodec.h>
+#include <wrl/client.h>
+#include <algorithm>
+#include <cmath>
+#include <iostream>
+#include <stdexcept>
+#include "platform/windows/widget_ui/widget_canvas.h"
+#include "apps/shell/mifi_feed.h"
+using namespace lume::platform::windows;
+using Microsoft::WRL::ComPtr;
+namespace {
+__HELPERS__
+struct OfflineCard {
+    struct { bool transparent=false, solid=false, acrylic=false; } prefs;
+    std::wstring address=L"https://udx710-preview.invalid/";
+    bool showButton=true;
+    int hover=-1, pressed=-1;
+    WidgetRect button{};
+    lume::shell::MifiSnapshot data{L"ok",L"5G SA",L"n78",L"39 °C",true,{
+        {L"测试助手",L"14:05",L"仅用于模拟新短信到达",true},
+        {L"网络助手",L"01/01 14:00",L"【本地测试】设备已连接至 5G 网络，当前信号良好。",false},
+        {L"套餐提醒",L"01/01 13:15",L"【本地测试】本月流量已使用 12 GB。此条较长的模拟短信用于检查小窗内的换行、详情页和滚动效果。",false}
+    }};
+__DRAW__
+};
+void Check(bool ok, const char* reason) {
+    if(!ok) throw std::runtime_error(reason);
+}
+void Hr(HRESULT result) {
+    if(FAILED(result)) { std::cerr << "HRESULT " << std::hex << result << '\n'; throw std::runtime_error("WIC"); }
+}
+void SavePng(const wchar_t* target,WidgetBitmap image) {
+    ComPtr<IWICImagingFactory> factory;
+    ComPtr<IWICStream> stream;
+    ComPtr<IWICBitmapEncoder> encoder;
+    ComPtr<IWICBitmapFrameEncode> frame;
+    Hr(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&factory)));
+    Hr(factory->CreateStream(&stream));
+    Hr(stream->InitializeFromFilename(target,GENERIC_WRITE));
+    Hr(factory->CreateEncoder(GUID_ContainerFormatPng,nullptr,&encoder));
+    Hr(encoder->Initialize(stream.Get(),WICBitmapEncoderNoCache));
+    Hr(encoder->CreateNewFrame(&frame,nullptr));
+    Hr(frame->Initialize(nullptr));
+    Hr(frame->SetSize(image.width,image.height));
+    WICPixelFormatGUID format=GUID_WICPixelFormat32bppBGRA;
+    Hr(frame->SetPixelFormat(&format));
+    Check(format==GUID_WICPixelFormat32bppBGRA,"BGRA format unavailable");
+    for(auto& p:image.pixels) {
+        unsigned a=p>>24;
+        if(a && a<255) {
+            auto channel=[&](int shift){return std::min(255u,(((p>>shift)&255)*255+a/2)/a);};
+            p=(a<<24)|(channel(16)<<16)|(channel(8)<<8)|channel(0);
+        }
+    }
+    Hr(frame->WritePixels(image.height,image.width*4,image.height*image.width*4,
+                          reinterpret_cast<BYTE*>(image.pixels.data())));
+    Hr(frame->Commit()); Hr(encoder->Commit());
+}
+struct Sample {
+    unsigned width,height;
+    bool twoLines,stress=false;
+    float Scale() const {return std::clamp(std::min(width/304.f,height/296.f),.82f,1.85f);}
+    float RowHeight() const {return (height-125*Scale())/3;}
+};
+WidgetBitmap Paint(Sample sample,bool fresh) {
+    WidgetCanvas canvas;
+    OfflineCard card;
+    card.data.messages.front().fresh=fresh;
+    const float w=static_cast<float>(sample.width),h=static_cast<float>(sample.height);
+    if(sample.stress) {
+        card.data.messages[0].text=card.data.messages[2].text+card.data.messages[2].text;
+        card.data.messages[1].text=std::wstring(120,L'W');
+        card.data.messages[2].text.clear();
+        for(int i=0;i<30;++i)card.data.messages[2].text+=L"📨测试";
+    }
+    Check(canvas.Begin(w,h,96),"canvas init");
+    // A neutral base under the transparent production drawing. No desktop access.
+    canvas.Rounded({0,0,w,h},std::clamp(std::min(w,h)*.082f,17.f,36.f),0x2c2e35);
+    card.Draw(canvas,w,h);
+    if(fresh) {
+        const SmsLayout sms;
+        const float body=w-34*sample.Scale();
+        std::cout<<"size="<<w<<"x"<<h<<" row="<<sample.RowHeight()<<" DIP="<<sms.size
+                 <<" two-lines="<<sms.TwoLines(sample.RowHeight())<<" stress="<<sample.stress<<"\n";
+        Check(sms.TwoLines(sample.RowHeight())==sample.twoLines,"line count threshold");
+        Check(sms.size==13.f,"unexpected desktop icon label metric");
+        for(const auto& msg:card.data.messages) {
+            auto clipped=Fit(canvas,msg.text,body,sms.size,WidgetTextWeight::Normal);
+            auto measured=canvas.MeasureText(clipped,sms.size,WidgetTextWeight::Normal);
+            Check(measured<=body,"body overflow");
+            Check(clipped==msg.text||clipped.back()==L'…',"no ellipsis");
+            for(std::size_t i=0;i<clipped.size();++i) {
+                if(clipped[i]>=0xd800 && clipped[i]<=0xdbff) {
+                    ++i; Check(i<clipped.size()&&clipped[i]>=0xdc00&&clipped[i]<=0xdfff,"broken surrogate pair");
+                } else Check(clipped[i]<0xdc00||clipped[i]>0xdfff,"stray low surrogate");
+            }
+            if(sample.stress && sample.twoLines) {
+                Check(canvas.MeasureWrappedText(msg.text,body,sms.size)>2*sms.line,"stress text too short");
+            }
+            const auto time=canvas.MeasureText(msg.time,sms.clockSize,WidgetTextWeight::Normal);
+            Check(time+3<=body*.43f,"clock overflow");
+            Check(canvas.MeasureText(msg.sender,sms.senderSize,WidgetTextWeight::Semibold)+time+10<=body,"sender overflow");
+        }
+    }
+    WidgetBitmap out;
+    Check(canvas.Finish(out) && out.width==sample.width && out.height==sample.height,"canvas dimensions");
+    return out;
+}
+void Verify(const Sample& sample) {
+    const auto image=Paint(sample,true);
+    const auto file=L"card-"+std::to_wstring(sample.width)+L"x"+std::to_wstring(sample.height)+(sample.stress?L"-stress.png":L".png");
+    SavePng(file.c_str(),image);
+    const auto baseline=Paint(sample,false);
+    const float s=sample.Scale(),y0=114*s,y1=y0+sample.RowHeight();
+    unsigned changedFirst=0,changedOther=0,tealPerEdge[4]={},secondLine[3]={};
+    const SmsLayout sms;
+    for(unsigned y=0;y<sample.height;++y) for(unsigned x=0;x<sample.width;++x) {
+        const auto pixel=image.pixels[y*sample.width+x];
+        const float px=x+.5f,py=y+.5f;
+        if(sample.stress&&sample.twoLines&&px>17*s&&px<sample.width-17*s&&((pixel>>16)&255)>90) {
+            for(unsigned i=0;i<3;++i) {
+                const float second=y0+(i+.5f)*sample.RowHeight()+sms.heading*.5f;
+                if(py>second+2 && py<second+sms.line-1)++secondLine[i];
+            }
+        }
+        if(pixel==baseline.pixels[y*sample.width+x])continue;
+        if(py>=y0&&py<y1)++changedFirst;
+        // The lower separator also changes when the first row is highlighted.
+        if(py>=y1+1||py<y0-1)++changedOther;
+        if(int((pixel>>8)&255)-int((pixel>>16)&255)>45 && (pixel&255)>100) {
+            if(std::abs(py-y0-3.5f*s)<1.f)++tealPerEdge[0];
+            if(std::abs(py-y1+3.5f*s)<1.f)++tealPerEdge[1];
+            if(std::abs(px-10*s)<1.f)++tealPerEdge[2];
+            if(std::abs(px-sample.width+10*s)<1.f)++tealPerEdge[3];
+        }
+    }
+    std::cout<<"outside="<<changedOther<<" edges="<<tealPerEdge[0]<<","<<tealPerEdge[1]
+             <<","<<tealPerEdge[2]<<","<<tealPerEdge[3]<<" second line ink="
+             <<secondLine[0]<<","<<secondLine[1]<<","<<secondLine[2]<<"\n";
+    Check(changedFirst>1000 && !changedOther,"highlight leaked");
+    Check(tealPerEdge[0]>sample.width-90 && tealPerEdge[1]>sample.width-90 && tealPerEdge[2]>16 && tealPerEdge[3]>16,"missing edge");
+    if(sample.stress&&sample.twoLines) for(const auto ink:secondLine)Check(ink>30,"missing second line");
+}
+int main() {
+    if(FAILED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED))) return 3;
+    int result=0;
+    try {
+        for(const Sample sample: {Sample{304,296,false},Sample{435,296,false},Sample{435,380,true},
+                Sample{435,380,true,true},Sample{264,250,false,true},Sample{304,335,true,true},
+                Sample{435,363,false},Sample{435,364,true,true},Sample{680,540,true}}) Verify(sample);
+    } catch(const std::exception& e) { std::cerr<<e.what()<<'\n'; result=2; }
+    CoUninitialize();
+    return result;
+}

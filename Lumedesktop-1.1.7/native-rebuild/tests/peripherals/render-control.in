@@ -1,0 +1,138 @@
+#include <windows.h>
+#include <wincodec.h>
+#include <wrl/client.h>
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <memory>
+#include <map>
+#include <string>
+#include <string_view>
+#include <stdexcept>
+#include <iostream>
+#include <vector>
+#include "platform/windows/text_util.h"
+#include "platform/windows/control_center/peripheral_power.h"
+#include "platform/windows/widget_ui/widget_canvas.h"
+#include "vendor/nlohmann/json.hpp"
+using namespace lume::platform::windows;
+using Microsoft::WRL::ComPtr;
+namespace cc=lume::platform::windows::control_center;
+using Json=nlohmann::json;
+using lume::text::Wide;
+namespace {
+__IMAGE_WRITER__
+__CONSTANTS__
+struct Sample {
+    struct HitTarget{WidgetRect rect;std::string key;Json value;bool enabled;};
+    std::vector<HitTarget> hits;
+    std::vector<std::wstring> labels;
+    WidgetCanvas frame;
+    WidgetCanvas* canvas=&frame;
+    cc::PeripheralPower power;
+    bool en=false,fresh=true,settingsFailed=false;
+    int pickerScroll=0,scroll=0;
+    bool linkExternal=false;
+    std::string page,picker;
+    enum class Material { Liquid, None };
+    Material look=Material::None;
+    bool UseGlass()const{return false;}
+    std::wstring T(const wchar_t* zh,const wchar_t* translated)const{return en?translated:zh;}
+    Json state=Json::parse(R"json({
+     "wifi":{"available":true,"on":true,"ssid":"Home Wi-Fi","signal":86},
+     "bluetooth":{"available":true,"on":true},
+     "airplane":{"available":true,"on":false},
+     "battery":{"available":true,"percent":100},
+     "accent":"#365ba2",
+     "audio":{"available":true,"volume":28,"muted":false,"outputs":[{"id":"1","name":"耳机"}],"output":"1"},
+     "brightness":{"available":true,"level":78,"displays":[
+        {"id":"internal","name":"内置显示器","internal":true,"level":78},
+        {"id":"external","name":"P24A2G","internal":false,"level":52}],"display":"internal"}
+    })json");
+    struct Pending { Json value;ULONGLONG until=0; };
+    std::map<std::string,Pending> pending;
+__STATE__
+__DRAW__
+    void Render(bool detail,const wchar_t* output){
+        hits.clear();labels.clear();
+        page=detail?"accessories":"";
+        const auto height=static_cast<float>(PanelHeight());
+        Check(kWidth==372&&height==(detail?380.f:432.f),"unexpected panel dimensions");
+        Check(frame.Begin(kWidth,height,96),"begin");
+        frame.Rounded({0,0,kWidth,height},22,0x20232a);
+        if(detail) PowerDetails(height);else Main();
+        bool hitTile=false,hitBack=false,hitRefresh=false,internal=false,external=false,brightness=false;
+        for(const auto& hit:hits) {
+            Check(hit.key!="hotspot","hotspot should be absent");
+            Check(hit.rect.y>=0 && hit.rect.y+hit.rect.height<=height && hit.rect.x>=0 &&
+                  hit.rect.x+hit.rect.width<=kWidth,"clipped target");
+            if(hit.key=="page"&&hit.value=="accessories"){
+                hitTile=hit.rect.x==16&&hit.rect.y==142&&hit.rect.width==165&&hit.rect.height==72;
+            }
+            if(hit.key=="back")hitBack=true;
+            if(hit.key=="battery-refresh")hitRefresh=true;
+            if(hit.key=="slider:light:internal")internal=hit.enabled;
+            if(hit.key=="slider:light:external")external=hit.enabled;
+            if(hit.key=="page"&&hit.value=="brightness"&&hit.rect.x==191)brightness=true;
+        }
+        const auto find=[&](const std::wstring& value){return std::find(labels.begin(),labels.end(),value)!=labels.end();};
+        Check(detail?(hitBack&&hitRefresh&&!internal&&!external):(hitTile&&internal&&external&&brightness),"navigation targets missing");
+        if(detail){
+            Check(find(power.mouse.name.empty()?T(L"鼠标",L"Mouse"):power.mouse.name)&&
+                  find(power.keyboard.name.empty()?T(L"键盘",L"Keyboard"):power.keyboard.name),"battery row label missing");
+            if(power.mouse.lastLevel==30&&power.keyboard.lastLevel==85)
+                Check(find(L"上次读数 30%，唤醒后刷新")&&find(L"上次读数 85%，唤醒后刷新"),"last readings missing");
+            if(en&&power.mouse.state==cc::PeripheralState::Missing&&power.keyboard.state==cc::PeripheralState::Missing)
+                Check(std::count(labels.begin(),labels.end(),L"No receiver")==2,"disconnected rows missing");
+        }else{
+            Check(find(L"设备电量")&&find(PowerShort(power.mouse))&&find(PowerShort(power.keyboard)),"battery summary missing");
+            Check(find(L"78%")&&find(L"52%")&&find(L"屏幕亮度"),"brightness values missing");
+        }
+        WidgetBitmap picture;
+        Check(frame.Finish(picture),"finish");
+        Check(picture.width==kWidth&&picture.height==static_cast<unsigned>(height),"wrong image dimensions");
+        SavePng(output,picture);
+    }
+};
+}
+int main(int argc,char** argv){
+    if(FAILED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED)))return 3;
+    using S=cc::PeripheralState;
+    int rc=0;
+    try{
+        Sample sample;
+#ifdef TEST_LIVE_BATTERY
+        if(argc==2 && std::string(argv[1])=="--battery"){
+            sample.power=cc::ReadPower(true);
+            const auto deadline=GetTickCount64()+11000;
+            while(sample.power.loading && GetTickCount64()<deadline){Sleep(60);sample.power=cc::ReadPower();}
+            Check(sample.power.checkedAt!=0 && !sample.power.loading,"no reading");
+            for (auto x:{sample.power.mouse,sample.power.keyboard})
+                std::cout<<"state="<<static_cast<int>(x.state)<<" percent="<<x.percent<<" reported="<<x.receiverPercent<<"\n";
+        } else
+#else
+        (void)argv;
+        Check(argc==1,"mock renderer takes no arguments");
+#endif
+        {
+            sample.power.checkedAt=GetTickCount64();
+            sample.power.mouse={S::Ready,L"MCHOSE K7 Ultra",85};
+            sample.power.keyboard={S::Charging,L"AULA F75",-1,67};
+        }
+        sample.Render(false,L"center.png");sample.Render(true,L"batteries.png");
+#ifndef TEST_LIVE_BATTERY
+        Check(std::find(sample.labels.begin(),sample.labels.end(),L"接收器报告 67%，充电时读数可能不更新")!=sample.labels.end(),"charging note missing");
+#endif
+        sample.power.mouse={S::Ready,L"MCHOSE K7 Ultra",100};
+        sample.power.keyboard={S::Ready,L"AULA F75",100};
+        sample.Render(false,L"center-full.png");
+        sample.power.mouse={S::Sleeping,L"MCHOSE K7 Ultra",-1,-1,30};
+        sample.power.keyboard={S::NoReply,L"AULA F75",-1,-1,85};
+        sample.Render(true,L"batteries-stale.png");
+        sample.en=true; sample.power.mouse={S::Missing,L""};sample.power.keyboard={S::Missing,L""};
+        sample.Render(true,L"batteries-absent.png");
+        std::cout<<"PASS: fixed-size tile, navigation, two battery rows, full, stale and disconnected layouts\n";
+    }catch(const std::exception& e){std::cerr<<e.what()<<"\n";rc=1;}
+    CoUninitialize();return rc;
+}

@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.WindSend" parent="android:Theme.Material.Light.NoActionBar" />
+
+    <!-- Match the default Compose surface before saved theme preferences are available. -->
+    <color name="launch_background">#F9F8FF</color>
+
+    <style name="Theme.WindSend.Splash" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/launch_background</item>
+        <!-- Omitting the icon lets Android fall back to the launcher icon. -->
+        <item name="windowSplashScreenAnimatedIcon">@android:color/transparent</item>
+        <item name="postSplashScreenTheme">@style/Theme.WindSend</item>
+    </style>
+
+    <!-- The Compose modal sheet already dims the underlying task. -->
+    <style name="Theme.WindSend.TilePreferences" parent="Theme.WindSend.ShareSheet">
+        <item name="android:backgroundDimEnabled">false</item>
+    </style>
+
+    <style name="Theme.WindSend.ShareSheet" parent="Theme.WindSend">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowContentOverlay">@null</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:backgroundDimEnabled">true</item>
+        <item name="android:backgroundDimAmount">0.45</item>
+        <item name="android:colorBackgroundCacheHint">@null</item>
+    </style>
+</resources>

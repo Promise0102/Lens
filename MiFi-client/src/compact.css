@@ -1,0 +1,239 @@
+/* UDX710-TOOLS Vue UI. Keep its own palette, controls and responsive desktop layout. */
+/* The native bottom bar uses the Vue menu buttons and heading, even when they are hidden. */
+#app > .min-h-screen > aside,
+#app > .min-h-screen > .fixed.inset-0.z-40:has(+ aside),
+#app main > header > div > .justify-between > div:has(> div > h2),
+#app main > header button:has(.fa-bars, [data-icon="bars"]) { display: none !important; }
+#app main { min-width: 0; margin-left: 0 !important; }
+#app main > header .flex:has(> div > span.animate-pulse) {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+#app main > header .flex:has(> span.animate-pulse) {
+  margin-inline-end: auto;
+  padding: 6px 10px;
+  border-radius: 999px;
+}
+#app main > header span.animate-pulse + span { display: inline; }
+
+/* Both window sizes use the same header. Match the locale control, never its position. */
+#app main > header button[title="Switch to English"],
+#app main > header button[title="切换到中文"],
+#app main > header button:has(.fa-globe, [data-icon="globe"]) { display: none !important; }
+
+/* Hide the entire details card even during Vue transitions and Font Awesome's i-to-svg swap. */
+#app main > header + div > .space-y-6 > [data-mifi-system-details],
+#app main > header + div > .space-y-6 > .rounded-3xl:has(> .grid :is(.fa-code-branch, [data-icon="code-branch"])):has(> .grid :is(.fa-desktop, [data-icon="desktop"])) {
+  display: none !important;
+}
+
+@media screen and (max-width: 767px) {
+  #app main {
+    font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif;
+    font-variant-numeric: tabular-nums;
+  }
+  #app main > header { padding: 7px 10px 5px; }
+  #app main > header > div { padding: 5px 7px; border-radius: 12px; }
+  #app main > header button {
+    width: 32px;
+    height: 32px;
+    min-width: 32px;
+    min-height: 32px;
+    border-radius: 8px;
+  }
+  #app main > header + div { padding: 5px 10px 14px; }
+  #app main > header + div > .space-y-6 > :not([hidden]) ~ :not([hidden]) {
+    margin-top: 10px;
+  }
+  #app main > header + div > .space-y-6 > :is(.p-5, .p-6),
+  #app main > header + div > .space-y-6 > .grid > .p-6 {
+    padding: 14px;
+    border-radius: 15px;
+  }
+  #app main > header + div > .space-y-6 > .grid.gap-6 { gap: 10px; }
+  #app main > header + div > .space-y-6 .mb-6 { margin-bottom: 13px; }
+  #app main > header + div > .space-y-6 .py-12 { padding-block: 22px; }
+  #app .fade-leave-active,
+  #app .fade-enter-active { transition-duration: 110ms; }
+  #app :is(button, a, select, input, textarea):focus-visible {
+    outline: 2px solid #3b99ef;
+    outline-offset: 1px;
+  }
+
+  /* Login, recovery and Vue Teleport dialogs must fit even when the window is short. */
+  .fixed.inset-0.flex.items-center.justify-center > .w-full[class*="max-w-"]:not([class*="max-h-"]) {
+    max-height: calc(100dvh - 32px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    overflow-wrap: anywhere;
+  }
+  #app .fixed.inset-0 > .relative.max-w-md:has(form) {
+    max-width: 368px;
+    border-radius: 20px;
+
+    & .p-8 { padding: 20px 24px 12px; }
+    & .text-center.mb-8 { margin-bottom: 15px; }
+    & .w-20.h-20 { width: 54px; height: 54px; margin-bottom: 8px; }
+    & .w-20.h-20 > svg { font-size: 22px; }
+    & h1 { font-size: 21px; line-height: 28px; }
+    & h1 + p { font-size: 14px; }
+    & form.space-y-6 > :not([hidden]) ~ :not([hidden]) { margin-top: 14px; }
+    & form .py-4 { padding-block: 9px; font-size: 16px; }
+    & form input.sr-only { min-width: 0; min-height: 0; }
+    & form + .mt-4 { margin-top: 6px; }
+    & form + .mt-4 button { min-height: 30px; }
+    & .px-8.py-4 { padding: 10px; }
+  }
+
+  /* Mobile styles upstream suppress native checkbox marks. Restore them for batch selection. */
+  #app main input[type="checkbox"].w-4:not(.sr-only) {
+    appearance: auto;
+    min-width: 17px;
+    min-height: 17px;
+    accent-color: #059669;
+    cursor: pointer;
+  }
+  #app main .space-y-6:has(> .overflow-x-auto > button :is(.fa-inbox, [data-icon="inbox"])) {
+    & > .overflow-x-auto { padding: 4px; }
+    & > .overflow-x-auto > button {
+      min-height: 35px;
+      min-width: max-content;
+      padding: 5px 7px;
+    }
+    & > .overflow-x-auto > button > span { font-size: 13px; }
+    & > :is(.space-y-4, .space-y-6) > * + *,
+    & .space-y-3 > .group + .group { margin-top: 8px; }
+    & > .space-y-4 > .flex,
+    & > .space-y-4 > .flex > .flex,
+    & > .space-y-6 > div > .flex,
+    & > .space-y-6 > div > .flex > .flex {
+      flex-wrap: wrap;
+      gap: 7px;
+    }
+    & > .space-y-4 > .flex { padding: 6px 8px; border-radius: 12px; }
+    & > .space-y-4 > .flex > *,
+    & > .space-y-4 > .flex > .flex > *,
+    & > .space-y-6 > div > .flex > .flex > * { margin-left: 0; }
+    & > .space-y-4 > .flex > span { font-size: 13px; padding-inline: 5px; }
+    & > .space-y-4 button,
+    & > .space-y-6 > div > .flex button {
+      min-height: 32px;
+      min-width: 0;
+      padding: 5px 10px;
+      border-radius: 8px;
+      white-space: nowrap;
+      font-size: 13px;
+    }
+    & > .space-y-6 > .p-6 { padding: 14px; border-radius: 14px; }
+    & > .space-y-6 > .p-6 .space-y-4 > div + div { margin-top: 9px; }
+    & > .space-y-6 :is(input[type="tel"], textarea) {
+      padding: 8px 10px;
+      min-height: 36px;
+      font-size: 14px;
+    }
+    & > .rounded-3xl > .justify-between:first-child {
+      flex-wrap: wrap;
+      gap: 10px;
+
+      & .w-10.h-10 { width: 32px; height: 32px; }
+      & h3 { margin-left: 8px; font-size: 15px; }
+      & button { padding: 5px 8px; border-radius: 8px; min-width: 32px; min-height: 32px; font-size: 14px; }
+    }
+    & > .space-y-4 .group.cursor-pointer {
+      padding: 10px 8px 10px 13px;
+      border-radius: 12px;
+      box-shadow: 0 2px 6px rgb(15 23 42 / 5%);
+      transition-duration: 120ms;
+
+      & > .flex.items-start { padding-left: 0; }
+      & > .flex.items-start > * + * { margin-left: 8px; }
+      & .w-12.h-12 { width: 32px; height: 32px; border-radius: 9px; font-size: 13px; }
+      & .truncate { font-size: 14px; line-height: 20px; }
+      & p { font-size: 13px; line-height: 19px; overflow-wrap: anywhere; }
+      & .flex > button { padding: 4px 5px; align-self: center; opacity: 0.84; }
+      & .flex > button:hover { opacity: 1; }
+    }
+  }
+  body > .fixed.inset-0 > .max-w-lg:has(.fa-envelope):has(textarea) {
+    border-radius: 16px;
+
+    & > .p-6 { padding: 12px 14px; }
+    & > .border-b { position: sticky; top: 0; z-index: 1; background-color: white; }
+    & .space-y-4 > div + div { margin-top: 10px; }
+    & .pt-4 { padding-top: 10px; }
+    & p.leading-relaxed { white-space: pre-wrap; user-select: text; font-size: 14px; }
+    & .w-12.h-12 { width: 36px; height: 36px; }
+    & textarea { font-size: 14px; padding: 9px; }
+    & button { min-height: 34px; }
+  }
+  html.dark body > .fixed.inset-0 > .max-w-lg:has(.fa-envelope):has(textarea) > .border-b {
+    background-color: #1e293b;
+  }
+
+  /* SystemMonitor shows six metrics in portrait, plus precise RSRP in landscape. */
+  #app main .space-y-6:has(> .relative .fa-satellite-dish) {
+    & > .relative:first-child .justify-between { gap: 6px; }
+    & > .relative:first-child .w-12.h-12 { width: 35px; height: 35px; flex-shrink: 0; }
+    & > .relative:first-child .space-x-3 > :last-child,
+    & > .relative:first-child .space-x-4 > * + * { margin-left: 7px; }
+    & > .relative:first-child .space-x-4 { flex-shrink: 0; }
+    & > .relative:first-child .space-x-4 > * {
+      padding: 6px 8px;
+      white-space: nowrap;
+      min-width: 32px;
+      min-height: 32px;
+    }
+    & > .relative:first-child .space-x-4 span { font-size: 13px; }
+    & > .relative:first-child .grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    & > .relative:first-child .grid > .group { padding: 9px 3px; }
+    & > .relative:first-child .grid > .group .w-8.h-8 { display: none; }
+    & > .relative:first-child .grid > .group p:first-of-type { font-size: 12px; line-height: 17px; }
+    & > .relative:first-child .grid > .group p:last-child { overflow-wrap: anywhere; }
+    & > .grid.grid-cols-2 > .group { padding: 9px; }
+    & > .grid.grid-cols-2 > .group .w-10.h-10 { width: 30px; height: 30px; }
+    & > .grid.grid-cols-2 .min-w-0 > p { overflow-wrap: anywhere; }
+  }
+
+  /* Traffic summary. Keep totals on a separate line if the device exposes three counters. */
+  #app main .space-y-6 > .grid:first-child:has(.fa-arrow-trend-up) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+
+    & > .p-6 { padding: 10px; }
+    & > .p-6:nth-child(odd):last-child { grid-column: 1 / -1; }
+    & .w-12.h-12 { width: 30px; height: 30px; flex-shrink: 0; }
+    & .mb-4 { margin-bottom: 6px; }
+    & .space-x-3 > :last-child { margin-left: 8px; }
+    & .text-sm { font-size: 12px; line-height: 17px; }
+    & .text-2xl { font-size: 16px; line-height: 22px; overflow-wrap: anywhere; }
+  }
+}
+@media screen and (orientation: landscape) and (min-width: 384px) and (max-width: 767px) {
+  #app main .space-y-6:has(> .relative .fa-satellite-dish) > .relative:first-child .grid:has(> .group:nth-child(7):last-child) {
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+
+    & > .group { grid-column: span 3; }
+    & > .group:nth-last-child(-n+3) { grid-column: span 4; }
+  }
+}
+@media screen and (max-width: 767px) and (max-height: 660px) {
+  #app main .space-y-6:has(> .overflow-x-auto > button :is(.fa-inbox, [data-icon="inbox"])) {
+    & > .space-y-4 .group.cursor-pointer {
+      padding-block: 7px;
+      & p.line-clamp-2 { -webkit-line-clamp: 1; }
+    }
+    & > .space-y-4 > .flex.justify-center { padding-block: 2px; }
+  }
+}
+@media screen and (max-width: 419px) {
+  #app main .group.cursor-pointer:has(.line-clamp-2) .w-12.h-12:has(.fa-user) { display: none; }
+  #app main .group.cursor-pointer:has(.line-clamp-2) .w-12.h-12:first-child + .flex-1 { margin-left: 0; }
+}
+@media screen and (max-height: 460px) and (max-width: 767px) {
+  #app .fixed.inset-0 > .relative.max-w-md:has(form) {
+    & .p-8 { padding-block: 12px 5px; }
+    & .w-20.h-20 { width: 40px; height: 40px; }
+    & .text-center.mb-8 { margin-bottom: 10px; }
+    & form.space-y-6 > :not([hidden]) ~ :not([hidden]) { margin-top: 10px; }
+  }
+}

@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="rim" x2=".32" y2="1">
+      <stop stop-color="#ffffff"/><stop offset=".18" stop-color="#93afc6"/>
+      <stop offset=".42" stop-color="#3a5267"/><stop offset=".63" stop-color="#1c2942"/>
+      <stop offset=".83" stop-color="#7b8a9f"/><stop offset="1" stop-color="#d3ebfb"/>
+    </linearGradient>
+    <linearGradient id="glass" x1=".17" y1="0" x2=".71" y2="1">
+      <stop stop-color="#3a4b60"/><stop offset=".38" stop-color="#142334"/>
+      <stop offset=".76" stop-color="#070f20"/><stop offset="1" stop-color="#101832"/>
+    </linearGradient>
+    <radialGradient id="left" cx=".04" cy=".82" r=".66">
+      <stop stop-color="#15d6ec" stop-opacity=".82"/><stop offset=".35" stop-color="#057991" stop-opacity=".62"/>
+      <stop offset="1" stop-color="#061727" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="right" cx=".99" cy=".25" r=".72">
+      <stop stop-color="#868efa" stop-opacity=".9"/><stop offset=".42" stop-color="#37459a" stop-opacity=".58"/>
+      <stop offset="1" stop-color="#0b1331" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="well" cx=".51" cy=".48" r=".58">
+      <stop stop-color="#070d19"/><stop offset=".8" stop-color="#07111d" stop-opacity=".28"/><stop offset="1" stop-color="#12182a" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="arc" x1=".5" y1="0" x2=".5" y2="1">
+      <stop stop-color="white"/><stop offset=".58" stop-color="#f5fdff"/><stop offset="1" stop-color="#b8e6ff"/>
+    </linearGradient>
+    <linearGradient id="sheen" x1=".1" y1="0" x2=".63" y2="1">
+      <stop stop-color="#e1f4ff" stop-opacity=".32"/><stop offset=".62" stop-color="#bedcff" stop-opacity=".045"/><stop offset="1" stop-color="#fff" stop-opacity="0"/>
+    </linearGradient>
+    <radialGradient id="glow">
+      <stop stop-color="#4cfbed" stop-opacity=".55"/><stop offset=".5" stop-color="#16ebef" stop-opacity=".16"/><stop offset="1" stop-color="#16ebef" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="pearl" cx=".36" cy=".22" r=".92">
+      <stop stop-color="#f2ffff"/><stop offset=".37" stop-color="#8effef"/><stop offset=".88" stop-color="#28dadf"/><stop offset="1" stop-color="#0dd2e1"/>
+    </radialGradient>
+    <path id="base" d="M128 6C191 6 214 6 234 28C251 46 250 73 250 128S251 210 234 228C214 250 191 250 128 250S42 250 22 228C5 210 6 183 6 128S5 46 22 28C42 6 65 6 128 6Z"/>
+    <clipPath id="pane"><use href="#base"/></clipPath>
+    <g id="signal" fill="none" stroke-linecap="round" stroke-width="19.5">
+      <path d="M45 94 A126 126 0 0 1 211 94"/>
+      <path d="M70 123 A88 88 0 0 1 186 123"/>
+      <path d="M95 152 A50 50 0 0 1 161 152"/>
+    </g>
+  </defs>
+  <use href="#base" fill="url(#glass)" stroke="#0e1620" stroke-width="3.5"/>
+  <use href="#base" fill="url(#left)"/><use href="#base" fill="url(#right)"/><use href="#base" fill="url(#well)"/>
+  <g clip-path="url(#pane)">
+    <path fill="url(#sheen)" d="M0 1H258V18C179 135 70 72 0 159Z"/>
+    <path fill="none" stroke="#d4f3ff" stroke-opacity=".14" stroke-width="2" d="M0 152C82 83 178 141 257 10"/>
+  </g>
+  <use href="#base" fill="none" stroke="url(#rim)" stroke-width="3"/>
+  <use href="#base" fill="none" stroke="#deedff" stroke-width="1.5" stroke-opacity=".25" transform="translate(6 6) scale(.953125)"/>
+  <use href="#signal" stroke="#02070f" stroke-opacity=".75" transform="translate(0 3)"/>
+  <use href="#signal" stroke="url(#arc)"/>
+  <circle cx="128" cy="187" r="50" fill="url(#glow)"/>
+  <circle cx="128" cy="187" r="15.5" fill="url(#pearl)" stroke="#aafffc" stroke-width="1.2"/>
+</svg>

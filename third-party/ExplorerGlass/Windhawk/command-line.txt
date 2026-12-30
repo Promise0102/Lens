@@ -1,0 +1,44 @@
+# Windhawk command line
+
+Windhawk ships with two executables that can be driven from the command line:
+windhawk-cli.exe for scripting and automation, and windhawk.exe for controlling
+the application itself.
+
+## windhawk-cli.exe
+
+windhawk-cli.exe is a command-line interface for managing Windhawk without the
+graphical UI, intended for scripts, automation, CI, and headless setups. It can
+install, update, remove, enable, and disable mods, query the online mod
+repository, view and change per-mod and global Windhawk settings, compile local
+mod source files, and check for or install Windhawk updates.
+
+To see the full list of commands and options, run:
+
+windhawk-cli.exe --help
+
+Every command group and subcommand also has its own help, for example:
+
+windhawk-cli.exe mod --help
+
+## windhawk.exe
+
+windhawk.exe is the main Windhawk application. Running it without arguments
+opens the main window. The flags below change that behavior.
+
+A common question is how to run Windhawk without opening the main window. Use
+the -tray-only flag:
+
+windhawk.exe -tray-only
+
+Other flags that may be useful:
+
+windhawk.exe -exit [-wait]
+windhawk.exe -restart [-tray-only]
+windhawk.exe -safe-mode
+
+- -exit shuts down the running Windhawk instance. Add -wait to block until it
+  has fully terminated before the command returns.
+- -restart restarts Windhawk. Add -tray-only to bring it back without opening
+  the main window.
+- -safe-mode starts Windhawk without loading any mods, which is useful for
+  troubleshooting.

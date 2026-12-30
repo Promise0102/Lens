@@ -1,0 +1,47 @@
+/* A still on the desktop-styles page, with the original theme behind settings. */
+#app {
+  --home-shade:linear-gradient(180deg,rgba(7,9,14,.56),rgba(6,9,15,.30) 44%,rgba(5,7,9,.19));
+}
+html[data-ui-theme="light-blue"] #app {
+  --home-shade:linear-gradient(180deg,#ffffff9c,#ffffff3b 54%,#ffffff23);
+}
+#app.has-still:has(#content .desktop-toolbar) {
+  /* Fade the composited wallpaper to the theme. No opacity on controls or cards. */
+  --home-veil:color-mix(in srgb,var(--lume-page-background) var(--home-transparency,0%),transparent);
+  background-color:var(--lume-page-background);
+  background-image:linear-gradient(var(--home-veil),var(--home-veil)),var(--home-shade),var(--desktop-still);
+  background-position:center;
+  background-size:cover;
+  background-repeat:no-repeat;
+}
+#app.has-still.home-solid:has(#content .desktop-toolbar) { background-image:none; }
+#app.has-still .ExperienceRoot:has(.desktop-toolbar),
+#app.has-still .ExperienceRoot:has(.desktop-toolbar) .DesktopBeautyLayout { background:transparent; }
+#app.has-still .desktop-toolbar .DesktopTitle,
+#app.has-still:has(.desktop-toolbar) .lumadesk-mark {
+  text-shadow:0 1px 7px #000b;
+}
+#app.has-still .ExperienceRoot:has(.desktop-toolbar) .Card {
+  background: linear-gradient(155deg,rgba(43,47,57,.68),rgba(12,14,20,.70));
+  border:1px solid rgba(255,255,255,.14);
+  border-top-color:rgba(255,255,255,.27);
+  backdrop-filter:blur(22px) saturate(122%);
+  box-shadow:0 7px 22px #0002,inset 0 1px 0 #ffffff0b;
+}
+#app.has-still .ExperienceRoot:has(.desktop-toolbar) .Card:is(:hover,:focus-within) {
+  border-color:rgba(229,242,255,.58);
+  box-shadow:inset 0 0 0 1px #ffffff14;
+}
+#app.has-still .desktop-toolbar .ModuleSearch {
+  background:rgba(17,21,28,.63);border-color:rgba(255,255,255,.2);
+  backdrop-filter:blur(18px);
+}
+#app.has-still .desktop-toolbar .SearchInput::placeholder { color:rgba(245,249,255,.68); }
+html[data-ui-theme="light-blue"] #app.has-still .ExperienceRoot:has(.desktop-toolbar) .Card,
+html[data-ui-theme="light-blue"] #app.has-still .desktop-toolbar .ModuleSearch {
+  background:linear-gradient(155deg,#fffe,#f5f9ffb8);
+  border-color:#ffffffb3;
+}
+html[data-ui-theme="light-blue"] #app.has-still .desktop-toolbar .SearchInput::placeholder { color:#475369; }
+html[data-ui-theme="light-blue"] #app.has-still .desktop-toolbar .DesktopTitle,
+html[data-ui-theme="light-blue"] #app.has-still:has(.desktop-toolbar) .lumadesk-mark { text-shadow:0 1px 6px #fffd; }
