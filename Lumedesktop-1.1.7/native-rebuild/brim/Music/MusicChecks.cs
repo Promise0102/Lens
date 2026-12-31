@@ -16,10 +16,12 @@ internal static class MusicChecks
             {
                 "/api/song/lyric?id=100&lv=-1&kv=-1&tv=-1&yv=-1" =>
                     """{"yrc":{"lyric":"[900,800](900,300,0)甲(1200,500,0)乙"},"lrc":{"lyric":"[00:00]fallback"}}""",
-                "/api/song/lyric?id=101&lv=-1&kv=-1&tv=-1&yv=-1" => "{}",
+                "/api/song/lyric?id=101&lv=-1&kv=-1&tv=-1&yv=-1" =>
+                    """{"lrc":{"lyric":"[00:00]暂无歌词\n[00:02]无歌词"}}""",
                 "/api/search/get/web?type=1&limit=8&s=Test%20Row" =>
                     """{"result":{"songs":[{"name":"Test","duration":8500,"artists":[{"name":"Row"}],"id":115},{"name":"Test","duration":5000,"artists":[{"name":"Row"}],"id":102}]}}""",
-                "/api/song/lyric?id=102&lv=-1&kv=-1&tv=-1&yv=-1" => """{"lrc":{"lyric":"[00:03.125]found"}}""",
+                "/api/song/lyric?id=102&lv=-1&kv=-1&tv=-1&yv=-1" =>
+                    """{"yrc":{"lyric":"[0,1000](0,1000,0)暂无歌词"},"lrc":{"lyric":"[00:03.125]found"}}""",
                 "/api/song/detail?ids=[100]" => """{"songs":[{"id":99,"album":{"picUrl":"https://p1.music.126.net/wrong.jpg"}},{"id":100,"album":{"picUrl":"http://p2.music.126.net/ok.png?drop=1"}}]}""",
                 "/api/song/detail?ids=[101]" => """{"songs":[{"id":101,"album":{"picUrl":"https://other.invalid/wrong.jpg"}}]}""",
                 _ => throw new InvalidDataException("Unknown test route.")
@@ -30,6 +32,9 @@ internal static class MusicChecks
 
     internal static string Run()
     {
+        if (BrimDeck.Native.NeteaseProcess.EarliestTick(30_000, -10_000) != 0 ||
+            BrimDeck.Native.NeteaseProcess.EarliestTick(30_000, 5_000) != 24_000 ||
+            BrimDeck.Native.NeteaseProcess.EarliestTick(30_000, 40_000) != 0) return "{}";
         var state = new NeteaseLogState();
         var now = DateTimeOffset.UnixEpoch;
         foreach (var row in new[] {
@@ -63,6 +68,8 @@ internal static class MusicChecks
             frozen.RootElement.GetProperty("positionMs").GetInt32() != 2500) return "{}";
         state = state.Apply(new(NeteaseLogKind.Buffered, 1800), now.AddMilliseconds(200), 1800);
         if (state.Track?.Position(now.AddMilliseconds(700)).TotalMilliseconds != 3000) return "{}";
+        if (Lyrics.Parse("[00:00]暂无歌词\n[00:02]测试行", null, 5, "test").Lines is not [{ Seconds: 2, Text: "测试行" }] ||
+            Lyrics.Parse("[00:00]纯音乐，请欣赏", null, 5, "test").Instrumental != true) return "{}";
         using var local = JsonDocument.Parse(MusicModule.Invoke(JsonSerializer.SerializeToElement(new
         {
             op = "parse", text = "[offset:50]\n[00:01]<00:01>甲<00:01.5>乙<00:02>\n[00:02]\n[00:03]丙"

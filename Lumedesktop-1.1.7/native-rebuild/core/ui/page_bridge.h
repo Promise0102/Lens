@@ -223,6 +223,10 @@ enum class PageCommand {
     MomentsScaleFirst, MomentsScaleLast = MomentsScaleFirst + 250,
     PomodoroScaleFirst, PomodoroScaleLast = PomodoroScaleFirst + 250,
     CountdownScaleFirst, CountdownScaleLast = CountdownScaleFirst + 250,
+    IslandCompactFaceFirst, IslandCompactFaceLast = IslandCompactFaceFirst + 5,
+    IslandCompactTimeFontFirst, IslandCompactTimeFontLast = IslandCompactTimeFontFirst + 5,
+    IslandCompactFaceNone, IslandCompactTimeFontNone,
+    IslandCompactTimeOn, IslandCompactTimeOff,
 };
 
 // Only the exact, versioned page protocol is accepted; no normalization.

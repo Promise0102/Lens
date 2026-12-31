@@ -11,7 +11,8 @@ import {
   createVisibilityCleanup,
 } from "./state.js";
 import { mountTitlebar } from "./titlebar.js";
-import { catalog, syncMusicDesktopControls, search, unavailablePage } from "./pages.js";
+import { catalog, syncMusicDesktopControls, syncPetCard, search, unavailablePage } from "./pages.js";
+import {syncHomePreview} from './desktop-home.js';
 import {updateClockPreview} from './clock.js';
 import {mountRadialShortcut} from './radial.js';
 import {mountDockSummonShortcut,syncDockControls} from './dock.js';
@@ -19,6 +20,7 @@ import {islandStatus,syncIslandControls,validIslandHoverDelay,previewIslandHover
 import {createComponentSettingsController} from './component-settings.js';
 import {createComponentSettingsCommands} from './component-settings-commands.js';
 import {mountOrganizerTitleEditor} from './organizer.js';
+import {updateIslandTime} from './island-time.js';
 import {islandStyleWidgets} from './island-styles.js';
 import {mountExpandedWidgetPicker} from './expanded-widgets.js';
 import {mountTodoBoards} from './todo-board.js';
@@ -54,6 +56,7 @@ const diagnostics = {
   text: diagnosticReportText,
 };
 let state = initialState(),
+  homeFilter = 'all',
   musicDesktopState = {enabled:false,pending:false},
   unavailableTitle = "",
   tab = "settings",
@@ -70,7 +73,7 @@ function allowIdleCatalog(generation) {
   const widgets=state.view==='widgets';
   const cleanPath=widgets ? state.history.length===1&&state.history[0]==='desktopBeauty'
                           : state.view==='desktopBeauty'&&!state.history.length;
-  if(!cleanPath || state.query || Object.values(state).includes('saving') ||
+  if(!cleanPath || homeFilter!=='all' || state.query || Object.values(state).includes('saving') ||
      musicDesktopState.pending || state.notes?.pending ||
      app.querySelector('.settings, dialog[open], [aria-modal="true"], [contenteditable="true"], [aria-busy="true"], textarea'))return;
   const grid=content.querySelector(widgets?'.widget-catalog .CardGrid':'.ExperienceRoot:not(.widget-catalog) .CardGrid');
@@ -278,6 +281,19 @@ function notify(title) {
 function showNotice(text, options) {
   notices.show(text, options);
 }
+let petTimeout=null;
+function requestPet(action) {
+  if(petTimeout!==null)return;
+  const fail=()=>{
+    clearTimeout(petTimeout);petTimeout=null;
+    state={...state,bongoCatStatus:'unavailable'};
+    syncPetCard(content,state);
+  };
+  state={...state,bongoCatStatus:action==='snapshot'?'loading':'saving'};
+  syncPetCard(content,state);
+  petTimeout=setTimeout(fail,12000);
+  if(!bridge.localFeature('bongoCat',action))fail();
+}
 function toggleLocalFeature(id) {
   const status=id+'Status';
   if (!['mifi','middleClose'].includes(id) || ['loading','saving'].includes(state[status])) return;
@@ -355,11 +371,24 @@ function openMusicDesktopSettings() {
   else dispatch({type:'navigate',view:'musicDesktop'});
   if(!musicDesktopState.pending)musicDesktopController.load();
 }
-function dispatch(event) {
+function dispatch(event,afterRender) {
+  if(event.type==='back'||(event.type==='navigate'&&state.view!==event.view)){
+    const origin=state.view;
+    interactionMotion.navigate(content,()=>{
+      // Commit history with the selected page. A superseded snapshot must
+      // not leave a phantom page in the back stack or replace a host route.
+      if(state.view!==origin)return;
+      updateState(event);
+      afterRender?.();
+    },event.type==='back');
+  }else updateState(event);
+}
+function updateState(event) {
   const previousState=state;
   state = reduce(state, event);
   if(organizerTimer!==null&&state.organizerStatus!=='saving'){clearTimeout(organizerTimer);organizerTimer=null;}
   glass.sync();  // The glass controls follow the component's material.
+  if(state.view==='desktopBeauty'&&state.dock!==previousState.dock)syncHomePreview(content,'dock',state);
   if((event.type==='host'&&event.message.type==='island-notifications-state')||
      (['request','unavailable'].includes(event.type)&&event.scope==='island-notifications')){
     if(event.type==='host'&&state.islandNotificationsStatus!=='saving'){clearTimeout(islandNotificationTimeout);islandNotificationTimeout=null;}
@@ -368,6 +397,8 @@ function dispatch(event) {
   if((event.type==='host'&&event.message.type==='dynamicIsland-state') ||
      (['request','unavailable'].includes(event.type)&&event.scope==='dynamicIsland')) {
     syncIslandControls(content,state);
+    if(state.view==='desktopBeauty')syncHomePreview(content,'dynamicIsland',state);
+    if(state.view==='desktopBeauty'||(state.view==='dynamicIsland'&&tab==='time'))syncTimeTimer();
     if(['error','unavailable','recovered'].includes(state.dynamicIslandStatus) &&
       !content.querySelector('[data-settings-scope="dynamicIsland"]'))showNotice(islandStatus(state));
     return;
@@ -413,7 +444,7 @@ function render() {
       applicationSettings.show(applicationSettingsSection);
       break;
     case "desktopBeauty":
-      content.innerHTML = catalog(state, false);
+      content.innerHTML = catalog(state, false, homeFilter);
       break;
     case "systemGlass":
       content.innerHTML='<div class="system-glass"></div>';
@@ -467,9 +498,22 @@ function updateClock() {
 }
 // Timers exist only while their surface is visible; no polling while minimized.
 const clockTimer = createClockPreviewTimer(updateClock);
+let islandTimeTimer=null;
+function syncTimeTimer(){
+  const island=state.dynamicIsland;
+  const homeClock=state.view==='desktopBeauty'&&island.enabled&&homeFilter!=='off'&&!island.leftWidget&&!island.rightWidget;
+  const showClock=state.visible&&!document.hidden&&(homeClock||state.view==='dynamicIsland'&&tab==='time')&&
+    island.compactTimeEnabled!==false&&island.compactTimeFont!==6;
+  if(!showClock){clearInterval(islandTimeTimer);islandTimeTimer=null;}
+  else if(islandTimeTimer===null){
+    const tick=()=>updateIslandTime(content,state.dynamicIsland);
+    tick();islandTimeTimer=setInterval(tick,1000);
+  }
+}
 function updateVisibility() {
   islandTools.setVisible(state.view==='dynamicIsland'&&tab==='tools'&&state.visible&&!document.hidden);
   const visible = document.visibilityState === "visible" && state.visible;
+  syncTimeTimer();
   if (!visible) radialShortcut.cancel();
   clockTimer.update({
     nativeVisible: state.visible,
@@ -491,7 +535,15 @@ content.addEventListener("click", (event) => {
   const button = event.target.closest("button");
   if (!button || button.disabled || button.getAttribute('aria-disabled')==='true') return;
   notices.dismiss();
-  if (button.dataset.view) {
+  if(button.dataset.homeFilter) {
+    if(homeFilter===button.dataset.homeFilter)return;
+    homeFilter=button.dataset.homeFilter;
+    content.querySelectorAll('[data-home-filter]').forEach(item=>item.setAttribute('aria-pressed',String(item===button)));
+    const grid=content.querySelector('.CardGrid');
+    grid.scrollTop=0;
+    syncTimeTimer();
+    interactionMotion.reveal(grid);
+  } else if (button.dataset.view) {
     tab = button.dataset.view === "todayTodo" ? "todo" : button.dataset.view === "dock" ? "dock" : "settings";
     dispatch({ type: "navigate", view: button.dataset.view });
   } else if (button.dataset.action === "back") {
@@ -525,8 +577,9 @@ content.addEventListener("click", (event) => {
   } else if (button.dataset.action==='organizer-toggle'&&!state.organizer.collections.length) {
     // Don't create an anonymous default group when the user enables an empty organizer.
     tab='settings';
-    dispatch({type:'navigate',view:'organizer'});
-    content.querySelector('[data-org-name]')?.focus();
+    dispatch({type:'navigate',view:'organizer'},()=>content.querySelector('[data-org-name]')?.focus());
+  } else if (button.dataset.action==='bongoCat-toggle') {
+    requestPet(state.bongoCat.enabled?'disable':'enable');
   } else if (button.dataset.action==='paste-toggle') {
     requestLink('pasteHistory',{value:!state.clipboard.enabled});
   } else if (button.dataset.action==='link-toggle') {
@@ -552,9 +605,15 @@ content.addEventListener("click", (event) => {
       state = {...state, notes:{...state.notes, pending:true}};
       syncNotesControls();
     }
+  } else if(button.dataset.islandTime){
+    const key=button.dataset.islandTime,value=Number(button.dataset.value);
+    if(['compactFace','compactTimeFont'].includes(key)&&Number.isInteger(value)&&value>=0&&value<=6&&
+       (state.dynamicIsland[key]??0)!==value)request('dynamicIsland',key,value);
   } else if(button.dataset.islandStyleWidget){
     if(islandStyleWidgets.includes(button.dataset.islandStyleWidget)){
+      const changed=button.getAttribute('aria-pressed')!=='true';
       state={...state,islandStyleWidget:button.dataset.islandStyleWidget};syncIslandControls(content,state);
+      if(changed)interactionMotion.reveal(content.querySelector('[data-island-style-cards]'));
     }
   } else if(button.dataset.islandClockStyle){
     const style=button.dataset.islandClockStyle;
@@ -595,12 +654,13 @@ content.addEventListener("click", (event) => {
     input.focus();
     button.hidden = true;
     if (state.view === "search") {
-      dispatch({ type: "back" });
-      content.querySelector(".SearchInput")?.focus();
+      dispatch({ type: "back" },()=>content.querySelector(".SearchInput")?.focus());
     }
   } else if (button.dataset.tab) {
+    const changed=tab!==button.dataset.tab;
     tab = button.dataset.tab;
     render();
+    if(changed)interactionMotion.reveal(content.querySelector('.settings-card'));
     if(state.view==='dynamicIsland'&&tab==='notifications')sendIslandNotificationCommand({version:1,scope:'island-notifications',action:'snapshot'});
   }
 });
@@ -655,6 +715,12 @@ document.addEventListener("visibilitychange", updateVisibility);
 const unsubscribe = bridge.subscribe((message) => {
   if (message.type?.startsWith("wallpaper-")) return;
   if (message.type==='home-backdrop-state') { applicationSettings.handleMessage(message); return; }
+  if(message.type==='bongoCat-state'){
+    clearTimeout(petTimeout);petTimeout=null;
+    state={...state,bongoCat:message,bongoCatStatus:message.error?'error':'ready'};
+    syncPetCard(content,state);
+    return;
+  }
   if(message.type==='clipboard-count'){
     clipboardPage?.updateCount(message.count);
     return;
@@ -782,6 +848,7 @@ const unsubscribe = bridge.subscribe((message) => {
   }
   if (applicationSettings.handleMessage(message)) return;
   if (message.type === "navigate") {
+    interactionMotion.stopNavigation();
     if (message.page === "applicationSettings") {
       showApplicationSettings(message.section);
       return;
@@ -794,7 +861,8 @@ const unsubscribe = bridge.subscribe((message) => {
     const showIslandNotifications=isIsland&&message.section==='notifications';
     const showLyrics=isIsland&&message.section==='lyrics';
     const showIslandStyle=isIsland&&islandStyleWidgets.includes(message.section);
-    tab = isIsland ? (showLyrics ? 'lyrics' : showIslandNotifications ? 'notifications' : 'home') : message.page==="todayTodo" ? "todo" : message.page==="dock" ? "dock" : "settings";
+    const previousView=state.view,previousTab=tab;
+    tab = isIsland ? (message.section==='time' ? 'time' : showLyrics ? 'lyrics' : showIslandNotifications ? 'notifications' : 'home') : message.page==="todayTodo" ? "todo" : message.page==="dock" ? "dock" : "settings";
     if(showIslandStyle)state={...state,islandStyleWidget:message.section};
     if (state.view !== message.page) {
       state = {...state, view:message.page, history:["icons","taskbar","minimize","radial","dock","dynamicIsland","mifi","organizer"].includes(message.page)?["desktopBeauty"]:["desktopBeauty","widgets"]};
@@ -802,6 +870,7 @@ const unsubscribe = bridge.subscribe((message) => {
     render();
     if(showIslandNotifications)sendIslandNotificationCommand({version:1,scope:'island-notifications',action:'snapshot'});
     if(showIslandStyle)content.querySelector('[data-island-styles]')?.scrollIntoView({block:'nearest'});
+    if(previousView!==state.view||previousTab!==tab)interactionMotion.reveal(content.querySelector('.settings-card')||content);
     if(message.page==='radial'&&message.section==='shortcut')radialShortcut.start({waitForState:true});
   } else if (message.type === "visibility") {
     state = reduce(state, { type: "host", message });
@@ -812,6 +881,7 @@ const unsubscribe = bridge.subscribe((message) => {
   } else dispatch({ type: "host", message });
 });
 window.addEventListener("beforeunload", () => {
+  clearTimeout(petTimeout);
   clearTimeout(systemGlassTimeout);
   clearTimeout(linkTimeout);linkPage?.dispose();clipboardPage?.dispose();
   lyricPage?.dispose();
@@ -827,6 +897,7 @@ window.addEventListener("beforeunload", () => {
   unmountChoice();
   unmountRanges();
   radialShortcut.dispose();
+  clearInterval(islandTimeTimer);
   clockTimer.dispose();
   dockSummonShortcut.dispose();
   applicationSettings.dispose();
@@ -848,6 +919,7 @@ prepareInitialView(content).then(() => {
   else {
     applicationSettings.requestSnapshot();
     if(state.controlCenterStatus==='loading')bridge.localFeature('controlCenter','snapshot');
+    if(state.bongoCatStatus==='loading')requestPet('snapshot');
     if(state.systemGlassStatus==='loading')requestSystemGlass('snapshot');
     if(state.linkStatus==='loading')requestLink('snapshot');
   }

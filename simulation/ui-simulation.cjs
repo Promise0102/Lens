@@ -31,13 +31,8 @@ const failed=[],external=[];
  await page.goto('https://lume.local/index.html');
  await page.waitForSelector('.DesktopTitle');
  await page.evaluate(()=>{hostPost({type:'mifi-state',version:1,enabled:true,running:true,showButton:true,material:'liquid-glass',error:''});hostPost({type:'middleClose-state',version:1,enabled:true,error:''});hostPost({type:'controlCenter-state',version:1,material:'follow',error:''})});
- if(process.argv.includes('--wallpaper')){
-   const message=JSON.parse(require('node:child_process').execFileSync(path.join(__dirname,'check-desktop-still.exe'),['--json'],{windowsHide:true,maxBuffer:3100000,encoding:'utf8'}));
-   await page.evaluate(data=>window.hostPost(data),message);
-   await page.waitForSelector('#app.has-still');
-   assert(await page.evaluate(()=>getComputedStyle(document.querySelector('#app')).backgroundImage.includes('data:image/jpeg')));
-   console.log('PASS Wallpaper Engine still received and painted');
- }
+ assert.equal(await page.locator('#app').evaluate(el=>getComputedStyle(el).backgroundImage),'none');
+ assert.equal(await page.locator('#app').evaluate(el=>getComputedStyle(el).opacity),'1');
  await page.waitForTimeout(430);
  const home=await page.locator('body').innerText();
  assert(home.includes('桌面美化')&&home.includes('WiFi 小窗')&&home.includes('中键关闭窗口'));

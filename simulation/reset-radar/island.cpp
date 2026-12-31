@@ -52,14 +52,14 @@ int Pixel(HWND window,float dip,float scale){
     const auto dpi=std::lround(static_cast<float>(GetDpiForWindow(window))*scale);
     return static_cast<int>(std::lround(dip*static_cast<float>(dpi)/96.f));
 }
-void Click(IslandWindow& window,float x,float y,float scale){
+void Click(IslandWindow& window,float x,float y,float scale,bool settle=true){
     // The two rows are external links. Do not click them, even in simulation.
     Check(y<50||y>=radar::IntervalTop,"only navigation, inert header or interval targets permitted");
     const auto h=window.Handle();
     const auto pos=MAKELPARAM(Pixel(h,x,scale),Pixel(h,y,scale));
     SendMessageW(h,WM_LBUTTONDOWN,MK_LBUTTON,pos);
     SendMessageW(h,WM_LBUTTONUP,0,pos);
-    window.Settle();
+    if(settle)window.Settle();
 }
 void Wheel(IslandWindow& window,float x,float y,float scale,int delta,bool horizontal=false){
     const auto h=window.Handle();
@@ -165,6 +165,12 @@ void Verify(const std::filesystem::path& dir,IslandSize size,float scale,bool to
     Wheel(island,target,14,scale,WHEEL_DELTA,true);
     Check(island.Page()==IslandPage::Radar,"horizontal wheel forward to radar");
     Click(island,26,14,scale);Check(island.Page()==IslandPage::Music,"logo returns home");
+    // The forecast is taller than Music. Its stationary navigation stays
+    // usable before the height spring has finished expanding.
+    Click(island,target,14,scale,false);
+    Check(island.Page()==IslandPage::Radar,"begin forecast transition");
+    Click(island,26,14,scale);
+    Check(island.Expanded()&&island.Page()==IslandPage::Music,"rapid return keeps island open");
     Click(island,target,14,scale);island.Expand(false);island.Settle();
     Check(!island.Expanded()&&island.Page()==IslandPage::Music,"collapse clears radar selection");
     island.Stop();

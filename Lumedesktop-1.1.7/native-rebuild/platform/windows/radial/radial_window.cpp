@@ -6,6 +6,7 @@
 #include "platform/windows/widget_ui/LumeWidgetMenu.h"
 #include "platform/windows/material/annular_region.h"
 #include "platform/windows/widget_ui/layered_surface.h"
+#include "platform/windows/widget_ui/surface_motion.h"
 #include <windowsx.h>
 #include <objidl.h>
 #include <gdiplus.h>
@@ -27,11 +28,10 @@ void ScreenshotIcon(WidgetCanvas& canvas,float x,float y){
         canvas.Line(x+sign*size,y+size,x+sign*size,y+size-tip,0xffffff,.95f,1.5f);
     }
 }
-}
-void RadialWindow::Draw(WidgetCanvas& canvas,int hover){
-    if(hover>=0&&hover<10)
-        canvas.AnnularSector(Center,Center,Inner,Outer,hover*36.f-18,36,0x328dff,.40f);
+void DrawRing(WidgetCanvas& canvas,const SurfaceMotion& motion){
     for(int i=0;i<10;++i){
+        if(const float mix=motion.Highlight(i);mix>0)
+            canvas.AnnularSector(Center,Center,Inner,Outer,i*36.f-18,36,0x328dff,.40f*mix);
         const auto point=radial::SlotPosition(i);
         const auto x=point.x,y=point.y;
         if(i==radial::ScreenshotSlot)ScreenshotIcon(canvas,x,y-6);
@@ -44,10 +44,15 @@ void RadialWindow::Draw(WidgetCanvas& canvas,int hover){
         canvas.Text(text,{x-25,y+7,50,18},11,0xffffff,i==radial::ScreenshotSlot?.95f:.35f,false,WidgetTextAlign::Center);
     }
 }
+}
+void RadialWindow::Draw(WidgetCanvas& canvas,int hover){
+    SurfaceMotion motion;motion.target=hover;DrawRing(canvas,motion);
+}
 struct RadialWindow::Impl {
     HINSTANCE instance;std::function<void(UINT)> action;std::function<void()> changed;
     HWND window=nullptr;unsigned dpi=96;bool visible=false,frosted=false,transparent=false,acrylic=false,menu=false;
-    int hover=-1,pressed=-1;
+    int pressed=-1;
+    SurfaceMotion motion;
     std::unique_ptr<WidgetCanvas> canvas;WidgetBitmap bitmap;WidgetMaterialRuntime material;
     LayeredSurface surface;
     Impl(HINSTANCE i,std::function<void(UINT)> a,std::function<void()> c):instance(i),action(std::move(a)),changed(std::move(c)){}
@@ -81,7 +86,8 @@ struct RadialWindow::Impl {
         const int y=std::clamp(static_cast<int>(point.y)-size/2,static_cast<int>(info.rcWork.top),static_cast<int>(info.rcWork.bottom)-size);
         if(!SetWindowPos(window,HWND_TOPMOST,x,y,size,size,SWP_NOACTIVATE)||!Region())return false;
         if(!canvas)canvas=std::make_unique<WidgetCanvas>();
-        frosted=nextFrosted;transparent=nextTransparent;acrylic=nextAcrylic;hover=pressed=-1;visible=true;
+        frosted=nextFrosted;transparent=nextTransparent;acrylic=nextAcrylic;pressed=-1;visible=true;
+        motion.Enter(window);
         if(!Paint(frosted,transparent,acrylic)){Hide();return false;}
         ShowWindow(window,SW_SHOWNOACTIVATE);Notify();return true;
     }
@@ -90,11 +96,15 @@ struct RadialWindow::Impl {
         if(!canvas||!canvas->Begin(320,320,dpi))return false;
         if(acrylic) PaintAcrylic(*canvas,window,glass_scope::Radial,{Center-Outer,Center-Outer,2*Outer,2*Outer},Outer,nullptr,Inner);
         else { ForgetAcrylicWindow(window); canvas->AnnularSector(Center,Center,Inner,Outer,0,360,0xffffff,1.f/255); }
-        RadialWindow::Draw(*canvas,hover);
+        DrawRing(*canvas,motion);
         if(!canvas->Finish(bitmap))return false;
-        if(!surface.Present(window,bitmap))return false;
+        return surface.Upload(bitmap)&&Present();
+    }
+    bool Present(){
+        if(!surface.PresentCurrent(window,nullptr,motion.Opacity()))return false;
         if(transparent||acrylic){material.Detach();return true;}
         LumeMaterialParameters p{};p.size=sizeof(p);p.owner=window;p.frosted=frosted;p.opticalProfile=1;p.lightForeground=1;
+        p.opacityEnabled=1;p.opacity=motion.Opacity()/255.f;
         p.cornerRadius=160;p.innerRadius=76;p.studioScope=lume::platform::windows::glass_scope::Radial;
         BOOL animate=TRUE;SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&animate,0);p.reducedMotion=!animate;
         if(material.State()==WidgetMaterialState::Detached)material.Attach(p);else material.Update(p);
@@ -114,7 +124,8 @@ struct RadialWindow::Impl {
             },reinterpret_cast<LPARAM>(window));
         }
         if(window){ForgetAcrylicWindow(window);ShowWindow(window,SW_HIDE);}
-        visible=false;hover=pressed=-1;material.Detach();surface.Release();canvas.reset();bitmap={};Notify();
+        motion.Finish(window);
+        visible=false;pressed=-1;material.Detach();surface.Release();canvas.reset();bitmap={};Notify();
     }
     void Stop(){Hide();if(window){auto old=window;window=nullptr;DestroyWindow(old);}}
     void Menu(POINT point){
@@ -138,9 +149,9 @@ struct RadialWindow::Impl {
             case WM_PAINT:{PAINTSTRUCT paint{};BeginPaint(hwnd,&paint);EndPaint(hwnd,&paint);return 0;}
             case WM_NCHITTEST:{POINT p{GET_X_LPARAM(l),GET_Y_LPARAM(l)};ScreenToClient(hwnd,&p);
                 return radial::InRing(static_cast<float>(p.x)*96/self->dpi,static_cast<float>(p.y)*96/self->dpi)?HTCLIENT:HTTRANSPARENT;}
-            case WM_MOUSEMOVE:{const auto hit=self->Hit(l);if(hit!=self->hover){self->hover=hit;self->Paint(self->frosted,self->transparent,self->acrylic);}
+            case WM_MOUSEMOVE:{const auto hit=self->Hit(l);if(hit!=self->motion.target&&self->visible){self->motion.Move(hwnd,hit);self->Paint(self->frosted,self->transparent,self->acrylic);}
                 TRACKMOUSEEVENT track{};track.cbSize=sizeof(track);track.dwFlags=TME_LEAVE;track.hwndTrack=hwnd;TrackMouseEvent(&track);return 0;}
-            case WM_MOUSELEAVE:self->hover=-1;self->pressed=-1;self->Paint(self->frosted,self->transparent,self->acrylic);return 0;
+            case WM_MOUSELEAVE:if(self->visible)self->motion.Move(hwnd,-1);self->pressed=-1;self->Paint(self->frosted,self->transparent,self->acrylic);return 0;
             case WM_LBUTTONDOWN:self->pressed=self->Hit(l);return 0;
             case WM_LBUTTONUP:{const bool screenshot=self->pressed==radial::ScreenshotSlot&&self->Hit(l)==radial::ScreenshotSlot;self->pressed=-1;
                 if(screenshot&&self->action)self->action(Screenshot);return 0;}
@@ -151,7 +162,17 @@ struct RadialWindow::Impl {
             case RadialShortcut::DismissMessage:if(!self->menu&&self->action)self->action(Dismiss);return 0;
             case RadialShortcut::ReleaseMessage:if(self->action)self->action(Dismiss);return 0;
             case WM_DISPLAYCHANGE:if(self->action)self->action(Dismiss);return 0;
-            case WM_TIMER:if(w==101&&self->action)self->action(101);return 0;
+            case WM_SETTINGCHANGE:
+                if(w==SPI_SETCLIENTAREAANIMATION&&self->visible){
+                    self->motion.Finish(hwnd);self->Paint(self->frosted,self->transparent,self->acrylic);
+                }
+                break;
+            case WM_TIMER:
+                if(w==SurfaceMotion::Timer&&self->visible){
+                    if(self->motion.Tick(hwnd))self->Paint(self->frosted,self->transparent,self->acrylic);
+                    else self->Present();
+                }else if(w==101&&self->action)self->action(101);
+                return 0;
             case LumeMaterialStatusChangedMessage:self->Notify();return 0;
             case WM_NCDESTROY:SetWindowLongPtrW(hwnd,GWLP_USERDATA,0);if(self->window==hwnd)self->window=nullptr;break;
         }

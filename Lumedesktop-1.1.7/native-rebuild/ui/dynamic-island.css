@@ -387,3 +387,63 @@
   .lyric-overlay .setting-number { width:59px; }
   .lyric-button { white-space:normal; }
 }
+
+/* Compact island samples stay dark, independent of the surrounding theme. */
+.island-settings.island-time { container-type:inline-size; gap:22px; max-width:1090px; }
+.island-time-header, .island-time-header label { display:flex; align-items:center; gap:12px; }
+.island-time-header { justify-content:space-between; flex-wrap:wrap; margin-bottom:8px; }
+.island-time-header .settings-component-title { margin:0; font-size:30px; }
+.island-time-header label { font-size:15px; font-weight:500; cursor:pointer; }
+.island-time-header .switch:focus-visible { outline:2px solid var(--beauty-accent); outline-offset:4px; }
+.island-time:has(.island-time-pill[data-enabled="false"]) .island-settings__section { opacity:.55; }
+@media (prefers-reduced-motion:no-preference) {
+  .island-time .island-settings__section { transition:opacity 150ms ease-out; }
+  .island-time .island-time-pill { transition:width 135ms ease-out,height 135ms ease-out; }
+  .island-time .island-time-pill[data-enabled="false"] { transition-delay:55ms; }
+  .island-time-content { transition:opacity 85ms ease-out 105ms,visibility 0s; }
+  .island-time-pill[data-enabled="false"] .island-time-content { transition:opacity 55ms ease-in,visibility 0s 55ms; }
+}
+.island-time-demo {
+  container-type:inline-size; display:grid; place-items:center; grid-template-rows:65px; padding:clamp(18px,4cqi,34px) 12px;
+  border-radius:20px; background:radial-gradient(ellipse at 50% 0%,color-mix(in srgb,var(--beauty-accent) 19%,transparent),transparent 82%),var(--beauty-panel);
+}
+.island-time-pill {
+  --preview-width:min(100cqi,374px);
+  width:var(--preview-width); height:min(17.35cqi,65px); overflow:clip; display:grid; place-content:center;
+  background:#050507; border-radius:999px; color:#fff; font-size:clamp(15px,6.8cqi,25px);
+  box-shadow:0 6px 16px #0002,inset 0 0 0 1px #ffffff14;
+}
+/* The shell changes size independently, so the clock and face never stretch. */
+.island-time-content { display:flex; align-items:center; width:var(--preview-width); }
+.island-time-pill[data-enabled="false"] { width:min(100cqi,229px); height:min(25cqi,57.25px); background:#000; }
+.island-time-pill[data-enabled="false"] .island-time-content { visibility:hidden; opacity:0; }
+.island-time-pill [data-time-face] { display:grid; place-items:center; width:51%; }
+.island-time-pill [data-time-clock] { display:flex; align-items:center; gap:4%; width:43%; }
+.island-time-pill [data-time-clock] > svg:first-child { width:20%; flex-shrink:0; }
+.island-time-pill [data-time-face]:empty, .island-time-pill [data-time-clock]:empty { display:none; }
+.island-time-pill:has([data-time-face]:empty) { --preview-width:min(65.31cqi,244px); }
+.island-time-content:has(> span:empty) { justify-content:center; }
+.island-time-pill:has([data-time-face]:empty) [data-time-clock] { width:71%; }
+.island-time-pill:has([data-time-clock]:empty) { --preview-width:min(51.02cqi,191px); }
+.island-time-pill:has([data-time-clock]:empty) [data-time-face] { width:100%; }
+.island-time-pill:has([data-time-face]:empty):has([data-time-clock]:empty) { --preview-width:min(32.65cqi,122px); }
+.island-time-content:has([data-time-face]:empty):has([data-time-clock]:empty)::before {
+  content:""; width:37.5%; aspect-ratio:8/1; border-radius:999px; background:#ffffff85;
+}
+.island-time-grid { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:12px; }
+.island-time-grid .island-style-card { max-width:none; }
+.island-time-grid .island-style-card[aria-pressed="true"] { outline:2px solid var(--beauty-accent); outline-offset:-1px; }
+.island-time-grid button:focus-visible { outline:2px solid var(--beauty-accent); outline-offset:3px; }
+.island-time-sample { display:grid; place-items:center; width:100%; height:64px; border-radius:10px; background:#090a0d; color:#fff; font-size:18px; }
+.island-time-face { width:64px; max-width:82%; color:#f2f4ff; }
+.island-time-pill .island-time-face { width:56%; }
+.island-time-digits { white-space:nowrap; font:600 1em/1 "Segoe UI",sans-serif; font-variant-numeric:tabular-nums; }
+.island-time-digits[data-font="1"] { font:700 1em/1 Consolas,monospace; }
+.island-time-digits[data-font="2"] { font:700 .94em/1 "Arial Rounded MT Bold","Trebuchet MS",sans-serif; }
+.island-time-digits[data-font="3"] { font:700 1.1em/1 "Times New Roman",serif; }
+svg.island-time-digits { width:4.45em; max-width:90%; }
+.island-time-pill svg.island-time-digits { width:76%; }
+@container (max-width:940px) { .island-time-grid { grid-template-columns:repeat(4,minmax(0,1fr)); } }
+@container (max-width:570px) { .island-time-grid { grid-template-columns:repeat(3,minmax(0,1fr)); } }
+@container (max-width:420px) { .island-time-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+@container (max-width:280px) { .island-time-grid { grid-template-columns:1fr; } }

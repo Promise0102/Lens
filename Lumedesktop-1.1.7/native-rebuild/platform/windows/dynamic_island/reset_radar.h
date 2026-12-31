@@ -13,11 +13,13 @@ struct Snapshot {
     bool loading=false;
     int interval=120;
     bool saveFailed=false;
+    bool rateLimited=false;
 };
 void Start(const std::string& path,bool enabled);
 void Enable(bool enabled);
 void Stop();
 Snapshot Read();
+bool Refresh();
 bool ChangeInterval(int minutes);
 // Used by the native private-desktop test. Only available without a running feed.
 void SetTestSnapshot(const Snapshot* data);

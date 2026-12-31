@@ -11,6 +11,7 @@ export const initialState = () => ({
   clock: { enabled: false, style: "welfare", material: "none" },
   notes: { enabled: false, pending: false },
   middleClose: {enabled:false}, middleCloseStatus: "loading",
+  bongoCat: {enabled:false, running:false, error:""}, bongoCatStatus: "loading",
   mifi: {enabled:false, running:false, showButton:true, material:"liquid-glass"}, mifiStatus: "loading",
   controlCenter: {material:"follow"}, controlCenterStatus: "loading",
   systemGlass: {enabled:false,material:3,start:true,explorer:true,notifications:true,settings:true,search:true,quickSettings:true,explorerMode:"zen",explorerOpacity:77,shellStyle:"zen",applied:0,unavailable:0}, systemGlassStatus:"loading",
@@ -141,7 +142,7 @@ export function reduce(state, event) {
       if (["pomodoro","countdown","moments"].includes(event.scope)) return {...state,[`${event.scope}Status`]:"unavailable"};
       if (event.scope === "spectrum") return {...state,spectrumStatus:"unavailable"};
       if (event.scope === "calendar") return { ...state, calendarStatus:"unavailable" };
-      if (event.scope === "all") return { ...state, status:"unavailable",...unavailableIslandState(),...unavailableSystemFeatureState(),radialStatus:"unavailable",dockStatus:"unavailable",calendarStatus:"unavailable",performanceStatus:"unavailable",pomodoroStatus:"unavailable",countdownStatus:"unavailable",momentsStatus:"unavailable",resourceSnapshot:null,spectrumStatus:"unavailable",almanacStatus:"unavailable",todayTodoStatus:"unavailable",weatherStatus:"unavailable",organizerStatus:"unavailable",organizerPending:null };
+      if (event.scope === "all") return { ...state, status:"unavailable",bongoCatStatus:"unavailable",...unavailableIslandState(),...unavailableSystemFeatureState(),radialStatus:"unavailable",dockStatus:"unavailable",calendarStatus:"unavailable",performanceStatus:"unavailable",pomodoroStatus:"unavailable",countdownStatus:"unavailable",momentsStatus:"unavailable",resourceSnapshot:null,spectrumStatus:"unavailable",almanacStatus:"unavailable",todayTodoStatus:"unavailable",weatherStatus:"unavailable",organizerStatus:"unavailable",organizerPending:null };
       return { ...state, status: "unavailable" };
     case "host": {
       const m = event.message;

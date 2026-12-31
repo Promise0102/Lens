@@ -4,6 +4,7 @@ const groups=[
   {selector:'.HomeModuleTabs',items:'.module-tab',selected:'.active',name:'main-navigation',paint:'.HomeModuleHighlight',duration:240},
   {selector:'.settings-side-nav__links',items:'button[data-tab]',selected:'[aria-selected="true"]',name:'component-navigation',fill:'var(--beauty-accent)',duration:230},
   {selector:'.application-settings__nav',items:'button[data-settings-section]',selected:'.active',name:'application-navigation',fill:'var(--beauty-accent)',duration:230},
+  {selector:'.glass-settings__tabs',items:'button[role="tab"]',selected:'[aria-selected="true"]',name:'glass-navigation',fill:'var(--beauty-accent)',duration:190},
   {selector:'.island-appearance__segments',items:'button',selected:'[aria-pressed="true"]',name:'island-segment',fill:'var(--beauty-accent)',duration:210},
   {selector:'.island-home__preview-stage-modes',items:'button',selected:'[aria-pressed="true"]',name:'island-preview',duration:210},
   {selector:'.MusicSidebar',items:'.MusicNavItem',selected:'.is-active',name:'music-navigation',duration:230},
@@ -15,7 +16,7 @@ const groupSelector=groups.map(group=>group.selector).join(',');
 const menuSelector='.setting-select-options,.wallpaper-select-menu,.settings-choice-popup,.cc-menu,.lume-titlebar__account-menu,'+
   '.wallpaper-detail-target-menu,.MusicVisualizerMenu,.MusicBackgroundSourceMenu,.MusicAudioQualityMenu,.MusicVolumePopover';
 const selectionKeys=['view','tab','settingsSection','value','islandShape','islandScreen','islandExpansion','islandPreviewMode',
-  'musicNav','musicPanelTab','musicRailTab','musicPlaylistGroup'];
+  'glassTab','musicNav','musicPanelTab','musicRailTab','musicPlaylistGroup'];
 const easing='cubic-bezier(.2,.8,.2,1)';
 const identity=(item,index)=>selectionKeys.map(key=>item.dataset[key]).find(value=>value!==undefined)??(item.id||String(index));
 const visible=element=>element.isConnected&&element.getBoundingClientRect().width>0&&element.getBoundingClientRect().height>0;
@@ -34,6 +35,8 @@ export function mountInteractionMotion(root){
   const reduced=window.matchMedia('(prefers-reduced-motion: reduce)');
   let disposed=false,queued=false,initial=true;
   const states=new Map(),menus=new Map();
+  const panel={animation:null};
+  let pageTransition=null;
   const canAnimate=()=>!reduced.matches&&typeof root.animate==='function'&&!document.hidden;
   function cancel(state){state.animation?.cancel();state.animation=null;}
   function animate(state,element,keyframes,options,finished=()=>{}){
@@ -41,6 +44,36 @@ export function mountInteractionMotion(root){
     animation.finished.then(()=>{
       if(state.animation!==animation)return;state.animation=null;finished();animation.cancel();
     }).catch(()=>{});
+  }
+  // Only explicit navigation moves the content. Repainting a form, ticking
+  // a clock or receiving a settings snapshot must not replay the entrance.
+  function stopNavigation(){
+    pageTransition?.skipTransition();
+    pageTransition=null;
+    cancel(panel);
+  }
+  function reveal(element){
+    stopNavigation();
+    if(element&&canAnimate())animate(panel,element,
+      [{opacity:.38,translate:'0 5px'},{opacity:1,translate:'0 0'}],{duration:160,easing});
+  }
+  function navigate(content,update,back){
+    stopNavigation();
+    if(!canAnimate()||typeof content.startViewTransition!=='function'){
+      update();reveal(content);return;
+    }
+    // Use a scoped snapshot, leaving the window frame and notifications
+    // live. A newer route supersedes a snapshot still waiting for paint.
+    content.toggleAttribute('data-lume-back',back);
+    const transition=content.startViewTransition(()=>{
+      if(!disposed&&pageTransition===transition)update();
+    });
+    pageTransition=transition;
+    transition.ready.catch(()=>{}); // An interrupted transition rejects ready.
+    const clear=()=>{
+      if(!pageTransition||pageTransition===transition){pageTransition=null;content.removeAttribute('data-lume-back');}
+    };
+    transition.finished.then(clear,clear);
   }
   function capture(){
     if(disposed)return;
@@ -172,7 +205,7 @@ export function mountInteractionMotion(root){
   document.addEventListener('lume-menu-close',closePortal);
   const resize=()=>sync(false);
   const preference=()=>{
-    if(reduced.matches){for(const state of states.values())cancel(state);for(const state of menus.values()){
+    if(reduced.matches){pageTransition?.skipTransition();cancel(panel);for(const state of states.values())cancel(state);for(const state of menus.values()){
       cancel(state);restoreMenu(state);if(state.removeAfterClose)state.menu.remove();
     }}
     sync(false);
@@ -181,8 +214,9 @@ export function mountInteractionMotion(root){
   window.addEventListener('resize',resize);reduced.addEventListener('change',preference);
   document.fonts?.addEventListener('loadingdone',resize);
   sync(false);
-  return {capture,sync,dispose(){
+  return {capture,sync,navigate,reveal,stopNavigation,dispose(){
     if(disposed)return;disposed=true;observer.disconnect();portalObserver.disconnect();
+    stopNavigation();
     document.removeEventListener('lume-menu-close',closePortal);
     root.removeEventListener('click',capture,true);root.removeEventListener('keydown',capture,true);
     window.removeEventListener('resize',resize);reduced.removeEventListener('change',preference);

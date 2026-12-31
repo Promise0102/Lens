@@ -9,18 +9,19 @@ import {addTraditionalLabels} from './localization.js';
 
 export {validApplicationSettingsState as isApplicationSettingsSnapshot};
 
-const sections=['general','performance',...(DIAGNOSTICS_ENABLED?['diagnostics']:[])];
+const sections=['general','background','performance',...(DIAGNOSTICS_ENABLED?['diagnostics']:[])];
 const defaultPerformanceSettings={fullscreenBehavior:'pause',focusBehavior:'ignore',batteryBehavior:'ignore',
   powerSaverBehavior:'ignore',remoteDesktopBehavior:'pause',restartAfterLockScreen:false,
   displayPausePolicy:'per-display',algorithm:'grid'};
 const text={
   'zh-CN':{
-    settings:'设置',categories:'设置分类',back:'返回',general:'通用',performance:'性能设置',autostart:'开机启动',diagnostics:'诊断与维护',
+    settings:'设置',categories:'设置分类',back:'返回',general:'通用',background:'背景',performance:'性能设置',autostart:'开机启动',diagnostics:'诊断与维护',
     language:'语言',languageDescription:'选择 Lens 的显示语言。',
     interfaceScale:'界面缩放',interfaceScaleRatio:'缩放比例',
-    backdrop:'主页背景透明度',backdropDefault:'恢复默认',backdropHint:'数值越高，壁纸越淡。文字和按钮保持清晰。',
-    backdropPreview:'主页预览',backdropSample:'示例背景',backdropRetry:'重试',
-    backdropSave:'未能保存透明度，已恢复原值。',backdropOffline:'暂时无法读取背景设置。',
+    backdropMaterial:'背景材质',backdropLiquid:'液态玻璃',backdropFrosted:'磨砂玻璃',backdropAcrylic:'亚克力',backdropClear:'透明',
+    backdrop:'背景透明度',backdropDefault:'恢复默认',backdropHint:'100% 时完整显示所选材质，0% 时显示纯色。仅影响 Lens 首页和设置页，不会更改桌面壁纸。',
+    backdropPreview:'棋盘格表示透明区域',backdropSolid:'纯色背景',backdropRetry:'重试',
+    backdropSave:'未能保存背景设置，已恢复原值。',backdropOffline:'暂时无法读取背景设置。',
     interfaceScaleDescription:'等比例调整管理界面的窗口、文字和控件大小，默认 75%。',
     pauseWhenFullscreen:'其他应用全屏时',pauseWhenFocused:'其他应用获得焦点时',pauseOnBattery:'使用电池供电时',
     pauseInPowerSaver:'Windows 节能模式开启时',pauseInRemoteDesktop:'使用远程桌面时',resumeAfterLock:'从锁屏返回后恢复壁纸',
@@ -64,11 +65,12 @@ const text={
     diagnosticClearConfirm:'确定清除问题记录和运行事件吗？',
   },
   en:{
-    settings:'Settings',categories:'Settings categories',back:'Back',general:'General',performance:'Performance',autostart:'Startup',diagnostics:'Diagnostics & maintenance',
+    settings:'Settings',categories:'Settings categories',back:'Back',general:'General',background:'Background',performance:'Performance',autostart:'Startup',diagnostics:'Diagnostics & maintenance',
     language:'Language',languageDescription:'Choose the display language for Lens.',
     interfaceScale:'Interface scale',interfaceScaleRatio:'Scale',
-    backdrop:'Home background transparency',backdropDefault:'Restore default',backdropHint:'Higher values fade the wallpaper while keeping text and controls clear.',
-    backdropPreview:'Home preview',backdropSample:'Sample background',backdropRetry:'Retry',
+    backdropMaterial:'Background material',backdropLiquid:'Liquid glass',backdropFrosted:'Frosted glass',backdropAcrylic:'Acrylic',backdropClear:'Transparent',
+    backdrop:'Background transparency',backdropDefault:'Restore default',backdropHint:'100% shows the full material. 0% shows a solid color. This only affects the Lens home and settings pages. Your desktop wallpaper stays unchanged.',
+    backdropPreview:'Checkerboard indicates transparency',backdropSolid:'Solid color',backdropRetry:'Retry',
     backdropSave:'Could not save. The previous value has been restored.',backdropOffline:'Background settings are unavailable.',
     interfaceScaleDescription:'Scale the manager window, text and controls together. Default: 75%.',
     pauseWhenFullscreen:'When another app is fullscreen',pauseWhenFocused:'When another app is in focus',pauseOnBattery:'When running on battery',
@@ -129,6 +131,7 @@ const errorKeys={
 // 与原 SettingsWindow 相同的 Font Awesome 图标路径。
 const icon=(name,path,width=512)=>`<svg data-icon="${name}" viewBox="0 0 ${width} 512" aria-hidden="true"><path fill="currentColor" d="${path}"/></svg>`;
 const sectionIcon={
+  background:icon('image','M64 48h384a64 64 0 0 1 64 64v288a64 64 0 0 1-64 64H64a64 64 0 0 1-64-64V112a64 64 0 0 1 64-64zm0 48a16 16 0 0 0-16 16v266l90-105a24 24 0 0 1 36 0l51 58 98-128a24 24 0 0 1 38 0l103 135V112a16 16 0 0 0-16-16H64zm128 86a40 40 0 1 1-80 0 40 40 0 0 1 80 0z'),
   general:icon('sliders','M32 64C14.3 64 0 78.3 0 96s14.3 32 32 32l86.7 0c12.3 28.3 40.5 48 73.3 48s61-19.7 73.3-48L480 128c17.7 0 32-14.3 32-32s-14.3-32-32-32L265.3 64C253 35.7 224.8 16 192 16s-61 19.7-73.3 48L32 64zm0 160c-17.7 0-32 14.3-32 32s14.3 32 32 32l246.7 0c12.3 28.3 40.5 48 73.3 48s61-19.7 73.3-48l54.7 0c17.7 0 32-14.3 32-32s-14.3-32-32-32l-54.7 0c-12.3-28.3-40.5-48-73.3-48s-61 19.7-73.3 48L32 224zm0 160c-17.7 0-32 14.3-32 32s14.3 32 32 32l54.7 0c12.3 28.3 40.5 48 73.3 48s61-19.7 73.3-48L480 448c17.7 0 32-14.3 32-32s-14.3-32-32-32l-246.7 0c-12.3-28.3-40.5-48-73.3-48s-61 19.7-73.3 48L32 384z'),
   performance:icon('gauge','M256 8C119 8 8 119 8 256c0 61.4 22.3 117.6 59.2 161.1 5.3 6.3 13.1 9.9 21.3 9.9h31.1c11.5 0 20.9-9.3 20.9-20.9 0-5.5-2.2-10.7-6-14.6C105.3 359.3 88 309.3 88 256c0-92.6 75.4-168 168-168s168 75.4 168 168c0 53.3-17.3 103.3-46.5 135.5-3.8 3.9-6 9.1-6 14.6 0 11.5 9.3 20.9 20.9 20.9h31.1c8.2 0 16-3.6 21.3-9.9C489.7 373.6 512 317.4 512 256 512 119 401 8 256 8zM224 288a64 64 0 1 0 64-64 64 64 0 0 0-64 64zm167.8-104.2a16 16 0 0 0-22.6 0l-46.3 46.3a80 80 0 0 1 22.6 22.6l46.3-46.3a16 16 0 0 0 0-22.6z'),
   autostart:icon('rocket','M128 320L24.5 320c-24.9 0-40.2-27.1-27.4-48.5L50 183.3C58.7 168.8 74.3 160 91.2 160l95 0c76.1-128.9 189.6-135.4 265.5-124.3 12.8 1.9 22.8 11.9 24.6 24.6 11.1 75.9 4.6 189.4-124.3 265.5l0 95c0 16.9-8.8 32.5-23.3 41.2l-88.2 52.9c-21.3 12.8-48.5-2.6-48.5-27.4L192 384c0-35.3-28.7-64-64-64l-.1 0zM400 160a48 48 0 1 0 -96 0 48 48 0 1 0 96 0z'),
@@ -149,26 +152,6 @@ export function mountApplicationSettings(host,{bridge,onBack=()=>{},onLanguage=(
     <select data-setting="language"><option value="zh-CN">简体中文</option><option value="zh-TW">繁體中文</option><option value="en">English</option></select></label>
     <div class="application-settings__field"><label class="application-settings__switch-row"><span class="application-settings__label" data-settings-text="autostartLabel"></span>
     <input type="checkbox" role="switch" data-setting="autostart"></label></div>
-    <div class="application-settings__field home-backdrop" data-home-backdrop>
-      <div class="home-backdrop__preview" aria-hidden="true">
-        <div class="home-backdrop__tiles"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
-        <span><b data-settings-text="backdropPreview"></b><b data-settings-text="backdropSample"></b></span>
-      </div>
-      <div class="home-backdrop__body">
-        <div class="home-backdrop__header">
-          <label class="application-settings__label" for="home-transparency" data-settings-text="backdrop"></label>
-          <button type="button" data-home-reset data-settings-text="backdropDefault" disabled></button>
-        </div>
-        <p id="home-transparency-description" class="application-settings__description" data-settings-text="backdropHint"></p>
-        <div class="setting-range"><div class="setting-range-controls">
-          <input id="home-transparency" type="range" min="0" max="100" step="1" value="0" disabled aria-describedby="home-transparency-description">
-          <div class="setting-range-entry"><input class="setting-number" id="home-transparency-number" type="number" min="0" max="100" step="1" value="0" disabled><span aria-hidden="true">%</span></div>
-        </div></div>
-        <div class="home-backdrop__error" role="status" hidden><span></span>
-          <button type="button" data-home-retry data-settings-text="backdropRetry"></button>
-        </div>
-      </div>
-    </div>
     <div class="application-settings__field"><label class="application-settings__switch-row"><span class="application-settings__label" data-settings-text="mifiButtonLabel"></span>
     <input type="checkbox" role="switch" data-setting="mifiButton" aria-describedby="mifi-button-hint" checked></label>
     <p id="mifi-button-hint" class="application-settings__description" data-settings-text="mifiButtonHint"></p></div>
@@ -182,6 +165,39 @@ export function mountApplicationSettings(host,{bridge,onBack=()=>{},onLanguage=(
     <div class="application-settings__description application-settings__directory-note" role="status">
     <div data-directory-notice></div><div data-settings-text="dataFolderCancel" hidden></div></div></div>
     </div></div>
+    <div class="application-settings__panel" data-settings-panel="background" hidden>
+    <div class="application-settings__field home-backdrop" data-home-backdrop>
+      <div class="home-backdrop__preview" aria-hidden="true">
+        <div class="home-backdrop__tiles">
+          <i><span class="home-backdrop__dock">${'<em></em>'.repeat(7)}</span></i>
+          <i><span class="home-backdrop__island">12:08:36</span></i>
+          ${'<i></i>'.repeat(10)}
+        </div>
+        <span><b data-settings-text="backdropPreview"></b><b data-settings-text="backdropSolid"></b></span>
+      </div>
+      <div class="home-backdrop__body">
+        <div class="home-backdrop__header">
+          <span id="home-material-label" class="application-settings__label" data-settings-text="backdropMaterial"></span>
+          <button type="button" data-home-reset data-settings-text="backdropDefault" disabled></button>
+        </div>
+        <div class="island-appearance__segments home-backdrop__materials" role="group" aria-labelledby="home-material-label">
+          <button type="button" data-home-material="liquid-glass" data-settings-text="backdropLiquid" disabled></button>
+          <button type="button" data-home-material="frosted-glass" data-settings-text="backdropFrosted" disabled></button>
+          <button type="button" data-home-material="acrylic" data-settings-text="backdropAcrylic" disabled></button>
+          <button type="button" data-home-material="none" data-settings-text="backdropClear" disabled></button>
+        </div>
+        <label class="application-settings__label" for="home-transparency" data-settings-text="backdrop"></label>
+        <div class="setting-range"><div class="setting-range-controls">
+          <input id="home-transparency" type="range" min="0" max="100" step="1" value="100" disabled aria-describedby="home-transparency-description">
+          <div class="setting-range-entry"><input class="setting-number" id="home-transparency-number" type="number" min="0" max="100" step="1" value="100" disabled><span aria-hidden="true">%</span></div>
+        </div></div>
+        <p id="home-transparency-description" class="application-settings__description" data-settings-text="backdropHint"></p>
+        <div class="home-backdrop__error" role="status" hidden><span></span>
+          <button type="button" data-home-retry data-settings-text="backdropRetry"></button>
+        </div>
+      </div>
+    </div>
+    </div>
     <div class="application-settings__panel" data-settings-panel="performance" hidden>
     <div class="application-settings__fields">
     <label class="application-settings__field"><span class="application-settings__label" data-settings-text="pauseWhenFullscreen"></span>

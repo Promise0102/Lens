@@ -259,6 +259,7 @@ struct DynamicIslandSession::Impl {
         SyncHistory();
         window.SetToolsData(tools);
         window.SetSeekHandler(options.seek);
+        AttachCompactStyle(window);
         window.SetTodoSource(options.todos);
         const auto loaded=store.Load(options.preferencesPath);prefs=loaded.value;load=loaded.state;
         prefs.locked = true;
@@ -433,6 +434,16 @@ struct DynamicIslandSession::Impl {
             return drop;
         }),reminderHistory.end());
     }
+    void AttachCompactStyle(IslandWindow& target) {
+        target.SetCompactStyleHandler([this](IslandFace face,IslandTimeFont font){
+            if(display.face==face&&display.timeFont==font)return;
+            auto next=display;
+            next.face=face;
+            next.timeFont=font;
+            if(CommitDisplay(next))Paint();
+            Notify();
+        });
+    }
     void AttachHistory(IslandWindow& target) {
         target.SetHistorySource(reminderHistoryView,
             [this](std::uint64_t id) { return OpenHistoryEntry(id); },
@@ -544,6 +555,7 @@ struct DynamicIslandSession::Impl {
             },options.notificationAllowed,options.editWidget);
             mirror->SetToolsData(tools);
             mirror->SetSeekHandler(options.seek);
+            AttachCompactStyle(*mirror);
             AttachHistory(*mirror);
             mirror->SetTodoSource(options.todos);mirrors.push_back(std::move(mirror));
         }
@@ -624,6 +636,7 @@ struct DynamicIslandSession::Impl {
         flag("hideFullscreen",display.hideFullscreen);
         flag("topmost",display.topmost);flag("hoverExpand",display.hoverExpand);flag("autoHide",display.autoHide);
         flag("autoPopupEnabled",display.autoPopupEnabled);
+        flag("compactTimeEnabled",display.compactTimeEnabled);
         // Legacy chat-message preferences are intentionally no longer consumed.
         const auto layout=json.find("expandedLayout");
         if(layout!=json.end()&&layout->is_number_integer()&&*layout>=0&&*layout<=dynamic_island::ExpandedLayoutMaximum)
@@ -660,6 +673,11 @@ struct DynamicIslandSession::Impl {
             if(*shape=="standard")display.shape=IslandShape::Standard;
             else if(*shape=="capsule")display.shape=IslandShape::Capsule;
         }
+        const auto face=json.find("compactFace"),font=json.find("compactTimeFont");
+        if(face!=json.end()&&face->is_number_unsigned()&&*face<static_cast<unsigned>(IslandFace::Count))
+            display.face=static_cast<IslandFace>(face->get<unsigned>());
+        if(font!=json.end()&&font->is_number_unsigned()&&*font<static_cast<unsigned>(IslandTimeFont::Count))
+            display.timeFont=static_cast<IslandTimeFont>(font->get<unsigned>());
         const auto clockStyle=json.find("clockStyle");
         if(clockStyle!=json.end()&&clockStyle->is_string()){
             if(*clockStyle=="progress")display.clockStyle=IslandClockStyle::Progress;
@@ -707,6 +725,8 @@ struct DynamicIslandSession::Impl {
         auto json=nlohmann::json{{"version",1},{"screen",next.screen},{"hideFullscreen",next.hideFullscreen},
             {"topmost",next.topmost},{"hoverExpand",next.hoverExpand},{"autoHide",next.autoHide},{"size",SizeName(next.size)},
             {"autoPopupEnabled",next.autoPopupEnabled},
+            {"compactTimeEnabled",next.compactTimeEnabled},
+            {"compactFace",static_cast<unsigned>(next.face)},{"compactTimeFont",static_cast<unsigned>(next.timeFont)},
             {"expandedLayout",dynamic_island::EncodeExpandedLayout(next.expandedWidgets)},
             {"material",MaterialName(next.material)},{"shape",ShapeName(next.shape)},{"clockStyle",ClockStyleName(next.clockStyle)},
             {"calendarStyle",CalendarStyleName(next.calendarStyle)},
@@ -1252,6 +1272,8 @@ struct DynamicIslandSession::Impl {
             {"remaining",model.RemainingSeconds()},{"hideFullscreen",display.hideFullscreen},
             {"topmost",display.topmost},{"hover",display.hoverExpand},{"autoHide",display.autoHide},{"size",SizeName(display.size)},
             {"autoPopupEnabled",display.autoPopupEnabled},
+            {"compactTimeEnabled",display.compactTimeEnabled},
+            {"compactFace",static_cast<unsigned>(display.face)},{"compactTimeFont",static_cast<unsigned>(display.timeFont)},
             {"material",MaterialName(display.material)},{"shape",ShapeName(display.shape)},{"clockStyle",ClockStyleName(display.clockStyle)},
             {"calendarStyle",CalendarStyleName(display.calendarStyle)},
             {"countdownStyle",CountdownStyleName(display.countdownStyle)},
@@ -1389,6 +1411,18 @@ struct DynamicIslandSession::Impl {
         using ui::PageCommand;
         auto next=prefs;
         const int number=static_cast<int>(command);
+        const bool face=command>=PageCommand::IslandCompactFaceFirst&&command<=PageCommand::IslandCompactFaceLast;
+        const bool font=command>=PageCommand::IslandCompactTimeFontFirst&&command<=PageCommand::IslandCompactTimeFontLast;
+        if(face||font||command==PageCommand::IslandCompactFaceNone||command==PageCommand::IslandCompactTimeFontNone){
+            auto value=display;
+            if(command==PageCommand::IslandCompactFaceNone)value.face=IslandFace::None;
+            else if(command==PageCommand::IslandCompactTimeFontNone)value.timeFont=IslandTimeFont::None;
+            else if(face)value.face=static_cast<IslandFace>(number-static_cast<int>(PageCommand::IslandCompactFaceFirst));
+            else value.timeFont=static_cast<IslandTimeFont>(number-static_cast<int>(PageCommand::IslandCompactTimeFontFirst));
+            const bool saved=CommitDisplay(value);
+            if(saved){load=widget::LoadState::Loaded;Paint();}
+            return State(true,saved);
+        }
         if(number>=static_cast<int>(PageCommand::IslandExpandedLayoutFirst)&&number<=static_cast<int>(PageCommand::IslandExpandedLayoutLast)){
             auto value=display;
             if(!dynamic_island::DecodeExpandedLayout(static_cast<unsigned>(number-static_cast<int>(PageCommand::IslandExpandedLayoutFirst)),value.expandedWidgets))return {};
@@ -1445,6 +1479,8 @@ struct DynamicIslandSession::Impl {
             const auto readings=nlohmann::json::parse(window.CompactReadings());
             const auto value=nlohmann::json{{"version",1},{"type","dynamicIsland-preview"},{"mode",expanded?"expanded":"compact"},
                 {"shape",ShapeName(display.shape)},{"material",MaterialName(display.material)},{"size",SizeName(display.size)},
+                {"compactTimeEnabled",display.compactTimeEnabled},
+                {"compactFace",static_cast<unsigned>(display.face)},{"compactTimeFont",static_cast<unsigned>(display.timeFont)},
                 {"clockStyle",ClockStyleName(display.clockStyle)},
                 {"calendarStyle",CalendarStyleName(display.calendarStyle)},
                 {"animationSpeed",SpeedName(display.animationSpeed)},{"bounce",BounceName(display.bounce)},
@@ -1462,6 +1498,8 @@ struct DynamicIslandSession::Impl {
             const IslandDisplay defaults;
             auto value=display;
             value.size=defaults.size;
+            value.compactTimeEnabled=defaults.compactTimeEnabled;
+            value.face=defaults.face;value.timeFont=defaults.timeFont;
             value.material=defaults.material;
             value.hideFullscreen=defaults.hideFullscreen;
             value.topmost=defaults.topmost;
@@ -1504,6 +1542,7 @@ struct DynamicIslandSession::Impl {
         case PageCommand::IslandTopmostOn:case PageCommand::IslandTopmostOff:
         case PageCommand::IslandHoverOn:case PageCommand::IslandHoverOff:
         case PageCommand::IslandAutoHideOn:case PageCommand::IslandAutoHideOff:
+        case PageCommand::IslandCompactTimeOn:case PageCommand::IslandCompactTimeOff:
         case PageCommand::IslandAnimationSlow:case PageCommand::IslandAnimationNormal:case PageCommand::IslandAnimationFast:
         case PageCommand::IslandBounceSubtle:case PageCommand::IslandBounceNormal:case PageCommand::IslandBounceBouncy:
         case PageCommand::IslandSizeSmall:case PageCommand::IslandSizeStandard:case PageCommand::IslandSizeLarge:
@@ -1531,6 +1570,8 @@ struct DynamicIslandSession::Impl {
             case PageCommand::IslandBounceBouncy:value.bounce=IslandBounce::Bouncy;break;
             case PageCommand::IslandAutoHideOn:value.autoHide=true;break;
             case PageCommand::IslandAutoHideOff:value.autoHide=false;break;
+            case PageCommand::IslandCompactTimeOn:value.compactTimeEnabled=true;break;
+            case PageCommand::IslandCompactTimeOff:value.compactTimeEnabled=false;break;
             case PageCommand::IslandSizeSmall:value.size=IslandSize::Small;break;
             case PageCommand::IslandSizeLarge:value.size=IslandSize::Large;break;
             case PageCommand::IslandSizeStandard:value.size=IslandSize::Standard;break;
@@ -1553,6 +1594,8 @@ struct DynamicIslandSession::Impl {
             case PageCommand::IslandResetAppearance:{
                 const IslandDisplay defaults;
                 value.size=defaults.size;
+                value.compactTimeEnabled=defaults.compactTimeEnabled;
+                value.face=defaults.face;value.timeFont=defaults.timeFont;
                 value.material=defaults.material;
                 break;
             }

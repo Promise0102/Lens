@@ -63,7 +63,7 @@ struct GlassOverlay { float x, y, width, height, radius; };
 struct GlassInstance {
   std::shared_ptr<lume_glass::WakeSignal> wake = std::make_shared<lume_glass::WakeSignal>();
   HWND owner = nullptr;
-  bool neutralOuterShadow = false;
+  bool dockBar = false;
   std::atomic<HWND> sceneAnchor{nullptr};
   std::atomic<HWND> surface{nullptr};
   std::atomic<bool> stop{false};
@@ -394,8 +394,8 @@ void RefreshLiveLens(GlassInstance* glass) {
   glass->lensHeight.store((std::max)(1, static_cast<int>(client.bottom - client.top) - inset), std::memory_order_relaxed);
 }
 
-RECT DockFrostedStage(const GlassInstance* glass) {
-  if (!glass->frosted) return {};
+RECT DockStage(const GlassInstance* glass) {
+  if (!glass->dockBar) return {};
   auto icons = static_cast<HWND>(GetPropW(glass->owner, lume::window_ids::DockVerticalStageProp));
   const bool vertical = icons != nullptr;
   if (!icons) icons = static_cast<HWND>(GetPropW(glass->owner, lume::window_ids::DockHorizontalStageProp));
@@ -590,7 +590,7 @@ bool DrawLens(GlassInstance* glass, ID3D11DeviceContext* context, const OutputCa
       values.studio = glass->studioShape;
     }
     values.controls = lume_studio_shape::BuildControlConstants(StudioSettings(glass));
-    values.controls.edge2[3] = glass->neutralOuterShadow ? 1.f : 0.f;
+    values.controls.edge2[3] = glass->dockBar ? 1.f : 0.f;  // Neutral outer shadow.
     if (!HasWideSurface(glass)) values.controls.blur[2] = values.controls.blur[3] = 0;  // no room for a shadow
   }
   D3D11_MAPPED_SUBRESOURCE mapped = {};
@@ -782,7 +782,7 @@ bool InitializeAndRun(GlassInstance* glass) {
   const int surfaceHeight = (std::max)(1, GetSystemMetrics(SM_CYVIRTUALSCREEN));
   const RECT desktopBounds{surfaceLeft, surfaceTop, surfaceLeft + surfaceWidth, surfaceTop + surfaceHeight};
   RefreshLiveLens(glass);
-  const RECT initialDockStage = DockFrostedStage(glass);
+  const RECT initialDockStage = DockStage(glass);
   const bool initialDockFixed = !IsRectEmpty(&initialDockStage);
   RECT surfaceCanvas = SurfaceCanvasBounds(glass, desktopBounds, initialDockStage);
   lume_glass::WindowEvents windowEvents(glass->wake);
@@ -920,6 +920,7 @@ bool InitializeAndRun(GlassInstance* glass) {
   bool wasVisible = false;
   const ULONGLONG hiddenWarmupUntil = GetTickCount64() + 2000;
   ULONGLONG motionUntil = 0;
+  ULONGLONG nextDockRetry = 0;
   ComPtr<IDXGIFactory1> presentationFactory=factory;
   ComPtr<IDXGIOutput> presentationOutput;
   lume_glass::DisplayTimingRefresh displayTiming;
@@ -1097,9 +1098,9 @@ bool InitializeAndRun(GlassInstance* glass) {
         glass->lensX + glass->lensWidth - surfaceLeft + surfaceExtent, glass->lensY + glass->lensHeight - surfaceTop + surfaceExtent};
     const bool translated = !IsRectEmpty(&previousScreenRegion) &&
         (currentRegion.left != previousScreenRegion.left || currentRegion.top != previousScreenRegion.top);
-    // The icon HWND spans the magnification range, so the frosted frame can
-    // follow the bar without moving or switching canvases on every hover frame.
-    const RECT dockStage = DockFrostedStage(glass);
+    // Both glass shaders can reuse the icon window's full magnification range.
+    // Only the canvas is fixed; DrawLens still samples the moving bar itself.
+    const RECT dockStage = DockStage(glass);
     const bool dockFixed = !IsRectEmpty(&dockStage);
     keepMovedLensOrigin = stageWidth == 0 && innerRadius <= 0 && (keepMovedLensOrigin || translated);
     keepCanvasOrigin = dockFixed || keepMovedLensOrigin;
@@ -1116,7 +1117,7 @@ bool InitializeAndRun(GlassInstance* glass) {
         const auto hr = standbyCanvas->Initialize(glass, nextCanvas, factory2.Get(), device.Get(), compositionDevice.Get(),
             bufferSize(dockFixed ? 0 : glass->lensWidth.load(), canvasWidth),
             bufferSize(dockFixed ? 0 : glass->lensHeight.load(), canvasHeight));
-        if (FAILED(hr)) { glass->lastError = hr; break; }
+        if (FAILED(hr)) { LogNative("StandbyCanvasInit", hr); glass->lastError = hr; break; }
       } else if (!standbyCanvas->Place(nextCanvas)) {
         glass->lastError = E_FAIL; break;
       }
@@ -1162,6 +1163,18 @@ bool InitializeAndRun(GlassInstance* glass) {
       UnionRect(&grown, &publishedRegion, &localRegion);
       if (!EqualRect(&grown, &publishedRegion)) {
         InflateRect(&grown, (localRegion.right - localRegion.left) / 8, (localRegion.bottom - localRegion.top) / 8);
+        // Dock magnification only expands along the bar. Keep the cross-axis
+        // bounds at the current shadow extent so hover cannot expose a strip
+        // of the transparent stage above or beside the icons.
+        if (dockFixed) {
+          if (GetPropW(glass->owner, lume::window_ids::DockVerticalStageProp)) {
+            grown.left = localRegion.left;
+            grown.right = localRegion.right;
+          } else {
+            grown.top = localRegion.top;
+            grown.bottom = localRegion.bottom;
+          }
+        }
         regionTarget = grown;
         publish = true;
       }
@@ -1220,9 +1233,24 @@ bool InitializeAndRun(GlassInstance* glass) {
     const int nextHeight = dockFixed ? bufferSize(0, canvasHeight) : stageWidth
         ? (std::max)(bufferHeight, bufferSize(stageHeight + stageHeight / 5)) : nextSize(glass->lensHeight, bufferHeight, surfaceHeight, canvasHeight);
     auto* swapChain = frameCanvas->swapChain.Get();
+    // A transient invalid call used to discard the whole scene for two seconds.
+    // Only retry an established Dock, once, under the shared context lock.
+    // Repeated failures still take the normal scene recovery path.
+    const auto submit = [&](const char* stage, auto operation) {
+      const HRESULT hr = operation();
+      if (SUCCEEDED(hr)) return hr;
+      LogNative(stage, hr);
+      if (!dockFixed || hr != DXGI_ERROR_INVALID_CALL || !glass->frameReady ||
+          glass->stop || GetTickCount64() < nextDockRetry) return hr;
+      nextDockRetry = GetTickCount64() + 5000;
+      context->Flush();
+      return operation();
+    };
     const bool resized = nextWidth != frameCanvas->width || nextHeight != frameCanvas->height;
     if (resized) context->OMSetRenderTargets(0, nullptr, nullptr);
-    const HRESULT buffers = frameCanvas->PrepareBuffers(device.Get(), nextWidth, nextHeight);
+    const HRESULT buffers = submit("PrepareBuffers", [&] {
+      return frameCanvas->PrepareBuffers(device.Get(), nextWidth, nextHeight);
+    });
     if (FAILED(buffers)) { glass->lastError = buffers; break; }
     bufferWidth = nextWidth;
     bufferHeight = nextHeight;
@@ -1514,7 +1542,7 @@ bool InitializeAndRun(GlassInstance* glass) {
     glass->captureFrames = scene.captureFrames;
     // Submit without a per-chain vblank interval, then wait for the output below.
     // Multiple synchronized chains on one device otherwise halve the cadence.
-    const HRESULT presented = swapChain->Present(0, 0);
+    const HRESULT presented = submit("Present", [&] { return swapChain->Present(0, 0); });
     glass->lastError = presented;
     if (FAILED(presented)) break;
     const float opacity = glass->opacity.load();
@@ -1524,7 +1552,7 @@ bool InitializeAndRun(GlassInstance* glass) {
       frameCanvas->visual->SetOffsetY(static_cast<float>(visualOrigin.y));
       frameCanvas->opacityEffect->SetOpacity(opacity);
       frameCanvas->visual->SetEffect(opacity < 1.f ? frameCanvas->opacityEffect.Get() : nullptr);
-      const HRESULT committed = compositionDevice->Commit();
+      const HRESULT committed = submit("CompositionCommit", [&] { return compositionDevice->Commit(); });
       if (FAILED(committed)) { glass->lastError = committed; break; }
       presentedOrigin = visualOrigin;
       presentedOpacity = opacity;
@@ -1541,7 +1569,7 @@ bool InitializeAndRun(GlassInstance* glass) {
       // first frame reaches DWM. Switch visibility in one Win32 batch.
       lume::material::DispatchQueued(lume::window_ids::GlassRestackMessage);  // The wait below can last a display frame.
       const HRESULT ready = compositionDevice->WaitForCommitCompletion();
-      if (FAILED(ready)) { glass->lastError = ready; break; }
+      if (FAILED(ready)) { LogNative("WaitForCommitCompletion", ready); glass->lastError = ready; break; }
       if (glass->stop || !IsWindowVisible(glass->owner) || IsIconic(glass->owner) ||
           GetPropW(glass->owner, lume::window_ids::LayerSuppressedProp)) break;
       const HWND anchor = SurfaceInsertAfter(glass->owner, activeCanvas->window);
@@ -1802,7 +1830,7 @@ extern "C" __declspec(dllexport) LumeMaterialHandle __cdecl LumeMaterialAttach(c
     g->owner=p->owner;
     wchar_t ownerClass[64]{};
     if (GetClassNameW(p->owner, ownerClass, ARRAYSIZE(ownerClass))) {
-      g->neutralOuterShadow=wcscmp(ownerClass,lume::window_ids::DockBarClass)==0;
+      g->dockBar=wcscmp(ownerClass,lume::window_ids::DockBarClass)==0;
     }
     Configure(*g,*p);RefreshLiveLens(g.get());
     const auto id=g_nextId++;

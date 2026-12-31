@@ -98,7 +98,7 @@ def source():
     for item in ['package-local.ps1','prepare-explorer-glass.ps1','BUILD-LOCAL.md','使用说明.md','make-release.py','README.md','LICENSE','docs/THIRD-PARTY-NOTICES.txt','docs/images/music.png','docs/images/notifications.png']:
         yield base/item
     for item in ['ui-simulation.cjs','render-card.in','render-card.ps1','test-appearance.ps1','appearance-test.cpp',
-                 'check-desktop-still.cpp','measure-card.ps1',
+                 'measure-card.ps1',
                  'engine-bench/bench.py','engine-bench/probe.js','engine-bench/EdgeHost.cs','engine-bench/results.json','engine-bench/测试说明.md']:
         p=base/'simulation'/item
         if p.is_file():yield p

@@ -75,6 +75,12 @@ export const modules = [
     toggle: true,
   },
   {
+    id: "bongoCat",
+    title: "BongoCat 桌宠",
+    description: "在桌面显示互动小猫",
+    toggle: true,
+  },
+  {
     id: "clipboard",
     title: "剪贴板",
     description: "长按 Ctrl+V，滚动滚轮或按 V 选择历史文本",
@@ -127,6 +133,7 @@ export const widgets = [
 ];
 
 const englishItems = {
+  bongoCat: ["BongoCat desktop pet", "Show an interactive cat on your desktop."],
   clipboard: ["Clipboard", "Hold Ctrl+V, then scroll or press V to select a recent clip."],
   link: ["Link", "Android file transfer, shared clipboard, progress and Codex alerts."],
   systemGlass: ["System glass", "ZenDesktop effects for Explorer, Start, Search, Settings, notifications and Quick Settings."],

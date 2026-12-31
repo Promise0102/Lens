@@ -1,10 +1,12 @@
 #include "platform/windows/dynamic_island/island_window.h"
 #include "platform/windows/dynamic_island/player_app_icon.h"
+#include "platform/windows/dynamic_island/system_media_filter.h"
 #include "platform/windows/dynamic_island/album_palette.h"
 #include "platform/windows/dynamic_island/reset_radar_view.h"
 #include "platform/windows/dynamic_island/compact_widgets.h"
 #include "platform/windows/dynamic_island/island_performance_card.h"
 #include "platform/windows/dynamic_island/island_clock_card.h"
+#include "platform/windows/dynamic_island/island_pixel_lyric.h"
 #include "platform/windows/dynamic_island/island_countdown_card.h"
 #include "platform/windows/dynamic_island/island_almanac_card.h"
 #include "platform/windows/dynamic_island/notification_icon.h"
@@ -62,15 +64,17 @@ namespace lume::platform::windows {
 namespace {
 constexpr wchar_t ClassName[] = L"LumeWindowsDynamicIsland";
 constexpr UINT_PTR TickTimer = 1, AnimationTimer = 2, HoverTimer = 3, CollapseTimer = 4, BarsTimer = 5, IdleTimer = 6, NoticeTimer = 7,
-    CalendarTimer = 8, ClockFlipTimer = 9, CopyFeedbackTimer = 11,
+    ContentTimer = 8, ClockFlipTimer = 9, CopyFeedbackTimer = 11,
     ClipboardRetryTimer=12,ToolMotionTimer=13,StageFeedbackTimer=14,ToolReorderTimer=15,LinkExpiryTimer=16,MessageFrameTimer=17;
 constexpr UINT ForegroundMessage = WM_APP + 0x6e2, OutsideMessage = WM_APP + 0x6e3, FrameMessage = WM_APP + 0x6e4,
                PerformanceMessage = WM_APP + 0x6e5, FileIconMessage = WM_APP + 0x6e6,ToolsChangedMessage=WM_APP+0x6e7;
 constexpr UINT LinkChangedMessage=WM_APP+0x6e8;
 constexpr UINT PlayerIconMessage=WM_APP+0x6e9;
 // Base sizes in DIP before the size option scales them.
-constexpr float IdleWidth = 120, IdleHeight = 30;
-constexpr float CompactWidth = 236, CompactHeight = 34;
+constexpr float CompactWidth = 196, CompactHeight = 34;
+constexpr float PlainWidth = 120, PlainHeight = 30;
+constexpr float CompactLyricWidth = 304, CompactLyricHeight = 30;
+constexpr float CompactStatusWidth = 100;
 constexpr float HoverGrowWidth = 12, HoverGrowHeight = 3;
 constexpr float ExpandedWidth = 540, ExpandedHeight = 236;
 constexpr float PageWidth = 404, PageHeight = 208;  // Reminder page.
@@ -248,6 +252,12 @@ struct IslandWindow::Impl {
     std::uint32_t accent = NoCoverAccent;
     bool expanded = false, hoverExpanded = false, hovered = false, suppressed = false, visible = false;
     int pressed = -1, hoverHit = -1;
+    IslandHover highlight;
+    // Reuse the calendar's short-lived content timer. Nothing runs at rest.
+    double hoverAt=-1,artAt=-1,trackAt=-1,playAt=-1,styleAt=-1,historyAt=-1,intervalAt=-1,copyAt=-1;
+    double feedbackUntil=-1;
+    int previousInterval=0;
+    float navigationFrom=26.f,navigationX=26.f;
     POINT pressPoint{};
     bool draggingFile=false;
     bool homeSelectedExplicitly=false;
@@ -379,7 +389,7 @@ struct IslandWindow::Impl {
     std::vector<WorkspaceWidgetHit> workspaceWidgets;
     // Calendar module: the shown month and selected day reset to today on
     // every expansion. Transitions are short time-based curves repainted by
-    // CalendarTimer only while they run.
+    // ContentTimer only while they run.
     static constexpr int CalendarDayHit=900,CalendarPrevHit=940,CalendarNextHit=941,CalendarTodayHit=942,CalendarAreaHit=950;
     static constexpr int WorkspaceEditFirst=1000;
     struct CalendarMotion { double start=-1; int direction=1; calendar::Date from{}; };
@@ -387,8 +397,7 @@ struct IslandWindow::Impl {
     std::optional<IslandAlmanacReading> almanacReading;
     int calendarYear=0,calendarMonth=0;
     CalendarMotion monthMotion,dayMotion;
-    int calendarHover=-1,calendarHoverBefore=-1;
-    double calendarHoverAt=-1,calendarPillAt=-1,calendarWheelAt=-1;
+    double calendarPillAt=-1,calendarWheelAt=-1;
     bool calendarPill=false;
     float viewSlide=0;  // Horizontal page offset applied around the expanded content.
     FrameClock clock;
@@ -408,6 +417,7 @@ struct IslandWindow::Impl {
     WidgetMaterialRuntime glass;
     LumeMaterialParameters lastGlass{};
     EditWidget editWidget;
+    CompactStyleHandler setCompactStyle;
     static inline std::vector<Impl*> instances;
     static inline HHOOK outsideHook=nullptr;  // Shared only while at least one island is expanded.
 
@@ -425,6 +435,7 @@ struct IslandWindow::Impl {
     unsigned CanvasDpi() const { return static_cast<unsigned>(std::lround(static_cast<float>(dpi) * ScaleFactor())); }
     int Px(float value) const { return static_cast<int>(std::lround(value * static_cast<float>(CanvasDpi()) / 96.f)); }
     bool HasMedia() const { return view.media.available; }
+    bool CompactPlaying() const { return HasMedia() && view.media.playing; }
     bool HasCompactWidgets() const {
         return display.leftWidget!=dynamic_island::CompactWidget::None||display.rightWidget!=dynamic_island::CompactWidget::None;
     }
@@ -438,11 +449,12 @@ struct IslandWindow::Impl {
     bool CaptionPlayback() const { return view.media.playing && dynamic_island::HasLyrics(view.media); }
     bool KeepMediaVisible()const{
         // This affects idle tucking only. Above-game priority still requires lyrics.
-        return CaptionPlayback()||(HasMedia()&&view.media.playing&&playerIcon.NetEase());
+        return CaptionPlayback()||(CompactPlaying()&&playerIcon.NetEase());
     }
     bool MediaLane()const{return HasMedia()&&(!view.media.title.empty()||dynamic_island::HasLyrics(view.media));}
     float CaptionSize() const {
         const float size=static_cast<float>(std::clamp(view.media.lyricFontSize,11,17));
+        if(CompactCaption())return size+1.5f;
         return expanded&&page==IslandPage::Music&&!Workspace()?std::min(19.f,size+3.5f):size;
     }
     float WidgetReserve() const {
@@ -515,7 +527,53 @@ struct IslandWindow::Impl {
     }
     bool ToolPage() const {return page==IslandPage::Clipboard||page==IslandPage::Files;}
 
+    // The clock and face keep their own row. Side widgets already have a media lane.
+    bool compactLyricRow=false,closingLyricRow=false;
+    // Let the playback row leave with its spring instead of snapping the
+    // header back to the centre on the first paused frame.
+    bool ShowingRow()const{return !expanded&&(compactLyricRow||closingLyricRow);}
+    bool HasFace() const { return display.face!=IslandFace::None; }
+    bool HasTime() const { return display.timeFont!=IslandTimeFont::None; }
+    bool SingleLine()const{return !display.compactTimeEnabled&&!HasCompactWidgets();}
+    bool CompactCaption()const{return ShowingRow()||(!expanded&&SingleLine());}
+    // Reverse from the displayed amount if a second toggle arrives mid-transition.
+    double clockAt=-1,mediaFadeAt=-1,captionAt=-1;
+    float clockFrom=1,mediaFrom=0;
+    bool lastCaption=false;
+    float ClockMix()const{
+        const float target=display.compactTimeEnabled?1.f:0.f;
+        return clockFrom+(target-clockFrom)*Smooth(Progress(clockAt,FeedbackSeconds(.2)));
+    }
+    float MediaMix()const{
+        const float target=CompactPlaying()?1.f:0.f;
+        return mediaFrom+(target-mediaFrom)*Smooth(Progress(mediaFadeAt,FeedbackSeconds(.16)));
+    }
+    float IdleWidth() const {
+        if(HasFace())return HasTime()?CompactWidth:100.f;
+        return HasTime()?128.f:64.f;
+    }
+    dynamic_island::LyricLine LineAt(double position,bool dragging=false) const {
+        const bool follow=!dragging&&!liveLine&&!lyricText.empty()&&measuredCues.lock()==view.media.lyrics;
+        return dynamic_island::CurrentLyric(view.media,position,follow?lyricStart:-1);
+    }
+    bool WantsLyricRow() const {
+        if(!display.compactTimeEnabled||HasCompactWidgets()||!CompactPlaying())return false;
+        const auto& media=view.media;
+        // Identified music keeps the same layout while artwork or the next cue is pending.
+        if(!media.title.empty()&&(media.app.empty()||media.app=="LumaDesk:caption"||
+           !media.neteaseSongId.empty()||system_media::LyricPlayer(text::Wide(media.app))))return true;
+        return CaptionPlayback()&&!LineAt(Position()).text.empty();
+    }
+    bool LyricLayoutChanged() const {
+        return !expanded&&!notice&&!linkSheet.Active()&&!copyFeedback&&compactLyricRow!=WantsLyricRow();
+    }
     void Targets() {
+        if(!expanded){
+            const bool wanted=WantsLyricRow();
+            if(wanted||notice||copyFeedback||linkSheet.Active()||HasCompactWidgets())closingLyricRow=false;
+            else if(compactLyricRow)closingLyricRow=true;
+            compactLyricRow=wanted;
+        }else closingLyricRow=false;
         shape.target=Attached()?1.f:0.f;
         if (reminders.empty() && page == IslandPage::Reminder) page = IslandPage::Music;
         if (!homeSelectedExplicitly&&!Workspace() && !HasMedia() && page == IslandPage::Music && !reminders.empty()) page = IslandPage::Reminder;
@@ -532,21 +590,28 @@ struct IslandWindow::Impl {
             width.target=Workspace()?size.width:ToolPanelWidth(ExpandedWidth);
             height.target=Workspace()?size.height:ExpandedHeight;
         }
-        else if (HasMedia()) {
-            width.target = CompactWidth + (hovered ? HoverGrowWidth : 0);
-            height.target = CompactHeight + (hovered ? HoverGrowHeight : 0);
-        } else {
-            width.target = IdleWidth + (hovered ? HoverGrowWidth * .5f : 0);
-            height.target = IdleHeight + (hovered ? HoverGrowHeight * .5f : 0);
-        }
-        if(!expanded&&!notice&&!copyFeedback&&!linkSheet.Active()){
-            if(dynamic_island::HasLyrics(view.media)||(MediaLane()&&HasCompactWidgets())){
-                const float wide=HasCompactWidgets()?std::min(440.f,246.f+WidgetReserve()):344.f;
+        else if(HasCompactWidgets()){
+            if(MediaLane()){
+                const float wide=std::min(440.f,246.f+WidgetReserve());
                 width.target=ToolPanelWidth(wide+(hovered?8.f:0.f));
                 height.target=36.f+(hovered?2.f:0.f);
-            }else if(HasCompactWidgets()){
+            }else{
                 width.target=260.f;height.target=36.f;
             }
+        }else if(!display.compactTimeEnabled){
+            if(!CompactPlaying()){
+                width.target=PlainWidth+(hovered?HoverGrowWidth*.5f:0.f);
+                height.target=PlainHeight+(hovered?HoverGrowHeight*.5f:0.f);
+            }else if(dynamic_island::HasLyrics(view.media)){
+                width.target=ToolPanelWidth(344.f+(hovered?8.f:0.f));
+                height.target=36.f+(hovered?2.f:0.f);
+            }else{
+                width.target=236.f+(hovered?HoverGrowWidth:0.f);
+                height.target=CompactHeight+(hovered?HoverGrowHeight:0.f);
+            }
+        }else{
+            width.target=(compactLyricRow?ToolPanelWidth(CompactLyricWidth):IdleWidth())+(hovered?HoverGrowWidth:0);
+            height.target=CompactHeight+(compactLyricRow?CompactLyricHeight:0.f)+(hovered?HoverGrowHeight:0);
         }
         presence.target = Wanted() ? 1.f : 0.f;
         const bool idle = display.autoHide && GetTickCount64() >= std::max(activeUntil, automaticActiveUntil);
@@ -613,6 +678,7 @@ struct IslandWindow::Impl {
     }
     void Settle() {
         if (!hwnd) return;
+        SettleFeedback();
         Targets();
         width.Snap(width.target);
         height.Snap(height.target);
@@ -755,23 +821,42 @@ struct IslandWindow::Impl {
         }
         Place();
     }
-    // Playback bars are drawn on the compact capsule and the music page only;
-    // the repaint timer runs just while they are visible.
+    // A blink borrows the existing playback timer for just a quarter second.
+    ULONGLONG blinkStart=0,lastBlink=GetTickCount64();
+    bool faceMotion=true;
+    bool FaceShown() const {
+        return visible&&!suppressed&&!expanded&&!notice&&!copyFeedback&&!linkSheet.Active()&&
+               display.compactTimeEnabled&&HasFace()&&!HasCompactWidgets()&&tuck.target<1&&!window_layer::balancedIdle;
+    }
+    void TickFace(){
+        if(!faceMotion||!FaceShown())return;
+        const auto now=GetTickCount64();
+        if(now-lastBlink>=4600){
+            lastBlink=blinkStart=now;
+            Pulse();
+        }
+    }
     bool BarsShown() const {
-        if(linkSheet.Active())return false;
+        if(linkSheet.Active()||copyFeedback)return false;
+        if(!expanded&&!notice&&SingleLine())
+            return visible&&!suppressed&&tuck.target<1&&CompactPlaying()&&(CaptionPlayback()||faceMotion);
+        if(!expanded&&!notice&&!HasCompactWidgets()&&!CaptionPlayback())
+            return FaceShown()&&faceMotion&&(blinkStart||CompactPlaying());
         if (notice && notice->transient && notice->audioLevel)
             return visible && !suppressed && notice->presentationActive && tuck.target < 1 &&
                 (!notice->audioPlaying || notice->audioPlaying());
         return visible && !suppressed && view.media.playing && !notice && tuck.target < 1 &&
-               (!expanded ? !HasCompactWidgets()||CaptionPlayback() :
+               (!expanded ? CaptionPlayback() :
                 page == IslandPage::Music && (!Workspace()||dynamic_island::HasExpandedWidget(display.expandedWidgets,dynamic_island::ExpandedWidget::Music)));
     }
     UINT pulseInterval=0;
     void Pulse() {
         if (!hwnd) return;
-        // Keep opted-in game captions on the normal 80 ms playback pulse.
+        if(!FaceShown()||!faceMotion)blinkStart=0;
+        // Check approaching cues promptly without raising the idle or in-game frame rate.
+        const bool nearCue=CompactCaption()&&lyricEnd>lyricNow&&lyricEnd-lyricNow<.16;
         const UINT interval=!BarsShown()?0u:notice&&notice->voiceCaption?30u:
-            window_layer::balancedIdle?80u:Rolling()?16u:lyricAnimatedInk&&CaptionSurface()?32u:80u;
+            window_layer::balancedIdle?80u:(Rolling()||nearCue)?16u:(blinkStart||(lyricAnimatedInk&&CaptionSurface()))?32u:80u;
         if(interval==pulseInterval)return;
         pulseInterval=interval;
         if(interval)SetTimer(hwnd,BarsTimer,interval,nullptr);
@@ -911,19 +996,27 @@ struct IslandWindow::Impl {
         const float full=linkSheet.Active()?linkSheet.Height():notificationDetail?PageHeight:ToolPage()?ToolHeight:
             page==IslandPage::Radar?radar::Height:page==IslandPage::History?HistoryHeight:page==IslandPage::Reminder?ReminderHeight:
             Workspace()&&page==IslandPage::Music?WorkspaceSize().height:ExpandedHeight;
-        return std::clamp((height.x - CompactHeight) / (full - CompactHeight), 0.f, 1.f);
+        const float base=CompactHeight+(compactLyricRow||closingLyricRow?CompactLyricHeight:0.f);
+        return std::clamp((height.x-base)/(full-base),0.f,1.f);
+    }
+    float TrackInk()const{return .6f+.4f*Feedback(trackAt);}
+    bool Art(const std::shared_ptr<const WidgetBitmap>& image,WidgetRect r,float alpha,float radius){
+        if(!image)return false;
+        const float t=Feedback(artAt),inset=r.width*.035f*(1-t);
+        return canvas->ImageBitmap(image,{r.x+inset,r.y+inset,r.width-inset*2,r.height-inset*2},
+            alpha*(.32f+.68f*t),radius);
     }
     void FadeImage(const std::shared_ptr<const WidgetBitmap>& image, WidgetRect r, float radius, float alpha) {
         if (alpha <= .01f) return;
         const bool transparentPane=Glass()||Acrylic();
-        if (transparentPane && alpha < .5f) return;  // The material has no solid colour to fade into.
-        if (image) canvas->ImageBitmap(image, r, alpha,radius);
-        else if (transparentPane) canvas->Rounded(r, radius, 0xffffff, .16f);
+        if (image) Art(image,r,alpha,radius);
+        else if (transparentPane) canvas->Rounded(r, radius, 0xffffff, .16f*alpha);
         else canvas->Rounded(r, radius, 0x2c2c30, 1);
         if (!transparentPane && alpha < .99f) canvas->Rounded(r, radius, 0x000000, 1 - alpha);  // Background is black.
     }
     void Bars(float x, float bottom, float span, int count, float barWidth, float gap, float alpha) {
         const auto& media = view.media;
+        const bool steady=!expanded&&SingleLine()&&!faceMotion;
         // Other players publish no spectrum: animate a gentle synthetic beat instead.
         const bool live = std::any_of(media.spectrum.begin(), media.spectrum.end(), [](float v) { return v > .01f; });
         const float time = static_cast<float>(GetTickCount64() % 100000) / 1000.f;
@@ -931,7 +1024,7 @@ struct IslandWindow::Impl {
             const auto index = static_cast<std::size_t>(i) * media.spectrum.size() / static_cast<std::size_t>(count);
             const float synthetic = .45f + .35f * std::sin(time * (6.1f + 1.7f * static_cast<float>(i)) + static_cast<float>(i) * 1.9f) *
                                                std::sin(time * 2.3f + static_cast<float>(i));
-            float level = !media.playing ? .2f : live ? std::clamp(media.spectrum[index] * 1.1f + media.energy * .15f, .15f, 1.f)
+            float level = !media.playing||steady ? .2f : live ? std::clamp(media.spectrum[index] * 1.1f + media.energy * .15f, .15f, 1.f)
                                                       : std::clamp(synthetic, .18f, 1.f);
             const float bar = std::max(barWidth, span * level);
             canvas->Rounded({x + static_cast<float>(i) * (barWidth + gap), bottom - bar - (span - bar) / 2, barWidth, bar},
@@ -949,10 +1042,15 @@ struct IslandWindow::Impl {
     bool liveLine=false,lyricMotion=true,lyricAnimatedInk=false;
     struct Span {double start,end;float left,right;};
     std::vector<Span> wordEdges;
+    IslandPixelLyric pixelLyric;
     std::weak_ptr<const std::vector<dynamic_island::LyricCue>> measuredCues;
     float measuredSize=0;
-    static constexpr auto ForegroundWeight=WidgetTextWeight::Semibold;
+    WidgetTextWeight measuredWeight=WidgetTextWeight::Semibold;
+    WidgetTextWeight CaptionWeight() const {
+        return CompactCaption()?WidgetTextWeight::Medium:WidgetTextWeight::Semibold;
+    }
     void ClearLyric(){
+        pixelLyric={};
         lyricText.clear();lyricFrom.clear();lyricNext.clear();
         lyricChanged=liveSince=pausedAt=0;
         lyricProgress=lyricFromProgress=0;
@@ -971,8 +1069,9 @@ struct IslandWindow::Impl {
         return t*t*(3.f-2.f*t);
     }
     float RollDuration() const {
-        return display.animationSpeed==IslandAnimationSpeed::Fast?375.f:
-               display.animationSpeed==IslandAnimationSpeed::Slow?665.f:515.f;
+        const float duration=display.animationSpeed==IslandAnimationSpeed::Fast?375.f:
+            display.animationSpeed==IslandAnimationSpeed::Slow?665.f:515.f;
+        return CompactCaption()?duration*.35f:duration;
     }
     bool Rolling() const {
         return lyricChanged&&lyricMotion&&view.media.playing&&
@@ -987,17 +1086,20 @@ struct IslandWindow::Impl {
         return 1.f-std::exp(-decay*t)*(std::cos(frequency*t)+(decay/frequency)*std::sin(frequency*t));
     }
     void MeasureWords(const dynamic_island::LyricLine& line,float size){
-        wordEdges.clear();measuredSize=size;measuredCues=view.media.lyrics;
+        wordEdges.clear();measuredSize=size;measuredWeight=CaptionWeight();measuredCues=view.media.lyrics;
         if(!line.cue||line.live)return;
         const auto ranges=dynamic_island::TimedWordRanges(*line.cue,line.end);
         if(ranges.empty())return;
         wordEdges.reserve(ranges.size());
         float edge=0.f;
         std::size_t last=0;
+        const auto measure=[&](std::size_t count){
+            return pixelLyric.ink?pixelLyric.edges[count]:canvas->MeasureText(lyricText.substr(0,count),size,measuredWeight);
+        };
         for(std::size_t i=0;i<ranges.size();++i){
             const auto& span=ranges[i];const auto& word=line.cue->words[i];
-            const float begin=last==span.begin?edge:canvas->MeasureText(lyricText.substr(0,span.begin),size,ForegroundWeight);
-            const float end=canvas->MeasureText(lyricText.substr(0,span.end),size,ForegroundWeight);
+            const float begin=last==span.begin?edge:measure(span.begin);
+            const float end=measure(span.end);
             if(begin<edge-.25f||end<begin){wordEdges.clear();return;}
             wordEdges.push_back({word.start,word.end,begin,end});
             edge=end;last=span.end;
@@ -1017,8 +1119,7 @@ struct IslandWindow::Impl {
         const bool dragging=ShowScrub();
         const auto playhead=dragging?view.media.duration*scrubFraction:Position();
         lyricNow=playhead+std::clamp(view.media.lyricOffsetMs,-3000,3000)/1000.;
-        const bool follow=!dragging&&!liveLine&&!lyricText.empty()&&measuredCues.lock()==view.media.lyrics;
-        const auto line=dynamic_island::CurrentLyric(view.media,playhead,follow?lyricStart:-1);
+        const auto line=LineAt(playhead,dragging);
         const bool changed=std::wstring_view(lyricText)!=line.text||line.live!=liveLine||line.start!=lyricStart;
         if(changed){
             // Animate adjacent lines only. A seek, a hidden surface returning
@@ -1033,8 +1134,11 @@ struct IslandWindow::Impl {
             liveSince=now;pausedAt=view.media.playing?0:now;
             lyricAnimatedInk=false;
         }
-        if(changed||measuredSize!=CaptionSize()||measuredCues.lock()!=view.media.lyrics)
-            MeasureWords(line,CaptionSize());
+        const auto size=CaptionSize();
+        const auto pixelDpi=CompactCaption()?CanvasDpi():0u;
+        const bool reflow=changed||measuredSize!=size||measuredWeight!=CaptionWeight()||pixelLyric.dpi!=pixelDpi;
+        if(reflow)pixelLyric.Prepare(lyricText,size,pixelDpi);
+        if(reflow||measuredCues.lock()!=view.media.lyrics)MeasureWords(line,size);
         if(std::wstring_view(lyricNext)!=line.next)lyricNext.assign(line.next);
         lyricEnd=line.end;
         if(!Rolling()&&lyricChanged){lyricChanged=0;lyricFrom.clear();}
@@ -1054,17 +1158,23 @@ struct IslandWindow::Impl {
     void CueLine(const std::wstring& text,WidgetRect area,float size,std::uint32_t rgb,float alpha,
                  float progress,bool current=false,bool following=false){
         if(text.empty()||alpha<=.01f||area.width<1)return;
-        const auto weight=following?WidgetTextWeight::Medium:ForegroundWeight;
-        const float textWidth=canvas->MeasureText(text,size,weight);
+        const auto weight=following?WidgetTextWeight::Medium:CaptionWeight();
+        const bool compact=current&&CompactCaption();
+        const bool pixel=compact&&pixelLyric.ink;
+        const float textWidth=pixel?pixelLyric.width:canvas->MeasureText(text,size,weight);
         const bool timed=current&&!wordEdges.empty();
-        const float edge=timed?SingingEdge():0.f;
+        // A line-only cue has no word timings. Show its elapsed fraction on
+        // the compact strip without manufacturing timestamps for the player.
+        const bool sweep=compact&&!timed&&!liveLine&&lyricMotion&&lyricEnd>lyricStart;
+        const float edge=timed?SingingEdge():sweep?
+            textWidth*static_cast<float>(std::clamp((lyricNow-lyricStart)/(lyricEnd-lyricStart),0.,1.)):0.f;
         const float travel=std::max(0.f,textWidth-area.width+1.f);
         if(current&&travel>0){
             if(liveLine){
                 const auto elapsed=(pausedAt?pausedAt:GetTickCount64())-liveSince;
-                const float seconds=std::clamp(travel/41.f,1.35f,10.f);
-                progress=Smooth((static_cast<float>(elapsed)*.001f-.55f)/seconds);
-            }else if(timed){
+                const float seconds=compact?std::clamp(travel/90.f,1.1f,3.7f):std::clamp(travel/41.f,1.35f,10.f);
+                progress=Smooth((static_cast<float>(elapsed)*.001f-(compact?.24f:.55f))/seconds);
+            }else if(timed||sweep){
                 // Keep the sung portion in the centre; make the start and
                 // end rest against the visible margins instead of overshooting.
                 progress=std::clamp((edge-area.width*.52f)/travel,0.f,1.f);
@@ -1078,32 +1188,38 @@ struct IslandWindow::Impl {
         if(current){
             const bool moving=lyricMotion&&view.media.playing&&
                 ((timed&&lyricNow>=wordEdges.front().start&&lyricNow<wordEdges.back().end)||
+                 (sweep&&lyricNow<lyricEnd)||
                  (travel>0&&progress>0.f&&progress<1.f));
             if(moving!=lyricAnimatedInk){lyricAnimatedInk=moving;Pulse();}
         }
         const bool centered=!expanded||Workspace();
         const float origin=area.x+(travel>0?-progress*travel:centered?(area.width-textWidth)/2:0.f);
         const WidgetRect draw{origin,area.y,textWidth+2,area.height};
-        const auto paint=[&](float opacity){
-            canvas->Text(text,draw,size,rgb,alpha*opacity,weight,WidgetTextAlign::Left);
+        alpha*=TrackInk();
+        const auto sung=compact?IslandPixelLyric::Sung:rgb;
+        const float dim=compact?.57f:.51f;
+        const auto paint=[&](float opacity,std::uint32_t color){
+            if(pixel&&pixelLyric.Draw(*canvas,draw,color,alpha*opacity))return;
+            canvas->Text(text,draw,size,color,alpha*opacity,weight,WidgetTextAlign::Left);
         };
-        if(!timed||edge>=textWidth-.1f){paint(1);return;}
-        if(edge<=0.f){paint(.51f);return;}
+        if(!timed&&!sweep){paint(1,rgb);return;}
+        if(edge>=textWidth-.1f){paint(1,sung);return;}
+        if(edge<=0.f){paint(dim,rgb);return;}
         // Four narrow, non-overlapping bands soften the moving leading edge
         // on Direct2D without a blur texture, gradient surface or glyph loop.
         const float cursor=origin+edge;
         const float feather=lyricMotion?std::min(size*.24f,edge):0.f;
-        const auto band=[&](float from,float to,float opacity){
+        const auto band=[&](float from,float to,float opacity,std::uint32_t color){
             from=std::max(area.x,from);to=std::min(area.x+area.width,to);
             if(to<=from)return;
-            if(canvas->PushClip({from,area.y,to-from,area.height})){paint(opacity);canvas->PopClip();}
+            if(canvas->PushClip({from,area.y,to-from,area.height})){paint(opacity,color);canvas->PopClip();}
         };
-        band(area.x,cursor-feather,1.f);
+        band(area.x,cursor-feather,1.f,sung);
         if(feather>0){
-            band(cursor-feather,cursor,.91f);
-            band(cursor,cursor+feather,.70f);
+            band(cursor-feather,cursor,.91f,sung);
+            band(cursor,cursor+feather,.70f,rgb);
         }
-        band(cursor+feather,area.x+area.width,.51f);
+        band(cursor+feather,area.x+area.width,dim,rgb);
     }
     void Lyric(WidgetRect area,float size,std::uint32_t rgb,float alpha,const WidgetRect* next=nullptr){
         if(area.width<1.f)return;
@@ -1116,11 +1232,19 @@ struct IslandWindow::Impl {
         // line before its last few pixels could form a hard clipped edge.
         const float bleed=expanded&&dynamic_island::CaptionOnly(view.media)?7.f:1.f;
         if(canvas->PushClip({area.x,area.y-bleed,area.width,bottom-area.y+2*bleed})){
-            if(leave<1)CueLine(lyricFrom,{area.x,area.y-rise*.8f*leave,area.width,area.height},size,rgb,
+            // Keep the compact caption legible on the very first frame, without ghosting the old line.
+            const bool compact=CompactCaption();
+            if(!compact&&leave<1)CueLine(lyricFrom,{area.x,area.y-rise*.8f*leave,area.width,area.height},size,rgb,
                               alpha*(1-Smooth(t/.265f)),lyricFromProgress);
-            const float from=next?next->y-area.y:rise;
-            const float onset=next?.48f:0.f;
-            CueLine(lyricText,{area.x,area.y+from*(1-enter),area.width,area.height},size,rgb,
+            // Keep the new cue fully inside its lane from the first frame.
+            // Ease the outgoing line upward just before a contiguous change.
+            const float from=compact?std::min(5.f,(area.height-size)*.42f):next?next->y-area.y:rise;
+            const float lift=compact&&lyricMotion&&view.media.playing&&!liveLine&&!lyricNext.empty()&&
+                lyricEnd>lyricNow&&lyricEnd-lyricNow<.12&&LineAt(Position()+.12).start>lyricStart?
+                Smooth(static_cast<float>(1.-(lyricEnd-lyricNow)/.12)):0.f;
+            const float y=compact?from*(1-Smooth(t))-.6f*from*lift:from*(1-enter);
+            const float onset=compact?1.f:next?.48f:0.f;
+            CueLine(lyricText,{area.x,area.y+y,area.width,area.height},size,rgb,
                 alpha*(onset+(1-onset)*Smooth(t/.49f)),lyricProgress,true);
             if(next)CueLine(lyricNext,{next->x,next->y+(next->height+3)*(1-follow),next->width,next->height},
                 size*.89f,rgb,alpha*.48f*Smooth((t-.115f)/.57f),0,false,true);
@@ -1128,24 +1252,106 @@ struct IslandWindow::Impl {
         }
     }
     void PlayerBadge(WidgetRect r,float alpha){
-        if(cover&&canvas->ImageBitmap(cover,r,alpha,r.width*.22f))return;
-        if(const auto& image=playerIcon.Image();image&&canvas->ImageBitmap(image,r,alpha))return;
+        if(Art(cover,r,alpha,r.width*.22f))return;
+        if(Art(playerIcon.Image(),r,alpha,0))return;
         const float mx=r.x+r.width*.5f,my=r.y+r.height*.5f;
         canvas->AnnularSector(mx,my,0,r.width*.48f,0,360,0xffffff,.12f*alpha);
         canvas->Line(mx+1,my-5,mx+1,my+3,0xffffff,.9f*alpha,1.4f);
         canvas->Line(mx+1,my-5,mx+5,my-4,0xffffff,.9f*alpha,1.6f);
         canvas->AnnularSector(mx-1,my+3,0,2.35f,0,360,0xffffff,.9f*alpha);
     }
-    void CompactTitle(WidgetRect area,float alpha){
+    void CompactTitle(WidgetRect area,float alpha,bool includeArtist=true){
         const auto& media=view.media;
         if(area.width<8||media.title.empty())return;
-        const auto value=media.artist.empty()||media.artist==media.title?media.title:media.title+L" · "+media.artist;
+        const auto value=!includeArtist||media.artist.empty()||media.artist==media.title?media.title:media.title+L" · "+media.artist;
         const auto fit=FitWeightedText(*canvas,value,area.width,12,WidgetTextWeight::Medium);
-        canvas->Text(fit,area,12,0xffffff,.95f*alpha,WidgetTextWeight::Medium,WidgetTextAlign::Center);
+        canvas->Text(fit,area,12,0xffffff,.95f*alpha*TrackInk(),WidgetTextWeight::Medium,WidgetTextAlign::Center);
+    }
+    void CompactFace(float cx,float cy,float alpha) {
+        const auto now=GetTickCount64();
+        const bool dancing=faceMotion&&CompactPlaying()&&!window_layer::balancedIdle;
+        const float phase=static_cast<float>(now%800)*(6.2831853f/800.f);
+        const float wave=dancing?std::sin(phase):0.f;
+        const float bob=dancing?std::sin(2.f*phase):0.f;
+        const float elapsed=static_cast<float>(now-blinkStart);
+        const float blink=faceMotion&&blinkStart?std::clamp(1.5f-std::abs(elapsed-120.f)/60.f,0.f,1.f):0.f;
+        cx+=wave*2.f;
+        cy+=bob*1.15f;
+        const auto face=display.face;
+        constexpr auto white=0xf2f4ffu, pink=0xffa3bdu;
+        for(const float side:{-1.f,1.f}) {
+            const float x=cx+side*15.f, y=cy-1.6f+side*wave*.9f;
+            const float open=1.f-blink;
+            if(face==IslandFace::Sleep){
+                canvas->Rounded({x-5,y+1,10,2.f+blink},1,0xcfc6ff,alpha);
+            }else if(face==IslandFace::Wink&&side>0){
+                canvas->Line(x+4,y-3,x-4,y,white,alpha,2.2f);
+                canvas->Line(x-4,y,x+4,y+3,white,alpha,2.2f);
+            }else if(face==IslandFace::Star&&open>.15f){
+                const float a=6.7f+.7f*bob,b=a*open;
+                canvas->Polygon({x,y-b,x+2,y-2*open,x+a,y,x+2,y+2*open,x,y+b,x-2,y+2*open,
+                                 x-a,y,x-2,y-2*open},0xffd887,alpha,.8f);
+            }else if(face==IslandFace::Heart&&open>.15f){
+                for(float sign:{-1.f,1.f})
+                    canvas->Ellipse({x+sign*2.7f-3.7f,y-5.f*open,7.4f,7.4f*open},pink,alpha);
+                canvas->Polygon({x-6.05f,y+.15f*open,x,y-2.f*open,x+6.05f,y+.15f*open,x,y+6.1f*open},pink,alpha,.5f);
+            }else{
+                const float eyeHeight=2.f+9.f*open;
+                canvas->Rounded({x-3.f,y-eyeHeight*.5f,6.f,eyeHeight},3.f,white,alpha);
+            }
+            if(face==IslandFace::Cat){
+                const float outer=cx+side*25.f;
+                canvas->Polygon({outer-side*7,y-4,outer-side,y-10+blink*2,outer,y-2},0xffd0df,alpha,1.f);
+                for(float k:{0.f,3.f})canvas->Line(outer-side*4,y+4+k,outer+side*2,y+3+1.6f*k,pink,alpha,1.3f);
+                canvas->AnnularSector(cx+side*3.2f,cy+1,2.4f,4.1f,90,180,white,alpha);
+            }else if(face!=IslandFace::Heart&&face!=IslandFace::Sleep){
+                for(const float offset:{22.f,25.f})
+                    canvas->Rounded({cx+side*offset-1.f,y+4.4f,2.f,3.4f},1.f,pink,.88f*alpha);
+            }
+        }
+        if(face==IslandFace::Sleep){
+            canvas->Ellipse({cx-2.f,cy+2.f,4.f,4.f+2.f*blink},0xe6e1ff,alpha);
+            canvas->Text(L"z",{cx+19,cy-14+blink*2,11,13},10,0xcfc6ff,alpha,true,WidgetTextAlign::Center);
+        }else if(face!=IslandFace::Cat){
+            canvas->AnnularSector(cx,cy,4.1f,6.f,118.f-6.f*bob,124.f+12.f*bob,white,alpha);
+        }
+    }
+    void CompactStatus(float right,float cy,float h,float alpha) {
+        const auto& time=compactData.time;
+        const auto font=display.timeFont;
+        const float cx=right-(font==IslandTimeFont::Default?79.f:font==IslandTimeFont::Serif?80.f:83.f);
+        constexpr float turn=6.2831853f;
+        canvas->AnnularSector(cx,cy,6.3f,7.85f,0,360,0xd4d0ff,alpha);
+        const auto hand=[&](float angle,float length){
+            canvas->Line(cx,cy,cx+length*std::sin(angle),cy-length*std::cos(angle),0xf5f4ff,alpha,1.5f);
+        };
+        hand((time.wHour%12+time.wMinute/60.f)*turn/12.f,3.3f);
+        hand(time.wMinute*turn/60.f,5.f);
+        canvas->Ellipse({cx-1,cy-1,2,2},0xf5f4ff,alpha);
+
+        // The two graphic clock faces use the same 200:144 design space as the expanded clock.
+        if(font==IslandTimeFont::Digital||font==IslandTimeFont::Pixel){
+            const WidgetRect card{right-72,cy-26,72,52};
+            DrawIslandClockCard(*canvas,card,time,view.english,
+                font==IslandTimeFont::Digital?IslandClockStyle::Digital:IslandClockStyle::Pixel,alpha);
+            return;
+        }
+        wchar_t stamp[9]{};
+        swprintf_s(stamp,L"%02u:%02u:%02u",time.wHour,time.wMinute,time.wSecond);
+        const WidgetRect box{right-72,0,72,h};
+        constexpr auto center=WidgetTextAlign::Center;
+        if(font==IslandTimeFont::Serif)
+            canvas->SerifText(stamp,box,17,0xffffff,alpha,WidgetTextWeight::Bold,center);
+        else if(font==IslandTimeFont::Mono)
+            canvas->TypefaceText(stamp,box,15.5f,0xffffff,alpha,WidgetTextWeight::Bold,center,WidgetTypeface::Mono);
+        else if(font==IslandTimeFont::Rounded)
+            canvas->TypefaceText(stamp,box,14.5f,0xffffff,alpha,WidgetTextWeight::Bold,center,WidgetTypeface::Rounded);
+        else canvas->Text(stamp,box,15,0xffffff,alpha,WidgetTextWeight::Semibold,center);
     }
     void Compact(float w, float h, float alpha) {
         if(alpha<=.01f)return;
         if(HasCompactWidgets()&&CompactWidgetsFit(w)){
+            alpha*=.35f+.65f*Feedback(styleAt);
             const float inset=12+dynamic_island::IslandShoulder(h)*std::clamp(shape.x,0.f,1.f);
             DrawCompact(*canvas,display.leftWidget,{inset,1,98,h-2},compactData,weather,performanceSample,view.english,alpha);
             DrawCompact(*canvas,display.rightWidget,{w-inset-98,1,98,h-2},compactData,weather,performanceSample,view.english,alpha,true);
@@ -1159,45 +1365,81 @@ struct IslandWindow::Impl {
             }
             return;
         }
-        if (!HasMedia()) return;
-        // The shoulders belong to the outline, outside the compact content lane.
-        const float attached=std::clamp(shape.x,0.f,1.f),inset=dynamic_island::IslandShoulder(h)*attached;
-        const float art = h - 12, pad = (h - art) / 2;
-        PlayerBadge({pad+2+inset,pad,art,art},alpha);
-        const float barsWidth = 4 * 3 + 3 * 2.5f;
-        const float barsLeft=w-inset-pad-4-barsWidth;
-        if(attached>.01f) {
-            // Five short upright bars stay centered and readable even when paused.
-            const auto& media=view.media;
-            const bool live=std::any_of(media.spectrum.begin(),media.spectrum.end(),[](float v){return v>.01f;});
-            const float time=static_cast<float>(GetTickCount64()%100000)/1000.f;
-            for(int i=0;i<5;++i) {
-                const float resting=.35f+.45f*(1-std::abs(static_cast<float>(i)-2)/2);
-                const auto sample=static_cast<std::size_t>(i)*(media.spectrum.size()-1)/4;
-                const float level=!media.playing?resting:live?std::clamp(media.spectrum[sample]+media.energy*.12f,0.f,1.f):
-                    std::clamp(resting+.22f*std::sin(time*(4.5f+static_cast<float>(i))+.9f*static_cast<float>(i)),0.f,1.f);
-                const float bar=5+11*level;
-                canvas->Rounded({barsLeft+static_cast<float>(i)*4.25f,(h-bar)/2,2.5f,bar},1.f,
-                                accent,alpha*attached*(media.playing?.82f:.66f));
-            }
+        const float clockInk=ClockMix();
+        const float media=MediaMix();
+        const float single=media*(ShowingRow()?1-clockInk:Smooth(1-2*clockInk));
+        if(clockInk<=0&&single<=0)return;
+        const float inset=dynamic_island::IslandShoulder(h)*std::clamp(shape.x,0.f,1.f);
+        const float header=std::min(h,CompactHeight+
+            std::clamp(h-CompactHeight-(ShowingRow()?CompactLyricHeight:0.f),0.f,HoverGrowHeight));
+        const float fade=ShowingRow()?Smooth((h-header-17.f)/(CompactLyricHeight-17.f)):0.f;
+        const float left=inset+66.f, end=w-inset-18.f;
+        const bool face=HasFace(), time=HasTime();
+        const float style=Feedback(styleAt);
+        // Position one shared lane first. Reveal the header only once the
+        // moving lyric clears the face and clock, including on a reversal.
+        const bool morph=single>0&&ShowingRow();
+        const float mix=morph?std::clamp((h-36.f)/(CompactHeight+CompactLyricHeight-36.f),0.f,1.f):
+            single>0?0.f:1.f;
+        const auto blend=[mix](float a,float b){return a+(b-a)*mix;};
+        const float y=blend((h-24.f)*.5f,face||time?header-2.f:(h-26.f)*.5f);
+        const float center=w*.5f+(left+end-w)*.5f*(morph?mix:fade);
+        const float topHeight=header+3.f*fade+4.f*(1-style)-(morph?6.f*(1-mix):0.f);
+        const float room=morph?Smooth((y-topHeight*.5f-8.5f)/5.f):
+            !ShowingRow()&&media>0?Smooth(2*clockInk-1):1.f;
+        // When the idle pill shrinks, fade the pair before its ends would clip.
+        const float fits=face&&time?Smooth((w-156.f)/40.f):time?Smooth((w-96.f)/32.f):face?Smooth((w-68.f)/32.f):1.f;
+        const float headerAlpha=alpha*(.35f+.65f*style)*clockInk*room*fits;
+        if(!face&&!time&&fade<1&&clockInk>0)
+            canvas->Rounded({center-12.f,(h-3.f)*.5f,24.f,3.f},1.5f,0xf1f2ff,.48f*headerAlpha*(1-fade));
+        if(headerAlpha>.01f&&face)CompactFace(center-(time?CompactStatusWidth*.5f:0.f),topHeight*.5f,headerAlpha);
+        if(headerAlpha>.01f&&time){
+            const float headerWidth=std::min(w,CompactWidth+
+                std::clamp(w-(ShowingRow()?CompactLyricWidth:CompactWidth),0.f,HoverGrowWidth));
+            CompactStatus(center+(face?headerWidth*.5f-inset-7.f:46.f),topHeight*.5f,topHeight,headerAlpha);
         }
-        if(attached<.99f)Bars(barsLeft,h-pad,art*.82f,4,3,2.5f,alpha*(1-attached));
-        const float left = pad + art + 10 + inset, right = w - inset - pad - barsWidth - 12;
-        if (ShowLyric()) Lyric({left, (h - 24) / 2, right - left, 24}, CaptionSize(), 0xffffff, .97f * alpha);
-        else CompactTitle({left,(h-22)/2,right-left,22},alpha);
+        const float ink=alpha*(morph?media:clockInk*fade+single);
+        if(ink>.01f&&HasMedia()){
+            const float badge=std::clamp(h-12.f,16.f,26.f);
+            const float side=blend(badge,44.f);
+            PlayerBadge({inset+blend(8.f,12.f),(h-side)*.5f,side,side},ink);
+            constexpr float bars=4*3.f+3*2.5f;
+            if(single>.01f){
+                const float x=w-inset-bars-10.f;
+                const float attached=std::clamp(shape.x,0.f,1.f);
+                if(attached<.99f)Bars(x,(h+badge)*.5f,badge*.82f,4,3,2.5f,alpha*single*(1-attached));
+                if(attached>.01f)Bars(x,h*.5f+8.f,16,5,2.5f,1.75f,alpha*single*attached);
+            }
+            const float x=blend(inset+badge+16.f,left);
+            const float right=blend(w-inset-bars-18.f,end);
+            if(right<=x)return;
+            const bool lyric=ShowLyric();
+            if(lastCaption!=lyric){
+                lastCaption=lyric;
+                captionAt=single>0?StartFeedback(.13):-1;
+            }
+            const float appear=Smooth(Progress(captionAt,FeedbackSeconds(.13)));
+            const WidgetRect lane{x,y+3.f*(1-appear),right-x,blend(24.f,26.f)};
+            const float textAlpha=ink*(.15f+.85f*appear);
+            if(lyric)Lyric(lane,CaptionSize(),IslandPixelLyric::Ink,.96f*textAlpha);
+            else CompactTitle(lane,blend(1.f,.8f)*textAlpha,false);
+        }
     }
     void Control(int id, float cx, float cy, float alpha) {
         // On glass a dark grey disc read as a black hole: lighten it like the
         // other hover highlights; on the black capsule it stays a soft grey.
-        if (hoverHit == id) {
-            if (Glass()||Acrylic()) canvas->Rounded({cx - 20, cy - 18, 40, 36}, 18, 0xffffff, .14f * alpha);
-            else canvas->Rounded({cx - 20, cy - 18, 40, 36}, 18, 0x2c2c2e, alpha);
+        const float hot=highlight(id);
+        if(hot>0){
+            const bool pane=Glass()||Acrylic();
+            canvas->Rounded({cx-20,cy-18,40,36},18,pane?0xffffff:0x2c2c2e,(pane?.14f:1.f)*alpha*hot);
         }
-        if (id == 2) {
-            if (view.media.playing) {
-                canvas->Rounded({cx - 7, cy - 10, 5, 20}, 2, 0xffffff, alpha);
-                canvas->Rounded({cx + 2, cy - 10, 5, 20}, 2, 0xffffff, alpha);
-            } else Triangle(*canvas, cx + 1, cy, 18, 22, false, alpha);
+        if(id==2){
+            const float t=Feedback(playAt),pause=view.media.playing?t:1-t;
+            if(pause>0){
+                canvas->Rounded({cx-7,cy-10,5,20},2,0xffffff,alpha*pause);
+                canvas->Rounded({cx+2,cy-10,5,20},2,0xffffff,alpha*pause);
+            }
+            if(pause<1)Triangle(*canvas,cx+1,cy,18,22,false,alpha*(1-pause));
             return;
         }
         const bool left = id == 1;
@@ -1241,34 +1483,41 @@ struct IslandWindow::Impl {
         }
         const float offset=page==IslandPage::History?4.f:0.f;
         c.Offset(0,offset);
+        const auto tint=[&](int id,float center){
+            if(highlight(id)>0)c.Rounded({center-12,2,24,23},7,0xffffff,.1f*alpha*highlight(id));
+        };
+        tint(150,26);
         c.ImageResource(IslandMarkResource,{18,6,16,16});
         float next=46,active=26;
         if(tools->clipboardEnabled){
+            tint(151,next+8);
             c.ImageResource(page==IslandPage::Clipboard?6210:6211,{next,6,16,16});
             if(page==IslandPage::Clipboard)active=next+8;
             next+=28;
         }
         if(tools->stashEnabled){
+            tint(152,next+8);
             c.ImageResource(page==IslandPage::Files?6212:6213,{next,6,16,16});
             if(page==IslandPage::Files)active=next+8;
             next+=28;
         }
         if (history) {
             const float cx = next + 8;
-            const float opacity = (page == IslandPage::History || hoverHit == HistoryTabHit ? 1.f : .48f) * alpha;
+            const float opacity = (page==IslandPage::History?1.f:.48f+.52f*highlight(HistoryTabHit)) * alpha;
             if(page==IslandPage::History)c.Rounded({cx-13,2,26,24},6,0xffffff,.14f*alpha);
             notice_columns::Bell(c,cx,opacity,inbox.HasUnread(*history));
             if (page == IslandPage::History) active = cx;
             next+=28;
         }
         const bool selected=page==IslandPage::Radar;
-        radar::Icon(c,next+8,14,(selected||hoverHit==radar::Tab?1.f:.55f)*alpha,selected);
+        radar::Icon(c,next+8,14,(selected?1.f:.55f+.45f*highlight(radar::Tab))*alpha,selected);
         if(selected)active=next+8;
-        if(page!=IslandPage::History)c.Rounded({active-3,26,6,1},.5f,0xffffff,.65f*alpha);
+        navigationX=active+(navigationFrom-active)*(1-std::clamp(pageFade.x,0.f,1.f));
+        if(page!=IslandPage::History)c.Rounded({navigationX-3,26,6,1},.5f,0xffffff,.65f*alpha);
         c.Offset(0,0);
         if(page==IslandPage::Music&&!Workspace())MusicHeader(w,alpha);
         if(page==IslandPage::History&&history&&w>=454){
-            inbox.Filters(c,w-32,4,alpha,hoverHit,view.english);
+            inbox.Filters(c,w-32,4,alpha,highlight,view.english);
             c.Offset(-5,4);SettingsGear(w,alpha);c.Offset(0,0);
             if(w>=620&&!view.time.empty())
                 c.Text(view.time,{w/2-53,8,106,20},11.5f,0xffffff,.58f*alpha,
@@ -1414,9 +1663,9 @@ struct IslandWindow::Impl {
         if(hwnd){Hover(false);Activity();Animate();}
     }
     void DrawToolDelete(WidgetRect r,int hit,float alpha) {
-        auto& c=*canvas;const bool hot=hoverHit==hit;
-        if(hot)c.Rounded(r,5,0xffffff,.085f*alpha);
-        const float cx=r.x+r.width/2,cy=r.y+r.height/2,ink=(hot?.92f:.38f)*alpha;
+        auto& c=*canvas;const float hot=highlight(hit);
+        if(hot>0)c.Rounded(r,5,0xffffff,.085f*alpha*hot);
+        const float cx=r.x+r.width/2,cy=r.y+r.height/2,ink=(.38f+.54f*hot)*alpha;
         c.Line(cx-5,cy-3,cx+5,cy-3,0xffffff,ink,1.1f);
         c.Line(cx-2,cy-5,cx+2,cy-5,0xffffff,ink,1.1f);
         c.Line(cx-4,cy-1,cx-3.2f,cy+5,0xffffff,ink,1.1f);
@@ -1477,7 +1726,7 @@ struct IslandWindow::Impl {
                 const int action=ClipboardItemFirst+static_cast<int>(index);
                 const bool held=toolInteraction.Dragging()&&collection.items[index].id==toolPrimary;
                 if(held)c.Rounded(r,5,0x1c1c1e,.96f*alpha);
-                else if(hoverHit==action)c.Rounded(r,5,0xffffff,.055f*alpha);
+                else if(highlight(action)>0)c.Rounded(r,5,0xffffff,.055f*alpha*highlight(action));
                 const auto& entry=*tools->history[index];
                 const bool copied=copiedHit==action;
                 if(copied){c.Line(x+7,y+11,x+10,y+14,Green,alpha,1.4f);c.Line(x+10,y+14,x+16,y+6,Green,alpha,1.4f);}
@@ -1509,7 +1758,7 @@ struct IslandWindow::Impl {
             for(const auto& motionCell:motion.cells){
                 const auto index=motionCell.index;const int action=3100+static_cast<int>(index);
                 const auto r=motionCell.bounds;const float x=r.x,y=r.y,cell=r.width+4;
-                const bool tileHovered=hoverHit==action||hoverHit==3200+static_cast<int>(index);
+                const float tileHovered=std::max(highlight(action),highlight(3200+static_cast<int>(index)));
                 float reveal=1;
                 const auto arrival=std::find(arrivingFiles.begin(),arrivingFiles.end(),tools->files[index]);
                 if(fileArrivalAt>=0&&arrival!=arrivingFiles.end()){
@@ -1517,7 +1766,7 @@ struct IslandWindow::Impl {
                     reveal=1-std::pow(1-t,3.f);
                 }
                 const float dy=(1-reveal)*14,ink=alpha*reveal*(fileDragOver?.23f:1.f);
-                if(tileHovered&&!motionCell.floating)c.Rounded(r,7,0xffffff,.055f*alpha);
+                if(tileHovered>0&&!motionCell.floating)c.Rounded(r,7,0xffffff,.055f*alpha*tileHovered);
                 const auto icon=fileIcons.Find(tools->files[index]);
                 const float side=40*(.8f+.2f*reveal)*motionCell.scale;
                 if(icon)c.ImageBitmap(icon,{x+(cell-side-4)/2,y+11+dy+(40-side)/2-motionCell.lift,side,side},ink);
@@ -1525,9 +1774,9 @@ struct IslandWindow::Impl {
                 const auto label=std::filesystem::path(tools->files[index]).filename().wstring();
                 c.Text(FitWeightedText(c,label,cell-8,10.5f,WidgetTextWeight::Normal),{x+2,y+62+dy,cell-8,20},10.5f,0xffffff,.9f*ink,
                     WidgetTextWeight::Normal,WidgetTextAlign::Center);
-                if(tileHovered&&!motionCell.floating){
+                if(tileHovered>0&&!motionCell.floating){
                     const float cx=x+cell-14;
-                    c.Line(cx-2,y+4,cx+2,y+8,0xffffff,.64f*alpha,1);c.Line(cx+2,y+4,cx-2,y+8,0xffffff,.64f*alpha,1);
+                    c.Line(cx-2,y+4,cx+2,y+8,0xffffff,.64f*alpha*tileHovered,1);c.Line(cx+2,y+4,cx-2,y+8,0xffffff,.64f*alpha*tileHovered,1);
                 }
                 addHit(r,action);
                 if(!toolInteraction.Dragging())addHit({x+r.width-20,y-2,20,18},3200+static_cast<int>(index));
@@ -1543,12 +1792,12 @@ struct IslandWindow::Impl {
             }
             if(!tools->files.empty()){
                 c.Text(copiedHit==204?(view.english?L"Copied":L"已拷贝"):(view.english?L"Copy all":L"复制全部"),
-                    {18,h-22,w-90,16},9,copiedHit==204?Green:0xffffff,(copiedHit==204?1.f:.48f)*alpha);
+                    {18,h-22,w-90,16},9,copiedHit==204?Green:0xffffff,(copiedHit==204?1.f:.48f+.42f*highlight(204))*alpha);
                 toolHits.push_back({{14,h-26,84,24},204,{}});
             }
         }
         const int clear=clipboard?202:203;
-        c.Text(view.english?L"Clear":L"清除",{w-61,h-23,39,18},10,0xffffff,(hoverHit==clear?.9f:.48f)*alpha,WidgetTextWeight::Normal,WidgetTextAlign::Right);
+        c.Text(view.english?L"Clear":L"清除",{w-61,h-23,39,18},10,0xffffff,(.48f+.42f*highlight(clear))*alpha,WidgetTextWeight::Normal,WidgetTextAlign::Right);
         toolHits.push_back({{w-66,h-27,50,24},clear,{}});
         for(auto& hit:toolHits)hit.rect.x+=viewSlide;
     }
@@ -1561,26 +1810,48 @@ struct IslandWindow::Impl {
     }
     void ResetCalendar() {
         calendarYear=0;EnsureCalendar();
-        monthMotion.start=dayMotion.start=calendarHoverAt=calendarPillAt=-1;
-        calendarHover=calendarHoverBefore=-1;calendarPill=false;
+        monthMotion.start=dayMotion.start=calendarPillAt=-1;
+        calendarPill=false;
     }
     static float Progress(double start,double seconds) {
         return start<0?1.f:static_cast<float>(std::clamp((Seconds()-start)/seconds,0.,1.));
     }
-    bool CalendarAnimating() const {
+    double FeedbackSeconds(double seconds)const{
+        return seconds*(display.animationSpeed==IslandAnimationSpeed::Fast?.75:
+            display.animationSpeed==IslandAnimationSpeed::Slow?1.25:1.);
+    }
+    double StartFeedback(double seconds=.17){
+        if(!hwnd||!visible||suppressed||sampleRendering||!faceMotion||window_layer::balancedIdle)return -1;
+        const double now=Seconds();
+        if(now>=feedbackUntil&&!SetTimer(hwnd,ContentTimer,15,nullptr))return -1;
+        feedbackUntil=std::max(feedbackUntil,now+FeedbackSeconds(seconds));
+        return now;
+    }
+    float Feedback(double at,double seconds=.17)const{
+        return at<0?1.f:EaseOut(Progress(at,FeedbackSeconds(seconds)));
+    }
+    void SettleFeedback(){
+        clockAt=mediaFadeAt=captionAt=-1;
+        if(!expanded&&SingleLine()&&CompactPlaying())
+            lastCaption=dynamic_island::HasLyrics(view.media)&&!LineAt(Position()).text.empty();
+        hoverAt=artAt=trackAt=playAt=styleAt=historyAt=intervalAt=copyAt=feedbackUntil=-1;
+        highlight={};
+        highlight.current=hoverHit>0&&hoverHit!=299?hoverHit:-1;
+    }
+    bool ContentAnimating() const {
         const double now=Seconds();
         const auto live=[&](double start,double seconds){return start>=0&&now-start<seconds;};
         return live(monthMotion.start,MonthSeconds)||live(dayMotion.start,DaySeconds)||
-            live(calendarHoverAt,HoverSeconds)||live(calendarPillAt,PillSeconds);
+            now<feedbackUntil||live(calendarPillAt,PillSeconds);
     }
-    void CalendarTick() {
+    void ContentTick() {
         if(!hwnd)return;
-        if(!CalendarAnimating()){KillTimer(hwnd,CalendarTimer);if(!animating)Place();return;}
+        if(!ContentAnimating()){KillTimer(hwnd,ContentTimer);if(!animating)Place();return;}
         if(!animating)Place();
     }
     double StartCalendarMotion() {
         if(!hwnd||!Animations())return -1;
-        SetTimer(hwnd,CalendarTimer,15,nullptr);
+        SetTimer(hwnd,ContentTimer,15,nullptr);
         return Seconds();
     }
     void ShiftCalendarMonth(int step) {
@@ -1722,12 +1993,6 @@ struct IslandWindow::Impl {
         c.Text(name,{x,y,nameWidth+2,20},13,0xffffff,alpha,WidgetTextWeight::Semibold);
         c.Text(std::to_wstring(year),{x+nameWidth+4,y,44,20},13,0xffffff,.34f*alpha,WidgetTextWeight::Medium);
     }
-    float CalendarHoverAlpha(int id) const {
-        const float t=EaseOut(Progress(calendarHoverAt,HoverSeconds));
-        if(id==calendarHover)return t;
-        if(id==calendarHoverBefore)return 1-t;
-        return 0;
-    }
     void CalendarGrid(int year,int month,WidgetRect area,float alpha,bool interactive) {
         if(alpha<=.01f)return;
         auto& c=*canvas;
@@ -1742,7 +2007,7 @@ struct IslandWindow::Impl {
             const int id=CalendarDayHit+day;
             if(isToday)c.Ellipse({cx-9.5f,cy-9.5f,19,19},CalendarRed,alpha);
             else{
-                const float hover=interactive?CalendarHoverAlpha(id):0;
+                const float hover=interactive?highlight(id):0;
                 const float pop=selected?SpringSettle(Progress(dayMotion.start,DaySeconds)):1;
                 const float radius=9.5f*(.6f+.4f*std::max(selected?pop:0.f,hover));
                 const float fill=std::max(selected?.2f*std::min(1.f,EaseOut(Progress(dayMotion.start,DaySeconds))*1.2f):0.f,.1f*hover);
@@ -1773,8 +2038,6 @@ struct IslandWindow::Impl {
         const float paneWidth=std::min(104.f,card.width*.35f),gridX=card.x+paneWidth+14,gridWidth=card.x+card.width-gridX;
         // Hover transitions follow the shared hit id; record changes here so
         // the fade starts from the frame on which the pointer moved.
-        const int hoverNow=hoverHit>=CalendarDayHit&&hoverHit<CalendarAreaHit?hoverHit:-1;
-        if(hoverNow!=calendarHover){calendarHoverBefore=calendarHover;calendarHover=hoverNow;calendarHoverAt=StartCalendarMotion();}
         // Left: the selected day, sliding sideways when the selection changes.
         c.PushClip({card.x,card.y,paneWidth+14,card.height});
         {
@@ -1800,7 +2063,7 @@ struct IslandWindow::Impl {
         if(pillShown>.01f){
             const float scale=.8f+.2f*(calendarPill?SpringSettle(Progress(calendarPillAt,PillSeconds)):1.f);
             const float pw=pillWidth*scale,ph=18*scale,px=right-46-pillWidth+(pillWidth-pw)/2,py=card.y+1+(18-ph)/2;
-            const float hover=CalendarHoverAlpha(CalendarTodayHit);
+            const float hover=highlight(CalendarTodayHit);
             c.Rounded({px,py,pw,ph},ph/2,CalendarRed,(.14f+.1f*hover)*pillShown*alpha);
             c.Text(todayLabel,{px,py,pw,ph},9.5f*scale,CalendarRed,pillShown*alpha,WidgetTextWeight::Semibold,WidgetTextAlign::Center);
             if(calendarPill)workspaceHits.push_back({{right-46-pillWidth,card.y,pillWidth,20},CalendarTodayHit,{}});
@@ -1808,7 +2071,7 @@ struct IslandWindow::Impl {
         for(int step=0;step<2;++step){
             const int id=step?CalendarNextHit:CalendarPrevHit;
             const float cx=right-32+static_cast<float>(step)*22,cy=card.y+10;
-            const float hover=CalendarHoverAlpha(id);
+            const float hover=highlight(id);
             if(hover>0)c.Ellipse({cx-10,cy-10,20,20},0xffffff,.1f*hover*alpha);
             const float dir=step?1.f:-1.f;
             c.Line(cx-2*dir,cy-4,cx+2*dir,cy,0xffffff,(.58f+.42f*hover)*alpha,1.6f);
@@ -1879,8 +2142,8 @@ struct IslandWindow::Impl {
             if(top>=viewport.y+viewport.height)break;
             if(top+22<=viewport.y)continue;
             const int toggle=800+slot,edit=810+slot;
-            const bool hot=hoverHit==toggle||hoverHit==edit;
-            if(hot)c.Rounded({x-6,top-1,w+12,23},8,0xffffff,.07f*alpha);
+            const float hot=std::max(highlight(toggle),highlight(edit));
+            if(hot>0)c.Rounded({x-6,top-1,w+12,23},8,0xffffff,.07f*alpha*hot);
             const std::uint32_t ring=task.color?task.color:0xffffff;
             const float cx=x+7,cy=top+10.5f;
             if(task.completed){
@@ -1889,7 +2152,7 @@ struct IslandWindow::Impl {
                 c.Line(cx-.8f,cy+2.4f,cx+3.4f,cy-2.6f,0x0d2a1d,alpha,1.6f);
             }else{
                 c.AnnularSector(cx,cy,5.6f,7,0,360,ring,(task.color?.95f:.5f)*alpha);
-                if(hoverHit==toggle)c.AnnularSector(cx,cy,0,3,0,360,ring,.6f*alpha);
+                if(highlight(toggle)>0)c.AnnularSector(cx,cy,0,3,0,360,ring,.6f*alpha*highlight(toggle));
             }
             const float timeWidth=task.time.empty()?0:c.MeasureText(task.time,10,WidgetTextWeight::Medium)+8;
             const float textX=x+21,textWidth=std::max(1.f,w-21-timeWidth);
@@ -1915,7 +2178,7 @@ struct IslandWindow::Impl {
             const std::wstring add=view.english?L"New":L"新待办";
             const float addWidth=c.MeasureText(add,10.5f,WidgetTextWeight::Semibold)+28;
             const float addX=rows.empty()?x+(w-addWidth)/2:x;
-            c.Rounded({addX,footY,addWidth,20},10,0x5b7bea,(hoverHit==720?.34f:.22f)*alpha);
+            c.Rounded({addX,footY,addWidth,20},10,0x5b7bea,(.22f+.12f*highlight(720))*alpha);
             c.Line(addX+10,footY+10,addX+16,footY+10,0xaebfff,alpha,1.5f);
             c.Line(addX+13,footY+7,addX+13,footY+13,0xaebfff,alpha,1.5f);
             c.Text(add,{addX+20,footY,addWidth-22,20},10.5f,0xaebfff,alpha,WidgetTextWeight::Semibold);
@@ -1999,9 +2262,10 @@ struct IslandWindow::Impl {
                 if(dynamic_island::CaptionOnly(view.media)){
                     CaptionCard(card,alpha);
                 }else if(HasMedia()){
+                    if(highlight(FocusMusicHit)>0)c.Rounded({x,y,cardWidth,78},10,0xffffff,.06f*alpha*highlight(FocusMusicHit));
                     FadeImage(cover?cover:playerIcon.Image(),{x,y+4,52,52},11,alpha);
                     c.Text(FitWeightedText(c,view.media.title,cardWidth-64,13,WidgetTextWeight::Semibold),{x+64,y+11,cardWidth-64,20},13,
-                        0xffffff,alpha,WidgetTextWeight::Semibold);
+                        0xffffff,alpha*TrackInk(),WidgetTextWeight::Semibold);
                     if(ShowLyric()){
                         const WidgetRect below{x+64,y+54,cardWidth-64,20};
                         Lyric({x+64,y+31,cardWidth-64,22},CaptionSize(),accent,alpha,&below);
@@ -2042,7 +2306,7 @@ struct IslandWindow::Impl {
                 c.AnnularSector(pivotX+std::cos(angle)*arm,pivotY+std::sin(angle)*arm,0,2.5f,0,360,0xffd6ad,alpha);
                 const int action=view.focusing?701:700;
                 const WidgetRect control{x+12,y+128,inner,26};
-                if(hoverHit==action)c.Rounded(control,13,0xffffff,.07f*alpha);
+                if(highlight(action)>0)c.Rounded(control,13,0xffffff,.07f*alpha*highlight(action));
                 if(view.focusing)c.Rounded({cx-5,y+136,10,10},2,0xffffff,.85f*alpha);
                 else Triangle(c,cx,y+141,10,12,false,.9f*alpha);
                 workspaceHits.push_back({control,action,{}});
@@ -2105,7 +2369,7 @@ struct IslandWindow::Impl {
         c.Text(MessageName(),{left,top+10,90,18},11,tint,.98f*ink,WidgetTextWeight::Semibold);
         c.Text(view.english?L"Just now":L"刚刚",{right-98,top+10,72,18},10,0xffffff,.53f*ink,WidgetTextWeight::Normal,WidgetTextAlign::Right);
         const float x=w-25;
-        c.Rounded({x-9,top+10,18,18},9,0xffffff,(hoverHit==410?.22f:.095f)*ink);
+        c.Rounded({x-9,top+10,18,18},9,0xffffff,(.095f+.125f*highlight(410))*ink);
         c.Line(x-3,top+16,x+3,top+22,0xffffff,.78f*ink,1.25f);
         c.Line(x+3,top+16,x-3,top+22,0xffffff,.78f*ink,1.25f);
         const float bodyAlpha=std::clamp((t-.12f)*1.65f,0.f,1.f)*ink;
@@ -2189,7 +2453,7 @@ struct IslandWindow::Impl {
         c.Text(heading, {headingX, 21, w - headingX - 58, 22}, 12,
                0xffffff, .55f * alpha);
         const float closeX = w - 42;
-        c.Rounded({closeX, 18, 26, 26}, 13, 0xffffff, (hoverHit == 410 ? .16f : .08f) * alpha);
+        c.Rounded({closeX, 18, 26, 26}, 13, 0xffffff, (.08f+.08f*highlight(410))*alpha);
         c.Line(closeX + 9, 27, closeX + 17, 35, 0xffffff, .7f * alpha, 1.5f);
         c.Line(closeX + 17, 27, closeX + 9, 35, 0xffffff, .7f * alpha, 1.5f);
         // Keep one final-width layout throughout the spring animation, so
@@ -2500,7 +2764,7 @@ struct IslandWindow::Impl {
     }
     void HistoryView(float w,float h,float alpha) {
         if(!history){inbox.actions.clear();return;}
-        inbox.Draw(*canvas,*history,w,h,alpha,viewSlide,view.english,hoverHit,copiedHit,
+        inbox.Draw(*canvas,*history,w,h,alpha,viewSlide,view.english,highlight,copiedHit,
                    static_cast<bool>(openHistoryEntry),static_cast<bool>(deleteHistoryEntry),
                    [this](const IslandHistoryEntry& entry,float x,float y,float size,float opacity){
             const auto art=notificationIcons.Load(entry.icon,entry.app);
@@ -2518,7 +2782,7 @@ struct IslandWindow::Impl {
         c.Rounded({27.5f, 62, 7, 6}, 2, 0xffffff, alpha);
         c.Rounded({26, 67, 10, 1.6f}, .8f, 0xffffff, alpha);
         c.Text(L"提醒", {48, 55, 120, 22}, 15, 0xffffff, alpha, WidgetTextWeight::Semibold);
-        c.Text(L"清空", {w - 66, 58, 44, 18}, 12, 0xffffff, (hoverHit == 540 ? .9f : .5f) * alpha, WidgetTextWeight::Normal,
+        c.Text(L"清空", {w - 66, 58, 44, 18}, 12, 0xffffff, (.5f+.4f*highlight(540))*alpha, WidgetTextWeight::Normal,
                WidgetTextAlign::Right);
         reminderRows.clear();
         const std::size_t rows = std::min<std::size_t>(reminders.size(), 3);
@@ -2530,7 +2794,8 @@ struct IslandWindow::Impl {
             reminderRows.push_back(row);
             const std::uint32_t tint = live && live->color ? live->color : 0xffffff;
             c.Rounded(row, 10, tint, (live && live->color ? (live->completed ? .16f : .28f) : .07f) * alpha);
-            if (hoverHit == 520 + static_cast<int>(i) || hoverHit == 500 + static_cast<int>(i)) c.Rounded(row, 10, 0xffffff, .08f * alpha);
+            const auto hot=std::max(highlight(520+static_cast<int>(i)),highlight(500+static_cast<int>(i)));
+            if(hot>0)c.Rounded(row,10,0xffffff,.08f*alpha*hot);
             const WidgetRect check{24, y + 11.5f, 18, 18};
             const bool done = live && live->completed;
             if (!live) c.AnnularSector(check.x + 9, check.y + 9, 7.6f, 9, 0, 360, 0xffffff, .25f * alpha);
@@ -2566,6 +2831,7 @@ struct IslandWindow::Impl {
             const auto from = std::find(pages.begin(), pages.end(), page), to = std::find(pages.begin(), pages.end(), next);
             direction = to >= from ? 1 : -1;
         }
+        navigationFrom=navigationX;
         pageDirection = direction;
         page = next;
         SyncNoticeLayer();
@@ -2678,6 +2944,13 @@ struct IslandWindow::Impl {
             canvasHeight=std::max(canvasHeight,std::min(CanvasHeight,std::ceil(contentHeight*1.18f)));
         }
         if (!canvas->Begin(canvasWidth,canvasHeight,CanvasDpi())) return false;
+        if(height.x<=CompactHeight+HoverGrowHeight+1.f)closingLyricRow=false;
+        const int hoveredControl=hoverHit>0&&hoverHit!=299?hoverHit:-1;
+        if(highlight.current!=hoveredControl){
+            highlight.Move(hoveredControl);
+            hoverAt=StartFeedback(HoverSeconds);
+        }
+        highlight.progress=Feedback(hoverAt,HoverSeconds);
         if (view.media.artwork != coverKey) {
             coverKey = view.media.artwork;
             cover = DecodeArtwork(coverKey);
@@ -2702,13 +2975,13 @@ struct IslandWindow::Impl {
         if(linkSheet.Active()){
             const float fade=std::clamp((e-.53f)/.47f,0.f,1.f)*std::clamp(pageFade.x,0.f,1.f);
             if(canvas->PushClip({0,0,w,h})){
-                linkSheet.Draw(*canvas,w,h,fade,view.english,hoverHit,pressed,Glass()||Acrylic());
+                linkSheet.Draw(*canvas,w,h,fade,view.english,highlight,pressed,Glass()||Acrylic());
                 canvas->PopClip();
             }
             return FinishShape();
         }
         if(copyFeedback){
-            const float opacity=std::clamp(1-std::abs(h-34)/30,0.f,1.f);
+            const float opacity=std::clamp(1-std::abs(h-34)/30,0.f,1.f)*Feedback(copyAt);
             const float cy=h/2;
             canvas->Line(21,cy,25,cy+4,Green,opacity,1.8f);
             canvas->Line(25,cy+4,32,cy-5,Green,opacity,1.8f);
@@ -2744,8 +3017,8 @@ struct IslandWindow::Impl {
             else DrawMusicPage(w,content);
             break;
         case IslandPage::Reminder: ReminderPage(w, h, content); break;
-        case IslandPage::History: HistoryView(w, h, content); break;
-        case IslandPage::Radar: radar::Draw(*canvas,w,content,hoverHit,view.english); break;
+        case IslandPage::History: HistoryView(w,h,content*(.64f+.36f*Feedback(historyAt))); break;
+        case IslandPage::Radar: radar::Draw(*canvas,w,content,highlight,view.english,previousInterval,Feedback(intervalAt)); break;
         case IslandPage::Clipboard: case IslandPage::Files: ToolsView(w,h,content); break;
         }
         canvas->Offset(0, 0);
@@ -2800,6 +3073,13 @@ struct IslandWindow::Impl {
     bool Start(const widget::Preferences& next, const IslandDisplay& options) {
         prefs = next;
         if (hwnd && display.topmost!=options.topmost) Stop();
+        if(display.compactTimeEnabled!=options.compactTimeEnabled){
+            clockFrom=ClockMix();
+            clockAt=StartFeedback(.2);
+        }
+        if(display.face!=options.face||display.timeFont!=options.timeFont||
+           display.leftWidget!=options.leftWidget||display.rightWidget!=options.rightWidget)
+            styleAt=StartFeedback();
         const bool popupChanged = display.autoPopupEnabled != options.autoPopupEnabled;
         display = options;
         todoCacheValid = false;
@@ -2836,6 +3116,7 @@ struct IslandWindow::Impl {
         canvas = std::make_unique<WidgetCanvas>();
         RefreshTools(false);
         if (!display.topmost) SetPropW(hwnd, lume::window_ids::DesktopWidgetProp, reinterpret_cast<HANDLE>(1));
+        faceMotion=Animations();
         if (!SetTimer(hwnd, TickTimer, 1000, nullptr)) { Stop(); return false; }
         SyncPerformance();
         instances.push_back(this);
@@ -2924,9 +3205,10 @@ struct IslandWindow::Impl {
         bitmap = {};
         canvasWidth=480;canvasHeight=260;
         captionLayer=captionFullscreen=transientLayer=false;
-        pulseInterval=0;ClearLyric();
+        blinkStart=0;pulseInterval=0;ClearLyric();
         expanded = hoverExpanded = hovered = visible = false;
         pressed = hoverHit = -1;
+        SettleFeedback();
     }
     static LRESULT CALLBACK OutsideProc(int code, WPARAM w, LPARAM l) {
         if (code == HC_ACTION &&
@@ -3008,7 +3290,11 @@ struct IslandWindow::Impl {
             if (y >= 18 && y < 44 && x >= width.x - 42 && x < width.x - 16) return 410;
             return 412;
         }
-        if (!expanded || Expansion() < .9f) return 0;
+        if (!expanded) return 0;
+        // A taller destination (e.g. forecast) lowers Expansion() mid-page-change.
+        // The stationary tabs must still accept a rapid return without collapsing.
+        const bool resizing=Expansion()<.9f;
+        if(resizing&&pageFade.x>=.99f)return 0;
         if(y>=2&&y<(page==IslandPage::History?32:29)){
             if(x>=12&&x<40)return 150;
             float next=40;
@@ -3017,6 +3303,7 @@ struct IslandWindow::Impl {
             if(history){if(x>=next&&x<next+28)return HistoryTabHit;next+=28;}
             if(x>=next&&x<next+28)return radar::Tab;
         }
+        if(resizing)return 299;
         if(page==IslandPage::Radar)return radar::Hit(x-viewSlide,y,width.x);
         if(page==IslandPage::History){
             if(width.x>=454&&x>=width.x-42&&y<32)return MusicSettings;
@@ -3276,7 +3563,7 @@ struct IslandWindow::Impl {
         if(expanded)copiedHit=hit;
         else {
             if(!display.autoPopupEnabled||notice)return;
-            copyFeedback=true;SyncNoticeLayer();
+            copyAt=StartFeedback();copyFeedback=true;SyncNoticeLayer();
         }
         if(!SetTimer(hwnd,CopyFeedbackTimer,CopyFeedbackDurationMs,nullptr)){
             copyFeedback=false;copiedHit=-1;SyncNoticeLayer();return;
@@ -3377,8 +3664,14 @@ struct IslandWindow::Impl {
             return;
         }
         if(hit==radar::Tab){SetPage(IslandPage::Radar);return;}
-        if(page==IslandPage::Radar&&hit>=radar::FirstChoice&&radar::Interactive(hit)){
-            radar::ChangeInterval(radar::Intervals[static_cast<std::size_t>(hit-radar::FirstChoice)]);
+        if(page==IslandPage::Radar&&hit==radar::RefreshHit){
+            if(radar::Refresh()){Activity();Place();}
+            return;
+        }
+        if(page==IslandPage::Radar&&hit>=radar::FirstChoice&&hit<radar::RefreshHit){
+            previousInterval=radar::Read().interval;
+            if(radar::ChangeInterval(radar::Intervals[static_cast<std::size_t>(hit-radar::FirstChoice)]))
+                intervalAt=StartFeedback();
             Activity();Place();return;
         }
         if(page==IslandPage::Radar&&(hit==radar::FirstRow||hit==radar::FirstRow+1)){
@@ -3405,6 +3698,7 @@ struct IslandWindow::Impl {
             if(index>=inbox.actions.size())return;
             const auto action=inbox.actions[index];
             copiedHit=hoverHit=pressed=-1;
+            if(action.kind!=Kind::Copy&&action.kind!=Kind::Open)historyAt=StartFeedback();
             if(action.kind==Kind::Search){BeginHistorySearch();return;}
             if(action.kind==Kind::CloseSearch){EndHistorySearch(true);Place();return;}
             if(action.kind==Kind::Fold){inbox.folded=!inbox.folded;Place();return;}
@@ -3559,9 +3853,26 @@ struct IslandWindow::Impl {
         menuOpen = true;
         KillTimer(hwnd, CollapseTimer);
         const bool frosted = display.material == IslandMaterial::Frosted, none = display.material == IslandMaterial::None;
-        const UINT command = LumeWidgetMenu::ShowIsland(hwnd, at, frosted, none, editCountdown, true, Acrylic());
+        constexpr UINT faceFirst=1540, fontFirst=1560;
+        std::vector<LumeWidgetMenu::StyleChoices> styles;
+        if(setCompactStyle){
+            const auto hidden=view.english?L"None":L"无";
+            styles.push_back({L"表情样式",faceFirst,static_cast<UINT>(display.face),
+                              {L"微笑",L"眨眼",L"小猫",L"星星眼",L"爱心眼",L"困困脸",hidden}});
+            styles.push_back({L"时间字体",fontFirst,static_cast<UINT>(display.timeFont),
+                              {L"默认",L"等宽",L"圆体",L"经典衬线",L"电子钟",L"像素",hidden}});
+        }
+        const UINT command=LumeWidgetMenu::ShowIsland(hwnd,at,frosted,none,editCountdown,true,Acrylic(),styles);
         menuOpen = false;
         Gdiplus::GdiplusShutdown(token);
+        if(setCompactStyle&&command>=faceFirst&&command<faceFirst+static_cast<UINT>(IslandFace::Count)){
+            setCompactStyle(static_cast<IslandFace>(command-faceFirst),display.timeFont);
+            return;
+        }
+        if(setCompactStyle&&command>=fontFirst&&command<fontFirst+static_cast<UINT>(IslandTimeFont::Count)){
+            setCompactStyle(display.face,static_cast<IslandTimeFont>(command-fontFirst));
+            return;
+        }
         using dynamic_island::Action;
         switch (command) {
         case 7: if (act) act(Action::MaterialNone); break;
@@ -3727,12 +4038,19 @@ struct IslandWindow::Impl {
                 // the reminder tick and recover even if the foreground hook missed a change.
                 if (window_layer::balancedIdle && (window_layer::Suppressed(hwnd) ||
                     (self->captionFullscreen&&!self->expanded&&!self->suppressed))) {
+                    // Fullscreen lyrics repaint on their own pulse, without the usual data refresh.
+                    if(self->visible && !self->suppressed) GetLocalTime(&self->compactData.time);
                     if (self->act) self->act(dynamic_island::Action::Tick);
                     return 0;
                 }
                 self->SyncPerformance();
-                self->compactData.Refresh();self->compactData.files=static_cast<unsigned>(self->tools->files.size());
+                self->compactData.Refresh();
+                // Align the next update to the local second, even after sleep or a busy UI frame.
+                if(!SetTimer(hwnd,TickTimer,1005u-self->compactData.time.wMilliseconds,nullptr))
+                    SetTimer(hwnd,TickTimer,1000,nullptr);
+                self->compactData.files=static_cast<unsigned>(self->tools->files.size());
                 self->TickClockFlip();
+                self->TickFace();
                 if(self->visible&&!self->animating)self->Place();
                 self->CheckForeground();
                 if (const auto now = Today(); now != self->today) {
@@ -3746,18 +4064,25 @@ struct IslandWindow::Impl {
                 if (self->act) self->act(dynamic_island::Action::Tick);
                 return 0;
             case AnimationTimer: self->Frame(); return 0;
-            case CalendarTimer: self->CalendarTick(); return 0;
+            case ContentTimer: self->ContentTick(); return 0;
             case ClockFlipTimer:
                 if(!self->ClockFlipShown()){self->StopClockFlip();return 0;}
                 if(!self->clockFlip.Active(GetTickCount64()))self->StopClockFlip();
                 if(!self->animating)self->Place();
                 return 0;
             case BarsTimer:
+                if(self->blinkStart&&self->FaceShown()&&GetTickCount64()-self->blinkStart>=240){
+                    self->blinkStart=0;
+                    self->Pulse();
+                    if(!self->animating)self->Place();
+                    return 0;
+                }
                 if (!self->BarsShown()) {
                     // Commit the final caption even when audio could not start.
                     if (self->notice && self->notice->voiceCaption && !self->animating) self->Place();
                     self->pulseInterval=0;KillTimer(hwnd, BarsTimer);
                 }
+                else if(self->LyricLayoutChanged())self->Animate();  // Cue boundaries can pass between media updates.
                 else if (!self->animating) self->Place();  // A running animation already redraws.
                 return 0;
             case HoverTimer:
@@ -3907,6 +4232,9 @@ struct IslandWindow::Impl {
             self->Place();
             return 0;
         case WM_SETTINGCHANGE:
+            self->faceMotion=Animations();
+            if(!self->faceMotion)self->SettleFeedback();
+            self->Pulse();
             self->InvalidateDisplayTiming();
             if(w==SPI_SETDESKWALLPAPER && self->Acrylic())InvalidateAcrylicWallpaper();
             break;
@@ -3938,6 +4266,7 @@ IslandWindow::IslandWindow(HINSTANCE i, Act act, std::function<bool()> allow, Ed
     : impl_(std::make_unique<Impl>(i, std::move(act), std::move(allow), std::move(edit))) {}
 IslandWindow::~IslandWindow() = default;
 void IslandWindow::SetSeekHandler(SeekHandler value){impl_->seekHandler=std::move(value);}
+void IslandWindow::SetCompactStyleHandler(CompactStyleHandler value){impl_->setCompactStyle=std::move(value);}
 void IslandWindow::SetToolsData(std::shared_ptr<IslandToolsData> value){
     if(!value)return;
     impl_->tools=std::move(value);impl_->clipboardOffset=impl_->fileOffset=0;
@@ -3976,7 +4305,8 @@ bool IslandWindow::SetDisplay(const IslandDisplay& d) {
         else impl_->display = previous;
         return false;
     }
-    if (startAutoHide || d.shape!=previous.shape || d.size!=previous.size || d.material!=previous.material)
+    if (startAutoHide || d.shape!=previous.shape || d.size!=previous.size || d.material!=previous.material ||
+        d.compactTimeEnabled!=previous.compactTimeEnabled || d.face!=previous.face || d.timeFont!=previous.timeFont)
         impl_->Activity();  // Show changed appearance briefly before tucking again.
     if(d.hoverExpand!=previous.hoverExpand||d.hoverDelayMs!=previous.hoverDelayMs){
         impl_->SyncHoverExpansion();
@@ -4007,6 +4337,15 @@ void IslandWindow::Update(IslandPresentation view) {
         if(impl_->hwnd&&GetCapture()==impl_->hwnd)ReleaseCapture();
     }
     const bool toggled=old.playing!=next.playing;
+    if(!impl_->expanded&&impl_->SingleLine()&&impl_->CompactPlaying()!=(next.available&&next.playing)){
+        impl_->mediaFrom=impl_->MediaMix();
+        impl_->mediaFadeAt=impl_->StartFeedback(.16);
+    }
+    if(!impl_->notice&&!impl_->copyFeedback&&!impl_->linkSheet.Active()&&next.available){
+        if(changed&&had)impl_->trackAt=impl_->StartFeedback();
+        if(toggled&&impl_->expanded)impl_->playAt=impl_->StartFeedback();
+        if(old.artwork!=next.artwork)impl_->artAt=impl_->StartFeedback();
+    }
     const bool resized=dynamic_island::HasLyrics(old)!=dynamic_island::HasLyrics(next)||
         (impl_->HasCompactWidgets()&&old.title.empty()!=next.title.empty());
     const bool layerChanged=impl_->CaptionPlayback()!=(next.playing&&dynamic_island::HasLyrics(next))||
@@ -4034,7 +4373,8 @@ void IslandWindow::Update(IslandPresentation view) {
         const bool titleOnly=impl_->playerIcon.NetEase()&&!impl_->view.media.positionKnown&&!impl_->view.media.playing;
         impl_->AutomaticActivity(titleOnly?12000:IdleDelay,false);
     }
-    if (had != impl_->HasMedia()||resized||layerChanged||((changed||toggled)&&impl_->display.autoHide)) impl_->Animate();
+    if (had != impl_->HasMedia()||resized||layerChanged||impl_->LyricLayoutChanged()||
+        (toggled&&impl_->SingleLine())||((changed||toggled)&&impl_->display.autoHide)) impl_->Animate();
     else if (impl_->visible && !impl_->animating && !IsIconic(impl_->hwnd) &&
              !(window_layer::balancedIdle&&impl_->pulseInterval&&!impl_->expanded)) impl_->Place();
 }

@@ -45,7 +45,7 @@ struct WidgetCanvas::State {
     Com<ID2D1SolidColorBrush> brush;
     Com<ID2D1StrokeStyle> dashedStroke;
     Com<IDWriteRenderingParams> serifRendering;
-    using Key=std::tuple<float,WidgetTextWeight,WidgetTextAlign,bool,bool>;
+    using Key=std::tuple<float,WidgetTextWeight,WidgetTextAlign,bool,WidgetTypeface>;
     using MetricKey=std::tuple<std::wstring,float,WidgetTextWeight,WidgetTextAlign,bool>;
     std::map<Key,std::unique_ptr<Com<IDWriteTextFormat>>> formats;
     std::map<MetricKey,float> metrics;
@@ -78,15 +78,18 @@ struct WidgetCanvas::State {
     std::uint64_t generation=0;
     ~State(){if(drawing){while(clips){target->PopAxisAlignedClip();--clips;}target->EndDraw();}}
     void Color(std::uint32_t rgb,float alpha){brush->SetColor(D2D1::ColorF(rgb,std::clamp(alpha,0.f,1.f)));}
-    IDWriteTextFormat* Format(float size,WidgetTextWeight weight,WidgetTextAlign align,std::wstring_view text,bool serif=false){
+    IDWriteTextFormat* Format(float size,WidgetTextWeight weight,WidgetTextAlign align,std::wstring_view text,WidgetTypeface typeface=WidgetTypeface::Default){
         const bool chinese=ui_font::IsChinese(text);
-        const Key key{size,weight,align,chinese,serif};
+        const Key key{size,weight,align,chinese,typeface};
         auto found=formats.find(key);
         if(found==formats.end()){
             if(formats.size()>=48)formats.clear();
             auto format=std::make_unique<Com<IDWriteTextFormat>>();
             // Lining figures keep every day/count digit on the same baseline.
-            const auto face=serif?(chinese?L"SimSun":L"Times New Roman"):ui_font::Family(text);
+            auto face=ui_font::Family(text);
+            if(typeface==WidgetTypeface::Serif)face=chinese?L"SimSun":L"Times New Roman";
+            if(typeface==WidgetTypeface::Mono){static const auto mono=ui_font::Resolve(L"Consolas");face=mono.c_str();}
+            if(typeface==WidgetTypeface::Rounded){static const auto rounded=ui_font::Resolve(L"Arial Rounded MT Bold");face=rounded.c_str();}
             if(FAILED(factories->write->CreateTextFormat(face,nullptr,static_cast<DWRITE_FONT_WEIGHT>(weight),
                 DWRITE_FONT_STYLE_NORMAL,DWRITE_FONT_STRETCH_NORMAL,size,L"zh-CN",format->Put())))return nullptr;
             (*format)->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
@@ -185,8 +188,12 @@ void WidgetCanvas::Text(const std::wstring& text,WidgetRect r,float size,std::ui
     Text(text,r,size,rgb,alpha,semibold?WidgetTextWeight::Semibold:WidgetTextWeight::Normal,align);
 }
 void WidgetCanvas::Text(const std::wstring& text,WidgetRect r,float size,std::uint32_t rgb,float alpha,WidgetTextWeight weight,WidgetTextAlign align){
+    TypefaceText(text,r,size,rgb,alpha,weight,align,WidgetTypeface::Default);
+}
+void WidgetCanvas::TypefaceText(const std::wstring& text,WidgetRect r,float size,std::uint32_t rgb,float alpha,
+                               WidgetTextWeight weight,WidgetTextAlign align,WidgetTypeface typeface){
     auto& s=*state_;if(!s.drawing||text.empty()||r.width<=0||r.height<=0||!std::isfinite(size)||size<=0)return;
-    const auto format=s.Format(size,weight,align,text);if(!format)return;
+    const auto format=s.Format(size,weight,align,text,typeface);if(!format)return;
     const auto draw=[&](WidgetRect bounds){s.target->DrawText(text.data(),static_cast<UINT32>(text.size()),format,Rect(bounds),s.brush.value,D2D1_DRAW_TEXT_OPTIONS_CLIP);};
     // Keep glyph edges crisp at small sizes; the transparent surface already
     // provides enough contrast without a second offset glyph pass.
@@ -195,7 +202,7 @@ void WidgetCanvas::Text(const std::wstring& text,WidgetRect r,float size,std::ui
 }
 void WidgetCanvas::SerifText(const std::wstring& text,WidgetRect r,float size,std::uint32_t rgb,float alpha,WidgetTextWeight weight,WidgetTextAlign align){
     auto& s=*state_;if(!s.drawing||text.empty()||r.width<=0||r.height<=0||!std::isfinite(size)||size<=0)return;
-    const auto format=s.Format(size,weight,align,text,true);if(!format)return;
+    const auto format=s.Format(size,weight,align,text,WidgetTypeface::Serif);if(!format)return;
     // Default small-size serif rendering can change glyph coverage when an
     // integer-pixel move is represented as fractional DIPs (e.g. 144 DPI).
     // Keep the print face on one natural symmetric rasterization path, and

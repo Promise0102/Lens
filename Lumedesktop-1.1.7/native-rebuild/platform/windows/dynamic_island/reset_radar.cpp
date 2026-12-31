@@ -222,6 +222,8 @@ struct Feed{
     std::thread worker;
     Record record;
     bool enabled=false,stop=false,finished=false;
+    // A manual pass uses the same worker, validators and server backoff as polling.
+    std::size_t manualNext=Names.size();
     void Load(){
         LocalSettingsFileStore files;std::string body;
         if(!path.empty()&&files.ReadBounded(path,8192,body))
@@ -242,8 +244,9 @@ struct Feed{
         while(!stop){
             if(!enabled){wake.wait(lock,[&]{return enabled||stop;});continue;}
             const auto now=Now();
-            const std::size_t index=record.Due(0)<=record.Due(1)?0u:1u;
-            const auto due=record.Due(index);
+            const bool manual=manualNext<Names.size();
+            const std::size_t index=manual?manualNext:(record.Due(0)<=record.Due(1)?0u:1u);
+            const auto due=manual?record.blockedUntil:record.Due(index);
             if(due>now){
                 // Recheck wall time after resume, even on older Windows timers.
                 wake.wait_for(lock,std::chrono::seconds(std::min<Seconds>(60,due-now)));continue;
@@ -255,6 +258,7 @@ struct Feed{
             try{response=Get(index,tag);}catch(...){}
             lock.lock();record.data.loading=false;
             if(stop)break;
+            if(manual)manualNext=enabled&&!response.backoff?index+1:Names.size();
             record.Accept(index,response,Now());
             record.data.saveFailed=!Save();
         }
@@ -274,6 +278,7 @@ void Enable(bool enabled){
     std::lock_guard lock(f->mutex);
     if(f->enabled==enabled)return;
     f->enabled=enabled;
+    if(!enabled)f->manualNext=Names.size();
     if(enabled&&!f->worker.joinable()){
         try{f->worker=std::thread([f]{f->Run();});}
         catch(...){f->enabled=false;f->record.data.failed.fill(true);return;}
@@ -291,7 +296,21 @@ void Stop(){
 Snapshot Read(){
     auto f=service;
     if(!f)return fixture.value_or(Snapshot{});
-    std::lock_guard lock(f->mutex);return f->record.At(Now());
+    std::lock_guard lock(f->mutex);
+    const auto now=Now();
+    auto result=f->record.At(now);
+    result.loading=result.loading||f->manualNext<Names.size();
+    result.rateLimited=f->record.blockedUntil>now;
+    return result;
+}
+bool Refresh(){
+    auto f=service;if(!f)return false;
+    std::lock_guard lock(f->mutex);
+    if(!f->enabled||f->stop||f->record.data.loading||f->manualNext<Names.size()||
+       f->record.blockedUntil>Now())return false;
+    f->manualNext=0;
+    f->wake.notify_one();
+    return true;
 }
 bool ChangeInterval(int minutes){
     if(!ValidInterval(minutes))return false;

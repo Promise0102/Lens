@@ -25,6 +25,9 @@ file(REMOVE "${UI_DESTINATION}/extract-reference.mjs")
 file(REMOVE "${UI_DESTINATION}/dynamic-island-preview.html")
 # A deleted feature must not survive in incremental installers. A future
 # implementation may reuse this filename once it exists in source again.
+if(NOT EXISTS "${UI_SOURCE}/desktop-background.js")
+  file(REMOVE "${UI_DESTINATION}/desktop-background.js")
+endif()
 if(NOT EXISTS "${UI_SOURCE}/island-customization.js")
   file(REMOVE "${UI_DESTINATION}/island-customization.js")
 endif()

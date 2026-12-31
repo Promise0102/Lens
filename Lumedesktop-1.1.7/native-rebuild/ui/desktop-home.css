@@ -1,0 +1,362 @@
+/* Shared with search, scoped away from widget and settings pages. */
+:is(.home-surface,.home-results) {
+  --u:clamp(.66px,min(.052083vw,.09259vh),1.4px);
+  --gap:calc(24 * var(--u));
+  --inset:max(calc(18 * var(--u)), (100vw - 1664 * var(--u)) / 2);
+  --card-pad:calc(30 * var(--u));
+  --knob:calc(21 * var(--u));
+  --switch-height:calc(29 * var(--u));
+  --switch-width:calc(50 * var(--u));
+  --ink:#fcfdff;
+  --muted:#edf1fcd9;
+  --chrome:rgba(16,19,30,.63);
+  --line:#e9edff22;
+  --glass:linear-gradient(138deg,#e8edff1d,#f2f5ff0b 42%,#e3ebff09 88%,#d9e6ff0e),rgba(16,18,26,.72);
+  --showcase:linear-gradient(142deg,#e7e9ff1e,#f2f5ff0c 54%,#dfe7ff0c),rgba(15,17,25,.72);
+  --title-shadow:0 1px 3px #000b,0 0 8px #0007;
+  --frost:blur(23px) saturate(1.16);
+  --lift:0 9px 21px #01041027,0 2px 3px #03040a13,inset 0 1px 4px #e7e7ff0e,inset 0 -1px 2px #c7cbe512;
+  --selected:linear-gradient(#edf2ff2c,#ecf2ff1f);
+  --rim:linear-gradient(147deg,#ffffffe0 -24%,#ffffff48 14%,#f6f6ff24 34%,#eef3ff12 77%,#f4f5ff60 109%),radial-gradient(80% 44% at 15% 0%,#ffffff24,transparent);
+  --active:#78a2ff;
+  display:flex;
+  flex-direction:column;
+  padding:calc(78 * var(--u)) 0 0;
+  color:var(--ink);
+  font-family:"Segoe UI Variable Display","Segoe UI","Microsoft YaHei UI",sans-serif;
+}
+html[data-ui-theme="light-blue"] :is(.home-surface,.home-results) {
+  --ink:#152035;
+  --muted:#425269;
+  --chrome:#ffffffca;
+  --title-shadow:0 1px 3px #fffb,0 0 8px #fff8;
+  --line:#637a9f40;
+  --glass:linear-gradient(138deg,#ffffffb0,#f4f9ff77 65%),#ffffff4d;
+  --showcase:linear-gradient(140deg,#ffffffc7,#e4ebff5e),#ffffff80;
+  --lift:0 6px 17px #273c630f,inset 0 1px 4px #fff9;
+  --rim:linear-gradient(145deg,#fff,#6687a72e);
+  --selected:#fff;
+  --active:#006ece;
+}
+#app :is(.home-surface,.home-results),
+#app :is(.home-surface,.home-results) .DesktopBeautyLayout {
+  background:transparent;
+}
+:is(.home-surface,.home-results) .desktop-toolbar {
+  display:flex;
+  flex:none;
+  position:relative;
+  inset:auto;
+  height:calc(72 * var(--u));
+  margin:0 var(--inset);
+  gap:calc(34 * var(--u));
+  align-items:center;
+}
+:is(.home-surface,.home-results) .DesktopTitle {
+  color:var(--ink);
+  text-shadow:var(--title-shadow);
+  font-size:calc(42 * var(--u));
+  font-weight:700;
+  line-height:1.25;
+}
+:is(.home-surface,.home-results) :is(.DesktopSearchEmpty,.NavigationBackButton) {
+  background:var(--chrome);
+  color:var(--ink);
+  border-radius:18px;
+  opacity:1;
+}
+:is(.home-surface,.home-results) .DesktopSearchEmpty {justify-self:center;padding:14px 22px}
+:is(.home-surface,.home-results) .toolbar-side.right {margin-left:auto;width:calc(415 * var(--u))}
+.home-filter, #app :is(.home-surface,.home-results) .ModuleSearch {
+  height:calc(54 * var(--u));
+  border-radius:999px;
+  border:1px solid var(--line);
+  background:var(--chrome);
+  box-shadow:inset 0 1px 5px #0001,0 1px 1px #ffffff0c;
+  color:var(--muted);
+  backdrop-filter:blur(16px) saturate(1.15);
+  font-size:max(13px,18 * var(--u));
+}
+.home-filter {
+  display:flex;
+  gap:2px;
+  padding:calc(5 * var(--u));
+  flex-shrink:0;
+}
+.home-filter button {
+  background:none;
+  color:inherit;
+  display:grid;
+  place-items:center;
+  width:calc(98 * var(--u));
+  padding:0;
+  border:none;
+  border-radius:inherit;
+  white-space:nowrap;
+}
+.home-filter button:hover {background:var(--chrome)}
+.home-filter button[aria-pressed="true"] {
+  background:var(--selected);
+  box-shadow:inset 0 1px 1px #eef7ff1a,inset 0 0 1px 1px #eff3ff14,0 2px 6px #0001;
+  color:var(--ink);
+  font-weight:600;
+}
+#app :is(.home-surface,.home-results) .ModuleSearch {width:100%;padding-inline:calc(22 * var(--u))}
+#app :is(.home-surface,.home-results) .ModuleSearch:focus-within {border-color:var(--active)}
+:is(.home-surface,.home-results) .ModuleSearch svg {width:1.22em;height:1.22em;margin-right:.72em}
+:is(.home-surface,.home-results) .ModuleSearch svg * {stroke-width:2}
+#app :is(.home-surface,.home-results) .SearchInput {color:var(--ink);font:inherit}
+#app :is(.home-surface,.home-results) .SearchInput::placeholder {color:var(--muted);opacity:.89}
+:is(.home-surface,.home-results) .MarketShell {flex:1;grid-template-rows:minmax(0,1fr)}
+:is(.home-surface,.home-results) .DesktopBeautyLayout {padding:0}
+:is(.home-surface,.home-results) .CardGrid {
+  display:grid;
+  grid-template-columns:repeat(12,minmax(0,1fr));
+  align-items:stretch;
+  align-content:start;
+  gap:var(--gap);
+  /* Keep the page draggable and the toolbar fixed while scrolling the grid. */
+  padding:calc(34 * var(--u)) var(--inset) calc(34 * var(--u));
+  scrollbar-width:thin;
+  scroll-padding-block:calc(14 * var(--u));
+}
+#app :is(.home-surface,.home-results) .Card {
+  grid-column:span 4;
+  border-radius:calc(26 * var(--u));
+  border:none;
+  background:var(--glass);
+  backdrop-filter:var(--frost);
+  box-shadow:var(--lift);
+  color:var(--ink);
+  height:auto;
+  min-height:calc(150 * var(--u));
+}
+#app :is(.home-surface,.home-results) .Card::after {
+  content:"";
+  position:absolute;
+  inset:0;
+  pointer-events:none;
+  border-radius:inherit;
+  padding:1px;
+  background:var(--rim);
+  mask:linear-gradient(black 0 0) content-box,linear-gradient(black 0 0);
+  mask-composite:exclude;
+}
+#app :is(.home-surface,.home-results) .Card:is(:hover,:focus-within) {box-shadow:var(--lift),inset 0 0 0 1px #c9d9f866}
+.home-surface .Card label {display:block;height:100%;cursor:pointer}
+:is(.home-surface,.home-results) .OpenButton {
+  display:grid;
+  position:relative;
+  grid-template-columns:auto minmax(0,1fr);
+  grid-template-rows:auto auto;
+  align-content:center;
+  gap:calc(8 * var(--u)) calc(23 * var(--u));
+  padding:calc(16 * var(--u)) calc(2 * var(--card-pad) + var(--switch-width)) calc(16 * var(--u)) var(--card-pad);
+}
+#app :is(.home-surface,.home-results) .Title {
+  grid-column:-2;
+  font-size:max(16px,23 * var(--u));
+  color:var(--ink);
+  line-height:1.34;
+  font-weight:650;
+  text-shadow:none;
+}
+#app :is(.home-surface,.home-results) .Description {
+  grid-column:-2;
+  font:400 max(13px,18 * var(--u))/1.45 "Segoe UI","Microsoft YaHei UI",sans-serif;
+  color:var(--muted);
+  text-shadow:none;
+}
+:is(.home-surface,.home-results) .OpenButton:not(:has(.home-icon)) {grid-template-columns:minmax(0,1fr);column-gap:0}
+:is(.home-surface,.home-results) .OpenButton:not(:has(.home-icon)) :is(.Title,.Description) {grid-column:1}
+.home-surface .Card[data-module="bongoCat"] .Description {-webkit-line-clamp:3}
+.home-icon {
+  display:grid;
+  position:relative;
+  isolation:isolate;
+  align-self:center;
+  place-items:center;
+  width:calc(66 * var(--u));
+  aspect-ratio:1;
+  grid-row:1 / 3;
+  border-radius:29%;
+  background:radial-gradient(ellipse 92% 70% at 20% 0,#ffffff40,transparent),linear-gradient(148deg,var(--light),var(--dark) 94%);
+  box-shadow:0 4px 8px #030b211b,inset 0 1.5px 1px #ffffff74,inset 0 -2px 2px #0909220e,inset 0 0 0 1px #fff3;
+}
+.home-icon svg {width:82%;filter:drop-shadow(0 1.5px 1.5px #17143817)}
+:is(.home-surface,.home-results) .Toggle {
+  top:50%;
+  bottom:auto;
+  right:var(--card-pad);
+  transform:translateY(-50%);
+  width:var(--switch-width);
+  height:var(--switch-height);
+}
+#app :is(.home-surface,.home-results) .Toggle .switch {
+  width:100%;
+  height:100%;
+  background:linear-gradient(#0d0f1936,#090b1421),#c9d2ee1a;
+  box-shadow:inset 0 0 0 1.3px #c2cbe18c,inset 0 2px 3px #02031a1e;
+}
+#app :is(.home-surface,.home-results) .Toggle .switch.checked {
+  background:linear-gradient(160deg,#8caeff -3%,#668fff 38%,#597afa 95%);
+  box-shadow:inset 0 1px 1px #d9edff83,inset 0 0 0 1px #dbebff21;
+}
+#app :is(.home-surface,.home-results) .switch span {
+  top:calc((var(--switch-height) - var(--knob))/2);
+  left:calc((var(--switch-height) - var(--knob))/2);
+  width:var(--knob);
+  height:var(--knob);
+  background:linear-gradient(170deg,white,#eef2ff);
+  box-shadow:0 1px 3px #0b031438;
+}
+#app :is(.home-surface,.home-results) .switch.checked span {left:calc(100% - (var(--switch-height) + var(--knob))/2)}
+:is(.home-surface,.home-results) .Toggle .organizer-pending {right:0;top:165%;color:var(--muted)}
+.home-surface [data-open="widgets"]::after, .home-surface .OpenButton:has(.home-preview) .Title::after {
+  content:"";
+  display:inline-block;
+  width:.42em;
+  height:.42em;
+  transform:rotate(45deg);
+  border:solid currentColor;
+  border-width:2px 2px 0 0;
+  opacity:.68;
+  vertical-align:.18em;
+  margin-left:.45em;
+}
+.home-surface [data-open="widgets"]::after {position:absolute;right:calc(var(--card-pad) + .7em);top:46%;font-size:1.8em}
+
+/* The checked state is native-driven, so filtering follows confirmations, errors
+   and external changes without rebuilding buttons or maintaining another store. */
+.home-surface .DesktopSearchEmpty,
+.home-surface:has([data-home-filter="on"][aria-pressed="true"]) .Card:not(:has([aria-checked="true"])),
+.home-surface:has([data-home-filter="off"][aria-pressed="true"]) .Card:not(:has([aria-checked="false"])) {display:none}
+.home-surface:has([data-home-filter="on"][aria-pressed="true"]) .CardGrid:not(:has([aria-checked="true"])) .DesktopSearchEmpty,
+.home-surface:has([data-home-filter="off"][aria-pressed="true"]) .CardGrid:not(:has([aria-checked="false"])) .DesktopSearchEmpty {display:block}
+#app .home-surface:has([data-home-filter="all"][aria-pressed="true"]) .Card:is([data-module="mifi"],[data-module="link"],[data-module="clipboard"],[data-module="bongoCat"]) {
+  grid-column:span 3;
+  --card-pad:calc(23 * var(--u));
+}
+.home-surface .Card:is([data-module="mifi"],[data-module="link"],[data-module="clipboard"],[data-module="bongoCat"]) .OpenButton {column-gap:calc(16 * var(--u))}
+.home-surface .Card:is([data-module="mifi"],[data-module="link"],[data-module="clipboard"],[data-module="bongoCat"]) .home-icon {width:calc(57 * var(--u))}
+
+#app .home-surface .Card:has(.home-preview) {
+  grid-column:span 6;
+  min-height:calc(296 * var(--u));
+  border-radius:calc(32 * var(--u));
+  background:var(--showcase);
+  --card-pad:calc(35 * var(--u));
+}
+.home-surface .OpenButton:has(.home-preview) {
+  align-content:start;
+  padding-top:calc(29 * var(--u));
+  row-gap:calc(6 * var(--u));
+}
+#app .home-surface .OpenButton:has(.home-preview) .Title {font-size:calc(29 * var(--u))}
+.home-surface .Card:has(.home-preview) .Toggle {top:var(--card-pad);transform:none}
+.home-preview {
+  position:absolute;
+  display:grid;
+  place-items:center;
+  isolation:isolate;
+  inset:34% 0 0;
+  container-type:inline-size;
+  overflow:hidden;
+  pointer-events:none;
+}
+.home-preview::before {
+  content:"";
+  position:absolute;
+  inset:0;
+  mask-image:linear-gradient(transparent,#000 22%,#000 77%,transparent);
+  background:radial-gradient(ellipse 55% 66% at 49% 55%,#705cef80,transparent),
+             radial-gradient(ellipse 30% 54% at 22% 60%,#56dae875,transparent),
+             radial-gradient(ellipse 37% 56% at 74% 55%,#ab8eff80,transparent);
+  z-index:-1;
+}
+[data-module="dynamicIsland"] .home-preview::before {
+  background:radial-gradient(ellipse 38% 53% at 36% 55%,#9566ffb0,transparent),
+             radial-gradient(ellipse 35% 54% at 61% 55%,#ee85a5a0,transparent);
+}
+.home-surface .Card:has([aria-checked="false"]) .home-preview {opacity:.58;filter:saturate(.64)}
+.home-rail {
+  width:81%;
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  height:10.5cqi;
+  border-radius:3.6cqi;
+  padding:0 1.9cqi;
+  background:linear-gradient(180deg,#daedff52,#f3fdff30 47%,#d9d4fa65),
+             linear-gradient(100deg,#dffdfd6b,#fff1 8%,#44308319 86%,#eae7ff64);
+  border:1px solid #eef6ff9c;
+  box-shadow:inset 0 2px 3px #fff6,inset 0 -3px 5px #dde7ff66,0 9px 18px #050a202e;
+}
+[data-material="none"] .home-rail {background:transparent;border-color:transparent;box-shadow:none}
+[data-material="acrylic"] .home-rail {background:#8997b9ba}
+[data-material="frosted-glass"] .home-rail {background:#c6d1ea70}
+.home-rail span {width:6.2cqi;display:grid;place-items:center;position:relative}
+.home-rail img {width:100%;filter:drop-shadow(0 2px 3px #17183642)}
+.home-rail span:nth-child(n+2):nth-child(-n+6) img,.home-rail span:nth-child(8) img {width:120%}
+.home-rail span:nth-child(4) img,.home-rail span:nth-child(6) img {transform:translateY(-1.1cqi) scale(1.1)}
+.home-rail span:nth-child(5) {width:8.3cqi}
+.home-rail span:nth-child(5) img {transform:translateY(-2.7cqi)}
+.home-rail span:nth-child(8) {margin-right:.75cqi}
+.home-rail span:nth-child(8)::before {content:"";position:absolute;right:-.97cqi;width:1px;height:7cqi;background:#fff9}
+.home-rail span:nth-child(n+2):nth-child(-n+5)::after {content:"";position:absolute;top:50%;margin-top:3.75cqi;width:.56cqi;aspect-ratio:1;background:white;border-radius:100%}
+.home-preview .island-time-pill,.home-chips {
+  --preview-width:51.25cqi;
+  height:11cqi;
+  font-size:3.8cqi;
+  color:white;
+  background:#07070b;
+  border:1px solid #c9cce866;
+  box-shadow:0 6px 18px #120c2533,inset 0 1px 1px #ffffff1c;
+}
+.home-preview .island-time-pill[data-enabled="false"] {width:31cqi;height:7.75cqi}
+.home-preview .island-time-face {width:65%}
+.home-preview .island-time-pill:has([data-time-face]:empty) {--preview-width:33cqi}
+.home-preview .island-time-pill:has([data-time-clock]:empty) {--preview-width:26cqi}
+.home-preview .island-time-pill:has([data-time-face]:empty):has([data-time-clock]:empty) {--preview-width:18cqi}
+.home-chips,.home-chips span {display:flex;align-items:center;gap:1cqi}
+.home-chips {font-size:2.5cqi;padding:0 4cqi;gap:4cqi;border-radius:99px}
+.home-chips img {width:4.4cqi}
+@media (prefers-reduced-motion:no-preference) {
+  .home-surface .Card,.home-results .Card {transition:box-shadow .18s ease,translate .18s ease}
+  .home-surface .Card:hover,.home-results .Card:hover {translate:0 -2px}
+  .home-surface .home-preview,.home-surface .home-icon {transition:opacity .2s ease,scale .22s ease,filter .2s ease}
+  .home-surface .OpenButton:hover :is(.home-preview,.home-icon) {scale:1.035}
+  .home-filter button {transition:color .17s,background-color .17s}
+}
+@media (min-width:1600px) {
+  #app:has(.home-surface) .lumadesk-mark {height:45px;font-size:16px;gap:9px;margin-left:19px}
+  #app:has(.home-surface) .lumadesk-mark img {width:25px;height:25px}
+}
+@media (max-width:1210px) {
+  :is(.home-surface,.home-results) {--u:clamp(.68px,.07vw,.78px);--inset:3.2vw}
+  #app .home-surface:has([data-home-filter="all"][aria-pressed="true"]) .Card:is([data-module="mifi"],[data-module="link"],[data-module="clipboard"],[data-module="bongoCat"]) {grid-column:span 6}
+}
+@media (max-width:1000px) {
+  :is(.home-surface,.home-results) {--u:.68px;--inset:2.6vw;--card-pad:16px;--gap:13px}
+  #app :is(.home-surface,.home-results) .Card {grid-column:span 6}
+  :is(.home-surface,.home-results) .desktop-toolbar {gap:14px}
+  :is(.home-surface,.home-results) .DesktopTitle {font-size:24px}
+}
+@media (max-width:720px) {
+  :is(.home-surface,.home-results) .desktop-toolbar {height:auto;flex-wrap:wrap;gap:12px}
+  :is(.home-surface,.home-results) .DesktopTitle {font-size:21px}
+  :is(.home-surface,.home-results) .toolbar-side.right {width:min(48%,260px)}
+  .home-filter {order:1}
+  .home-filter button {width:62px}
+  :is(.home-surface,.home-results) .OpenButton {gap:6px 10px;padding-right:56px}
+  #app .home-surface .Card:has(.home-preview) {--card-pad:16px;min-height:175px}
+  .home-preview {top:42%}
+  .home-surface .OpenButton:has(.home-preview) {padding-top:14px}
+}
+@media (max-width:615px) {
+  :is(.home-surface,.home-results) .CardGrid {display:flex;flex-direction:column;flex-wrap:nowrap;align-items:stretch}
+  #app :is(.home-surface,.home-results) .Card {flex:none}
+  #app .home-surface .Card:has(.home-preview) {min-height:calc(76px + 22vw)}
+  .home-preview {top:76px}
+  .home-filter {order:2}
+}

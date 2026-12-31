@@ -7,6 +7,7 @@
 #include "platform/windows/widget_ui/desktop_level.h"
 #include "platform/windows/widget_ui/widget_placement.h"
 #include "platform/windows/widget_ui/layered_surface.h"
+#include "platform/windows/widget_ui/surface_motion.h"
 #include <windowsx.h>
 #include <shellapi.h>
 #include <objidl.h>
@@ -114,6 +115,7 @@ struct NativeWidgetWindow::State {
         SetPropW(window,widget_snap::Capability,reinterpret_cast<HANDLE>(1));snap.Bind(window);
         if(ports.hitShape&&!CreateDisplay()){configuring=false;Stop();return false;}
         canvas=std::make_unique<WidgetCanvas>();hitDirty=true;
+        if(!ports.bottom&&!display)motion.Enter(window);
         const bool ok=Place()&&Paint();configuring=false;
         if(!ok){Stop();return false;}
         DesktopLevel(window);
@@ -124,10 +126,11 @@ struct NativeWidgetWindow::State {
         return true;
     }
     void Stop(){
+        motion.Finish(window);
         stopping=true;PublishVisibility();moveAnchored=false;interacting=false;ClearSnapGuides();material.Detach();
         if(window){auto old=window;window=nullptr;if(GetCapture()==old)ReleaseCapture();DestroyWindow(old);}
         if(display){RemovePropW(display,lume::window_ids::DesktopCompanionOwnerProp);DestroyWindow(display);display=nullptr;}
-        surface.Release();displaySurface.Release();canvas.reset();hover=false;pressed=false;stopping=false;
+        surface.Release();displaySurface.Release();canvas.reset();hover=closeHover=pressed=false;stopping=false;
     }
     // The click-through window that shows a hitShape widget's frames. It is
     // not owned (an owned window would stay above the widget): the desktop
@@ -203,6 +206,13 @@ struct NativeWidgetWindow::State {
         return widget_corner::PanelRadius(ports.glassScope,width,height);
     }
     bool CloseAt(float x,float y)const{return ports.showCloseButton&&x>=Width()-26&&x<Width()-6&&y>=4&&y<24;}
+    void Hover(bool inside,bool over){
+        if(hover==inside&&closeHover==over){UpdateMaterial();return;}
+        hover=inside;closeHover=over;
+        if(ports.showCloseButton||(!ports.glass&&ports.hoverPane))
+            motion.Move(window,inside?(over?1:0):-1);
+        Paint();
+    }
     bool Paint(){
         if(!window||!canvas||stopping)return false;
         // Keep the last presented frame. Coalesce model updates into one
@@ -221,22 +231,24 @@ struct NativeWidgetWindow::State {
         const float body=ports.materialBottomInset?std::max(1.f,h-static_cast<float>(ports.materialBottomInset(w,h))):h;
         const auto reveal=ports.revealBounds?ports.revealBounds(w,h):std::nullopt;
         const auto pane=reveal.value_or(WidgetRect{0,0,w,body});
+        const float hot=pressed?1.f:motion.Highlight(1);
+        const float active=pressed?1.f:motion.Highlight(0)+hot;
         if(!prefs.acrylic) ForgetAcrylicWindow(window);
         if(prefs.acrylic) PaintAcrylic(*canvas,window,ports.glassScope,pane,radius);
         else if(prefs.solid){canvas->Rounded(reveal.value_or(WidgetRect{0,0,w,h}),radius,static_cast<std::uint32_t>(prefs.panelColor),1);}
         // A bottom widget (the spectrum) has no hit surface at all: only what it
         // draws catches the mouse, and clicks elsewhere reach the Dock or icons.
         // With a hitShape its frames go to the display window instead.
-        else if(!ports.bottom&&!display)canvas->Rounded(pane,radius,0xffffff,!prefs.transparent&&!ports.glass&&ports.hoverPane&&(hover||pressed)?.08f:1.f/255);
+        else if(!ports.bottom&&!display)canvas->Rounded(pane,radius,0xffffff,!prefs.transparent&&!ports.glass&&ports.hoverPane?std::max(1.f/255,.08f*active):1.f/255);
         const bool clipped=reveal&&canvas->PushClip(pane);
         if(clipped)canvas->Offset(pane.x,pane.y);
         if(ports.draw)ports.draw(*canvas,w,h);
         if(clipped){canvas->Offset(0,0);canvas->PopClip();}
-        if(ports.showCloseButton&&(hover||pressed)){
+        if(ports.showCloseButton&&active>0){
             const WidgetRect close{w-26,4,20,20};
-            if(closeHover||pressed)canvas->Rounded(close,4,0xffffff,pressed?.15f:.12f);
-            canvas->Line(w-20,10,w-12,18,0xffffff,.9f,1.2f);
-            canvas->Line(w-12,10,w-20,18,0xffffff,.9f,1.2f);
+            if(hot>0)canvas->Rounded(close,4,0xffffff,pressed?.15f:.12f*hot);
+            canvas->Line(w-20,10,w-12,18,0xffffff,.9f*active,1.2f);
+            canvas->Line(w-12,10,w-20,18,0xffffff,.9f*active,1.2f);
         }
         const unsigned edges=snap.Edges()|remoteEdges;
         widget_snap::SetEdges(window,edges);
@@ -247,7 +259,10 @@ struct NativeWidgetWindow::State {
         if(edges&widget_snap::Bottom)canvas->Line(inset,h-1,w-inset,h-1,0x0a84ff,.9f,2);
         if(!canvas->Finish(display?displaySurface:surface))return false;
         if(display)return PaintSplit(w,h);
-        const bool ok=surface.PresentCurrent(window);
+        return Present();
+    }
+    bool Present(){
+        const bool ok=surface.PresentCurrent(window,nullptr,motion.Opacity());
         if(ok)UpdateMaterial();
         return ok;
     }
@@ -270,6 +285,7 @@ struct NativeWidgetWindow::State {
         if(!window||stopping)return;
         if(prefs.acrylic||prefs.solid||prefs.transparent||!ports.glass){if(material.State()!=WidgetMaterialState::Detached)material.Detach();return;}
         LumeMaterialParameters p{};p.size=sizeof(p);p.owner=window;p.frosted=prefs.frosted?1u:0u;
+        p.opacityEnabled=1;p.opacity=motion.Opacity()/255.f;
         p.opticalProfile=prefs.frosted?1u:6u;p.lightForeground=1;p.studioScope=ports.glassScope;
         p.cornerRadius=CornerRadius(Width(),Height());
         if(ports.revealBounds)if(const auto pane=ports.revealBounds(Width(),Height())){
@@ -335,6 +351,18 @@ struct NativeWidgetWindow::State {
         auto* s=reinterpret_cast<State*>(GetWindowLongPtrW(hwnd,GWLP_USERDATA));
         if(message==WM_NCCREATE){s=static_cast<State*>(reinterpret_cast<CREATESTRUCTW*>(l)->lpCreateParams);s->window=hwnd;SetWindowLongPtrW(hwnd,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(s));}
         if(!s)return DefWindowProcW(hwnd,message,w,l);
+        // An entrance only updates the existing DIB and glass opacity.
+        if(message==WM_TIMER&&w==SurfaceMotion::Timer){
+            if(!s->window||s->stopping)return 0;
+            if(!s->ContentVisible()){s->motion.Finish(hwnd);s->repaintPending=true;}
+            else if(s->motion.Tick(hwnd))s->Paint();
+            else s->Present();
+            return 0;
+        }
+        if((message==WM_ENTERSIZEMOVE||(message==WM_SETTINGCHANGE&&w==SPI_SETCLIENTAREAANIMATION))&&
+           (s->motion.opened||s->motion.changed)){
+            s->motion.Finish(hwnd);s->Paint();
+        }
         // Internal guide timers are consumed before a module's WM_TIMER port.
         if(message==WM_TIMER&&(w==SnapTimer||w==RemoteSnapTimer)) {
             KillTimer(hwnd,w);
@@ -413,9 +441,8 @@ struct NativeWidgetWindow::State {
             case WM_MOUSEMOVE:{
                 const bool over=s->CloseAt(static_cast<float>(GET_X_LPARAM(l))*96/s->dpi,static_cast<float>(GET_Y_LPARAM(l))*96/s->dpi);
                 if(!s->hover){TRACKMOUSEEVENT track{sizeof(track),TME_LEAVE,hwnd,0};TrackMouseEvent(&track);}
-                const bool changed=!s->hover||s->closeHover!=over;s->hover=true;s->closeHover=over;
-                if(changed)s->Paint();else s->UpdateMaterial();return 0;}
-            case WM_MOUSELEAVE:s->hover=false;s->closeHover=false;s->Paint();return 0;
+                s->Hover(true,over);return 0;}
+            case WM_MOUSELEAVE:s->Hover(false,false);return 0;
             case WM_LBUTTONDOWN:{
                 const float x=static_cast<float>(GET_X_LPARAM(l))*96/s->dpi,y=static_cast<float>(GET_Y_LPARAM(l))*96/s->dpi;
                 if(s->CloseAt(x,y)){s->pressed=true;SetCapture(hwnd);s->Paint();}
@@ -529,7 +556,7 @@ struct NativeWidgetWindow::State {
     RECT moveOrigin{};POINT moveCursor{};bool moveAnchored=false,interacting=false;
     RECT interactionOrigin{},sizeOrigin{};POINT sizeCursor{};WPARAM sizeSide=0;
     bool sizeAnchored=false,moved=false;
-    LayeredSurface surface;
+    LayeredSurface surface;SurfaceMotion motion;
     // hitShape widgets only: the display window, its surface and the hit mask.
     HWND display=nullptr;LayeredSurface displaySurface;bool hitDirty=true;
     bool configuring=false,stopping=false,hover=false,closeHover=false,pressed=false,menu=false,resizing=false;

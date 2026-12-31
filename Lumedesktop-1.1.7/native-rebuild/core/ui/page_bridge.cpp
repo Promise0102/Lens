@@ -86,6 +86,8 @@ PageCommand ParsePageCommand(std::wstring_view message) noexcept {
     }
     struct NumericCommand { std::wstring_view prefix; int minimum,maximum; PageCommand first; };
     constexpr NumericCommand numericCommands[] {
+        {L"v1|dynamicIsland|compactFace|",0,6,PageCommand::IslandCompactFaceFirst},
+        {L"v1|dynamicIsland|compactTimeFont|",0,6,PageCommand::IslandCompactTimeFontFirst},
         {L"v1|dynamicIsland|leftWidget|",0,30,PageCommand::IslandLeftWidgetFirst},
         {L"v1|dynamicIsland|rightWidget|",0,30,PageCommand::IslandRightWidgetFirst},
         {L"v1|dock|screen|",0,64,PageCommand::DockScreenFirst},
@@ -157,6 +159,9 @@ PageCommand ParsePageCommand(std::wstring_view message) noexcept {
             value=value*10+ch-L'0';
         }
         if(value<command.minimum||value>command.maximum)return PageCommand::Invalid;
+        // None was appended separately to preserve the existing compact command numbers.
+        if(value==6&&command.first==PageCommand::IslandCompactFaceFirst)return PageCommand::IslandCompactFaceNone;
+        if(value==6&&command.first==PageCommand::IslandCompactTimeFontFirst)return PageCommand::IslandCompactTimeFontNone;
         if(command.first==PageCommand::RadialShortcutFirst&&!ValidRadialShortcut(value))return PageCommand::Invalid;
         if(command.first==PageCommand::DockSummonShortcutFirst&&!dock::ValidSummonShortcut(static_cast<unsigned>(value)))return PageCommand::Invalid;
         if(command.first==PageCommand::IslandExpandedLayoutFirst){
@@ -200,6 +205,8 @@ PageCommand ParsePageCommand(std::wstring_view message) noexcept {
         {L"v1|dynamicIsland|hover|false",PageCommand::IslandHoverOff},
         {L"v1|dynamicIsland|autoHide|true",PageCommand::IslandAutoHideOn},
         {L"v1|dynamicIsland|autoHide|false",PageCommand::IslandAutoHideOff},
+        {L"v1|dynamicIsland|compactTimeEnabled|true",PageCommand::IslandCompactTimeOn},
+        {L"v1|dynamicIsland|compactTimeEnabled|false",PageCommand::IslandCompactTimeOff},
         {L"v1|dynamicIsland|autoPopupEnabled|true",PageCommand::IslandAutoPopupOn},
         {L"v1|dynamicIsland|autoPopupEnabled|false",PageCommand::IslandAutoPopupOff},
         {L"v1|dynamicIsland|size|small",PageCommand::IslandSizeSmall},

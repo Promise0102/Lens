@@ -1,5 +1,4 @@
 #include "platform/windows/webview_page_window.h"
-#include "platform/windows/wallpaper/desktop_still.h"
 #include "platform/windows/lume_window_ids.h"
 #include "platform/windows/widget_ui/direct_write_text.h"
 #include "platform/windows/widget_ui/desktop_level.h"
@@ -15,6 +14,7 @@
 #include <shlobj.h>
 #include <shellscalingapi.h>
 #include "platform/windows/rounded_window_surface.h"
+#include "platform/windows/material/widget_material_runtime.h"
 #include <algorithm>
 #include <numeric>
 #include <array>
@@ -44,9 +44,7 @@ constexpr UINT kWallpaperDropMessage = WM_APP + 25;
 constexpr UINT kApplicationCommandMessage = WM_APP + 26;
 constexpr UINT kLifecycleCleanupMessage = WM_APP + 27;
 constexpr UINT kMusicDropMessage = WM_APP + 28;
-constexpr UINT kDesktopStillReady = WM_APP + 29;
 constexpr UINT kReleaseFailedBrowser = WM_APP + 30;
-constexpr UINT_PTR kDesktopStillTimer = 4;
 constexpr UINT_PTR kIdleHomeTimer = 5;
 constexpr UINT kIdleHomeDelayMs = 12000;
 constexpr UINT_PTR kStartupTimeout = 1;
@@ -225,29 +223,6 @@ struct WebViewPageWindow::State : std::enable_shared_from_this<State> {
     std::deque<std::vector<std::wstring>> musicDrops;
     std::deque<std::wstring> applicationCommands;
     bool wallpaperDropZoneLocal = false;
-    bool wallpaperEnabled=true;
-    std::unique_ptr<DesktopStill> desktopStill;
-    void RefreshDesktopStill(){
-        if(!wallpaperEnabled||verification||!hwnd||!ready||closing||gameCovered||
-           !IsWindowVisible(hwnd)||IsIconic(hwnd))return;
-        if(!desktopStill)desktopStill=std::make_unique<DesktopStill>();
-        desktopStill->Request(hwnd,kDesktopStillReady);
-    }
-    void StartDesktopStill(){
-        if(!wallpaperEnabled||verification||!hwnd||!ready||closing)return;
-        RefreshDesktopStill();
-        SetTimer(hwnd,kDesktopStillTimer,12000,nullptr);
-    }
-    void SetWallpaperEnabled(bool enabled){
-        if(wallpaperEnabled==enabled)return;
-        wallpaperEnabled=enabled;
-        if(enabled){StartDesktopStill();return;}
-        if(hwnd)KillTimer(hwnd,kDesktopStillTimer);
-        // An in-flight decoder owns its old state until it exits. Its posted
-        // notification contains no bytes and cannot repopulate the new reader.
-        desktopStill.reset();
-        if(ready&&!closing)Post(LR"({"version":1,"type":"desktop-still","jpeg":""})");
-    }
     bool musicDropZoneLocal = false;
     ComPtr<ICoreWebView2Environment> environment;
     ComPtr<ICoreWebView2Controller> controller;
@@ -255,6 +230,30 @@ struct WebViewPageWindow::State : std::enable_shared_from_this<State> {
     ComPtr<ICoreWebView2_3> lifecycleView;
     ComPtr<ICoreWebView2_19> memoryView;
     ui::WebViewLifecycle lifecycle;
+    std::string backgroundMaterial="none";
+    WidgetMaterialRuntime glass;
+    bool transparentPage=false;
+
+    void SyncBackdrop(bool hidden=false) {
+        // The WebView paints the foreground only. Keep this lease separate from
+        // every widget's custom studio settings, including the desktop Dock.
+        const bool visible=!hidden&&hwnd&&ready&&transparentPage&&!closing&&!gameCovered&&
+                           IsWindowVisible(hwnd)&&!IsIconic(hwnd);
+        if(!visible||backgroundMaterial=="none"){glass.Detach();return;}
+        LumeMaterialParameters p{};
+        p.size=sizeof(p);p.owner=hwnd;
+        // Acrylic layers its own tint and grain over live frost. System acrylic
+        // switches to opaque grey when the manager loses foreground activation.
+        p.frosted=backgroundMaterial=="liquid-glass"?0u:1u;
+        p.opticalProfile=1;p.lightForeground=1;
+        p.studioScope=glass_scope::None;
+        p.cornerRadius=fullscreen?.01f:static_cast<float>(34*Zoom());
+        BOOL animation=TRUE;
+        SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&animation,0);
+        p.reducedMotion=animation?0u:1u;
+        if(glass.State()==WidgetMaterialState::Detached)glass.Attach(p);
+        else if(!glass.Update(p))glass.Detach();
+    }
     bool suspendInFlight = false, gameCovered = false;
     bool sleeping=false, rebuilding=false;
     std::uint32_t hiddenGeneration=0;
@@ -304,6 +303,7 @@ struct WebViewPageWindow::State : std::enable_shared_from_this<State> {
     void UpdateVisibility(bool minimized) {
         if (closing) return;
         const bool show=!gameCovered && !minimized;
+        SyncBackdrop(!show);
         if(show)CancelIdle();
         if(sleeping){ if(show)WakeHome(); return; }
         if(rebuilding&&!ready)return;
@@ -336,13 +336,13 @@ struct WebViewPageWindow::State : std::enable_shared_from_this<State> {
         musicFontAssetLookup = {};
     }
     void ReleaseBrowser() {
+        transparentPage=false;
+        SyncBackdrop(true);
         CancelIdle();
         lifecycle.Close();
         if (hwnd) KillTimer(hwnd, kStartupTimeout);
         if (hwnd) KillTimer(hwnd, kCleanupTimeout);
         if (hwnd) KillTimer(hwnd, kIntegrityPoll);
-        if (hwnd) KillTimer(hwnd, kDesktopStillTimer);
-        desktopStill.reset();
         integrityTask.reset();
         if (view) {
             if (messageRegistered) view->remove_WebMessageReceived(messageToken);
@@ -441,6 +441,7 @@ struct WebViewPageWindow::State : std::enable_shared_from_this<State> {
         // CSS owns the original 34px radius. Preserve its coverage alpha all
         // the way to DWM instead of clipping it again with a binary HRGN.
         ConfigureRoundedWindow(hwnd,fullscreen?0.f:static_cast<float>(34.0*zoom*dpi),true);
+        SyncBackdrop();
     }
     void StartSuspend(std::uint32_t generation) {
         if (closing || suspendInFlight) return;
@@ -593,10 +594,10 @@ struct WebViewPageWindow::State : std::enable_shared_from_this<State> {
             Startup("page-ready");
             const bool returning=std::exchange(rebuilding,false);
             if(!returning)ShowWindow(hwnd,SW_SHOWNORMAL);
+            SyncBackdrop();
             UpdateWindow(hwnd);
             if(gameCovered||IsIconic(hwnd))UpdateVisibility(IsIconic(hwnd)!=FALSE);
             else if(returning && visibilityHandler)visibilityHandler(true);
-            StartDesktopStill();
         }
         if(command==C::Ready && verification && !closing && view && !verificationReadyScript.empty()) {
             const auto script=std::move(verificationReadyScript);
@@ -682,8 +683,8 @@ struct WebViewPageWindow::State : std::enable_shared_from_this<State> {
             }
         }
         ComPtr<ICoreWebView2Controller2> colored;
-        if (SUCCEEDED(controller->QueryInterface(InterfaceId(kController2Id), reinterpret_cast<void**>(colored.Put()))))
-            colored->put_DefaultBackgroundColor(COREWEBVIEW2_COLOR{0, 0, 0, 0});
+        transparentPage=SUCCEEDED(controller->QueryInterface(InterfaceId(kController2Id), reinterpret_cast<void**>(colored.Put())))&&
+            SUCCEEDED(colored->put_DefaultBackgroundColor(COREWEBVIEW2_COLOR{0, 0, 0, 0}));
         if(verificationRasterDpi) {
             ComPtr<ICoreWebView2Controller3> scaled;
             hr=controller->QueryInterface(InterfaceId(kController3Id),reinterpret_cast<void**>(scaled.Put()));
@@ -849,16 +850,9 @@ LRESULT CALLBACK WebViewPageWindow::WindowProc(HWND hwnd, UINT message, WPARAM w
     }
     if (!state) return DefWindowProcW(hwnd, message, wparam, lparam);
     switch (message) {
-    case kDesktopStillReady:
-        if (!state->closing&&state->wallpaperEnabled&&state->desktopStill)
-            state->Post(state->desktopStill->Take());
-        return 0;
-    case WM_EXITSIZEMOVE:
-        state->RefreshDesktopStill();break;
     case WM_SIZE:
         if (state->resizingInterface) { state->Layout(); return 0; }
         state->UpdateVisibility(wparam==SIZE_MINIMIZED);
-        if (wparam==SIZE_RESTORED || wparam==SIZE_MAXIMIZED) state->RefreshDesktopStill();
         state->Layout(); return 0;
     case WM_DPICHANGED: {
         auto* rect = reinterpret_cast<RECT*>(lparam);
@@ -877,6 +871,7 @@ LRESULT CALLBACK WebViewPageWindow::WindowProc(HWND hwnd, UINT message, WPARAM w
         break;
     case WM_WINDOWPOSCHANGED: {
         const auto* position = reinterpret_cast<const WINDOWPOS*>(lparam);
+        if(position->flags&(SWP_SHOWWINDOW|SWP_HIDEWINDOW))state->SyncBackdrop((position->flags&SWP_HIDEWINDOW)!=0);
         if (!(position->flags & SWP_NOZORDER) || (position->flags & SWP_SHOWWINDOW))
             desktop_level::RequestAll();
         break;
@@ -925,7 +920,6 @@ LRESULT CALLBACK WebViewPageWindow::WindowProc(HWND hwnd, UINT message, WPARAM w
         return 0;
     case WM_TIMER:
         if(wparam==kIdleHomeTimer)state->SleepHome();
-        else if(wparam==kDesktopStillTimer)state->RefreshDesktopStill();
         else if(wparam==kIntegrityPoll)state->CompleteIntegrity();
         else if(wparam==kCleanupTimeout){KillTimer(hwnd,kCleanupTimeout);state->ApplyLifecycleActions(state->lifecycle.OnCleanupTimeout());}
         else if (wparam == kStartupTimeout && !state->ready) state->Fail(L"界面初始化超时", HRESULT_FROM_WIN32(ERROR_TIMEOUT));
@@ -968,7 +962,6 @@ int WebViewPageWindow::Run(HINSTANCE instance,CommandHandler handler,bool verifi
     const auto initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     if (FAILED(initialized)) return 1;
     state_ = std::make_shared<State>(); state_->handler = std::move(handler); state_->verification = verification;
-    state_->wallpaperEnabled=wallpaperEnabled_;
     state_->wallpaperHandler=wallpaperHandler_;
     state_->wallpaperDropHandler=wallpaperDropHandler_;
     state_->musicDropHandler=musicDropHandler_;
@@ -977,6 +970,7 @@ int WebViewPageWindow::Run(HINSTANCE instance,CommandHandler handler,bool verifi
     state_->musicFontAssetLookup=musicFontAssetLookup_;
     state_->applicationHandler=applicationHandler_;
     state_->visibilityHandler=visibilityHandler_;
+    state_->backgroundMaterial=backgroundMaterial_;
     if(verification) {
         state_->verificationReadyScript=verificationReadyScript;
         if(verificationRasterDpi) {
@@ -1076,15 +1070,18 @@ bool WebViewPageWindow::SetInterfaceScale(int percent) {
     interfaceScale_=percent;
     return true;
 }
-void WebViewPageWindow::SetWallpaperEnabled(bool enabled) {
-    wallpaperEnabled_=enabled;
-    if(state_)state_->SetWallpaperEnabled(enabled);
+void WebViewPageWindow::SetBackgroundMaterial(std::string_view material) {
+    if(backgroundMaterial_==material)return;
+    backgroundMaterial_=material;
+    if(state_){
+        state_->backgroundMaterial=backgroundMaterial_;
+        state_->SyncBackdrop();
+    }
 }
 void WebViewPageWindow::SetGameCovered(bool covered) {
     if(!state_ || !state_->hwnd || state_->gameCovered==covered)return;
     state_->gameCovered=covered;
     state_->UpdateVisibility(IsIconic(state_->hwnd)!=FALSE);
-    if(!covered&&!state_->desktopStill)state_->RefreshDesktopStill();
 }
 void WebViewPageWindow::RequestClose() { if (state_ && state_->hwnd) PostMessageW(state_->hwnd, WM_CLOSE, 0, 0); }
 HWND WebViewPageWindow::Handle() const { return state_?state_->hwnd:nullptr; }

@@ -1,4 +1,5 @@
 #pragma once
+#include "platform/windows/dynamic_island/island_hover.h"
 #include "platform/windows/dynamic_island/island_link.h"
 #include "platform/windows/widget_ui/text_fit.h"
 #include <array>
@@ -118,7 +119,7 @@ struct Sheet final {
             if(CanSend()&&devices[static_cast<std::size_t>(i)].online&&inside(PhoneRect(w,i)))return FirstPhone+i;
         return Blank;
     }
-    void Draw(WidgetCanvas& c,float w,float h,float fade,bool english,int hover,int pressed,bool glass)const{
+    void Draw(WidgetCanvas& c,float w,float h,float fade,bool english,const IslandHover& hover,int pressed,bool glass)const{
         if(!Active()||fade<.01f||w<140||h<38)return;
         constexpr auto medium=WidgetTextWeight::Medium;
         constexpr auto bold=WidgetTextWeight::Semibold;
@@ -163,9 +164,9 @@ struct Sheet final {
         const bool localAllowed=dragging?stash&&!err:CanStage();
         const bool phoneAllowed=dragging?!err:CanSend();
         const float trayInk=localAllowed?(dragging?Highlight(Zone::Tray,tick):
-            hover==Local?(pressed==Local?1.f:.72f):0.f):0.f;
+            hover(Local)*(pressed==Local?1.f:.72f)):0.f;
         const float phoneInk=phoneAllowed?(dragging?Highlight(Zone::Phones,tick):
-            hover>=FirstPhone&&hover<Local?.77f:.20f):0.f;
+            .20f+.57f*std::max(hover(FirstPhone),hover(FirstPhone+1))):0.f;
         const auto panel=[&](WidgetRect r,unsigned rgb,float amount){
             c.Rounded(r,14,0xffffff,.054f*fade);
             if(amount<.004f)return;
@@ -207,11 +208,12 @@ struct Sheet final {
             auto r=PhoneRect(w,i);
             const int hit=FirstPhone+i;
             const bool enabled=phoneAllowed&&d.online;
-            const bool active=!dragging&&enabled&&hover==hit;
+            const float active=!dragging&&enabled?hover(hit):0.f;
             const float reveal=std::clamp((fade-i*.14f)/(1.f-i*.14f),0.f,1.f);
             r.y+=5.f*(1-reveal);
             const auto color=enabled?blue:0xb7bdca;
-            c.Rounded(r,10,active?color:0xffffff,(active?(pressed==hit?.31f:.19f):enabled?.088f:.036f)*reveal);
+            c.Rounded(r,10,0xffffff,(enabled?.088f:.036f)*(1-active)*reveal);
+            if(active>0)c.Rounded(r,10,color,(pressed==hit?.31f:.19f)*active*reveal);
             const auto phone=d.name.empty()?tr(L"安卓手机",L"Android phone"):d.name;
             const auto status=d.online?tr(L"在线",L"Online"):tr(L"离线",L"Offline");
             const float statusWidth=english?34.f:22.f;
@@ -231,8 +233,8 @@ struct Sheet final {
             label(hint,{12,h-35,w-24,26},11,light,.73f,medium,center);
         }else{
             const auto r=CancelRect(w,h);
-            c.Rounded(r,13,0xffffff,(hover==Cancel?(pressed==Cancel?.22f:.16f):.078f)*fade);
-            label(tr(L"取消",L"Cancel"),r,11.8f,light,hover==Cancel?1.f:.82f,medium,center);
+            c.Rounded(r,13,0xffffff,(.078f+(pressed==Cancel?.142f:.082f)*hover(Cancel))*fade);
+            label(tr(L"取消",L"Cancel"),r,11.8f,light,.82f+.18f*hover(Cancel),medium,center);
         }
     }
 };

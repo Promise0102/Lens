@@ -13,6 +13,11 @@ internal sealed record NeteaseProcess(int Id, long Started, long StartTick)
         catch { return false; }
     }
 
+    // After a clock rollback the wall-clock creation time can lie in the future.
+    // Do not reject every monotonic event. PID, lifetime and upper tick checks still apply.
+    internal static long EarliestTick(long uptime, long ageMs) =>
+        ageMs < 0 ? 0 : Math.Max(0, uptime - ageMs - 1000);
+
     public static NeteaseProcess? Discover()
     {
         using var current = Process.GetCurrentProcess();
@@ -29,7 +34,7 @@ internal sealed record NeteaseProcess(int Id, long Started, long StartTick)
                     if (process.HasExited || process.SessionId != session) continue;
                     var start = process.StartTime.ToUniversalTime();
                     if (main == null || start.Ticks < main.Started)
-                        main = new(process.Id, start.Ticks, Math.Max(0, Environment.TickCount64 - (long)(DateTime.UtcNow - start).TotalMilliseconds - 1000));
+                        main = new(process.Id, start.Ticks, EarliestTick(Environment.TickCount64, (long)(DateTime.UtcNow - start).TotalMilliseconds));
                 }
                 catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException) { }
             }

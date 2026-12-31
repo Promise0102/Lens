@@ -6,6 +6,31 @@ import {fileURLToPath} from 'node:url';
 import {homedir} from 'node:os';
 import path from 'node:path';
 const moduleUrl=new URL('../application-settings.js',import.meta.url);
+test('背景设置仅接受四种材质及 0–100 的透明度，兼容仅含透明度的旧消息',async()=>{
+  const {createBridge,validHostMessage}=await import('../bridge.js');
+  const sent=[],bridge=createBridge({postMessage:m=>sent.push(m)});
+  const state={type:'home-backdrop-state',version:1,transparency:100,error:''};
+  const set=fields=>bridge.localFeature('homeBackdrop','set',fields);
+  assert.equal(validHostMessage(state),true);
+  assert.equal(set({value:33}),true);
+  for(const material of ['liquid-glass','frosted-glass','acrylic','none']){
+    assert.equal(validHostMessage({...state,material}),true);
+    assert.equal(validHostMessage({...state,material,error:'save'}),true);
+    assert.equal(set({material,value:0}),true);
+    assert.deepEqual(sent.at(-1),{version:1,scope:'homeBackdrop',action:'set',material,value:0});
+  }
+  for(const material of ['solid','',false,null,'unknown']){
+    assert.equal(validHostMessage({...state,material}),false);
+    assert.equal(set({material,value:100}),false);
+  }
+  for(const value of [100.1,-1,1.5,'33']){
+    assert.equal(validHostMessage({...state,transparency:value}),false);
+    assert.equal(set({value,material:'none'}),false);
+  }
+  assert.equal(set({value:100,material:'none',image:'file.png'}),false);
+  assert.equal(bridge.localFeature('homeBackdrop','snapshot',{material:'none'}),false);
+  assert.equal(sent.length,5);
+});
 test('独立设置模块验证固定快照，不接受旧更新协议或凭据',async()=>{
   assert.ok(existsSync(moduleUrl),'需要独立 application-settings.js');
   const {mountApplicationSettings,isApplicationSettingsSnapshot}=await import(moduleUrl);

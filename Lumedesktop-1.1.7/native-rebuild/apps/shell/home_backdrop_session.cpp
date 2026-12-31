@@ -32,10 +32,13 @@ bool Percent(const Json& v) {
     const auto n=v.get<std::int64_t>();
     return n>=0&&n<=100;
 }
-bool Save(const std::string& file,int percent) {
+bool Material(const Json& v) {
+    return v=="liquid-glass"||v=="frosted-glass"||v=="acrylic"||v=="none";
+}
+bool Save(const std::string& file,int percent,const std::string& material) {
     if(file.empty())return false;
     platform::windows::LocalSettingsFileStore files;
-    const auto data=Json{{"version",1},{"transparency",percent}}.dump();
+    const auto data=Json{{"version",1},{"transparency",percent},{"material",material}}.dump();
     // Stage in the same directory so publishing replaces a complete file.
     const auto tmp=file+".tmp-"+std::to_string(GetCurrentProcessId())+"-"+std::to_string(GetTickCount64());
     if(files.Exists(tmp))return false;
@@ -47,17 +50,23 @@ bool Save(const std::string& file,int percent) {
 
 void HomeBackdropSession::Restore() {
     saveError_=false;
-    transparency_=0;
+    transparency_=100;
+    material_="liquid-glass";
     std::string text;
     platform::windows::LocalSettingsFileStore files;
     if(file_.empty()||!files.ReadBounded(file_,Limit,text))return;
     const auto doc=Decode(text);
-    if(doc.size()==2&&doc.contains("transparency")&&Percent(doc["transparency"]))
-        transparency_=doc["transparency"].get<int>();
+    if(!doc.contains("transparency")||!Percent(doc["transparency"]))return;
+    if(doc.size()==3&&doc.contains("material")&&Material(doc["material"]))
+        material_=doc["material"].get<std::string>();
+    else if(doc.size()!=2)return;
+    // The two-field format stored the colour veil: 100 meant opaque.
+    const auto percent=doc["transparency"].get<int>();
+    transparency_=doc.size()==2?100-percent:percent;
 }
 std::wstring HomeBackdropSession::State() const {
     const auto data=Json{{"version",1},{"type","home-backdrop-state"},
-        {"transparency",transparency_},{"error",saveError_?"save":""}}.dump();
+        {"transparency",transparency_},{"material",material_},{"error",saveError_?"save":""}}.dump();
     return {data.begin(),data.end()};
 }
 std::optional<std::wstring> HomeBackdropSession::HandleMessage(std::wstring_view raw) {
@@ -65,10 +74,12 @@ std::optional<std::wstring> HomeBackdropSession::HandleMessage(std::wstring_view
     const auto doc=Decode(raw);
     if(!doc.contains("scope")||doc["scope"]!="homeBackdrop"||!doc.contains("action"))return {};
     if(doc.size()==3&&doc["action"]=="snapshot")return State();
-    if(doc.size()!=4||doc["action"]!="set"||!doc.contains("value")||!Percent(doc["value"]))return {};
+    if(doc["action"]!="set"||!doc.contains("value")||!Percent(doc["value"]))return {};
+    if(doc.contains("material")?(doc.size()!=5||!Material(doc["material"])):doc.size()!=4)return {};
     const int next=doc["value"].get<int>();
-    saveError_=next!=transparency_&&!Save(file_,next);
-    if(!saveError_)transparency_=next;
+    const auto material=doc.value("material",material_);
+    saveError_=(next!=transparency_||material!=material_)&&!Save(file_,next,material);
+    if(!saveError_){transparency_=next;material_=material;}
     return State();
 }
 } // namespace lume::shell

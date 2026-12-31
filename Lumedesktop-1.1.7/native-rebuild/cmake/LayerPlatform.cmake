@@ -243,8 +243,6 @@ target_link_libraries(lume-ui-integrity PRIVATE bcrypt)
 lume_enable_native_warnings(lume-ui-integrity)
 
 add_library(lume-page-window STATIC
-  platform/windows/wallpaper/desktop_still.cpp
-  platform/windows/wallpaper/engine_frame.cpp
   platform/windows/webview_page_window.cpp
   platform/windows/webview_process_memory.cpp
 )
@@ -253,7 +251,7 @@ target_link_libraries(lume-page-window PRIVATE crypt32 advapi32 windowscodecs mf
 target_include_directories(lume-page-window SYSTEM PRIVATE "${LUME_WEBVIEW2_PACKAGE}/build/native/include")
 target_compile_definitions(lume-page-window PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_compile_definitions(lume-page-window PUBLIC _WIN32_WINNT=0x0A00 WINVER=0x0A00)
-target_link_libraries(lume-page-window PRIVATE lume-core lume-window-surface lume-widget-ui lume-ui-integrity lume-platform-windows user32 gdi32 ole32 shell32 uuid dwmapi psapi shcore)
+target_link_libraries(lume-page-window PRIVATE lume-core lume-window-surface lume-widget-ui lume-widget-material lume-ui-integrity lume-platform-windows user32 gdi32 ole32 shell32 uuid dwmapi psapi shcore)
 lume_enable_native_warnings(lume-page-window)
 
 add_library(lume-native-reminder STATIC

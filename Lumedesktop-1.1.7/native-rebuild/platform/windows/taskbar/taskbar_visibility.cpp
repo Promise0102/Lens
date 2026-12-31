@@ -1,4 +1,5 @@
 #include "platform/windows/taskbar/taskbar_visibility.h"
+#include <shellapi.h>
 
 namespace lume::platform::windows::taskbar_visibility {
 namespace {
@@ -33,7 +34,7 @@ bool Capture(HWND window, taskbar::Visibility& out) {
     }
     return true;
 }
-bool Hide(HWND window) {
+static bool Mask(HWND window) {
     if (!IsWindow(window)) return false;
     const auto style = GetWindowLongPtrW(window, GWL_EXSTYLE);
     const auto hiddenStyle = style | WS_EX_LAYERED | WS_EX_TRANSPARENT;
@@ -43,12 +44,15 @@ bool Hide(HWND window) {
     COLORREF key = 0; BYTE alpha = 255; DWORD flags = 0;
     if ((!GetLayeredWindowAttributes(window, &key, &alpha, &flags) || alpha != 0 || flags != LWA_ALPHA) &&
         !SetLayeredWindowAttributes(window, 0, 0, LWA_ALPHA)) return false;
-    if (!LooksHidden(window)) return false;
+    return LooksHidden(window);
+}
+bool Hide(HWND window) {
+    if(!Mask(window))return false;
     // Opacity and click-through prevent edge activation from revealing or
     // intercepting the desktop even before Explorer handles this async request.
     return !IsWindowVisible(window) || ShowWindowAsync(window, SW_HIDE) != FALSE;
 }
-bool Restore(HWND window, const taskbar::Visibility& original) {
+static bool RestoreStyle(HWND window, const taskbar::Visibility& original, bool restoreVisibility) {
     if (!IsWindow(window)) return false;
     constexpr LONG_PTR mask = WS_EX_LAYERED | WS_EX_TRANSPARENT;
     const auto style = GetWindowLongPtrW(window, GWL_EXSTYLE);
@@ -62,9 +66,60 @@ bool Restore(HWND window, const taskbar::Visibility& original) {
             flags != original.layeredFlags || ((flags & LWA_COLORKEY) && key != original.colorKey) ||
             ((flags & LWA_ALPHA) && alpha != original.alpha)) return false;
     }
-    if (!ShowWindowAsync(window, original.visible ? SW_SHOWNA : SW_HIDE)) return false;
+    if (restoreVisibility && !ShowWindowAsync(window, original.visible ? SW_SHOWNA : SW_HIDE)) return false;
     RemovePropW(window, OwnerMark);
     RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_FRAME);
+    return true;
+}
+bool Restore(HWND window, const taskbar::Visibility& original) {
+    return RestoreStyle(window,original,true);
+}
+static bool AutoHiding() {
+    APPBARDATA data{sizeof(data)};
+    return (SHAppBarMessage(ABM_GETSTATE,&data)&ABS_AUTOHIDE)!=0;
+}
+static bool ExplorerBar(HWND window,DWORD& process) {
+    DWORD shell=0;
+    GetWindowThreadProcessId(GetShellWindow(),&shell);
+    return shell&&GetWindowThreadProcessId(window,&process)&&process==shell;
+}
+bool OverflowGuard::Begin() {
+    if(bar_)return true;
+    const auto window=FindWindowW(L"Shell_TrayWnd",nullptr);
+    if(!window||!ExplorerBar(window,pid_)||!AutoHiding()||!IsWindowVisible(window)||
+       GetPropW(window,OwnerMark)||LooksHidden(window)||!Capture(window,before_))return false;
+    // Keep the native bar alive for UI Automation and Explorer's hide animation.
+    // Only mask the surface. Never alter ABM_SETSTATE or the user's preference.
+    bar_=window;
+    if(!Mask(bar_)){Release();return false;}
+    nextStateCheck_=GetTickCount64()+1000;
+    return true;
+}
+void OverflowGuard::Release() {
+    if(!bar_)return;
+    DWORD pid=0;
+    if(ExplorerBar(bar_,pid)&&pid==pid_&&GetPropW(bar_,OwnerMark)&&IsWindowVisible(bar_))
+        RestoreStyle(bar_,before_,false);
+    bar_=nullptr;
+}
+bool OverflowGuard::Poll(bool opening) {
+    if(!bar_)return false;
+    RECT r{};MONITORINFO mi{sizeof(mi)};POINT cursor{};
+    const auto now=GetTickCount64();
+    if(!IsWindowVisible(bar_)||!GetWindowRect(bar_,&r)||
+       !GetMonitorInfoW(MonitorFromWindow(bar_,MONITOR_DEFAULTTONEAREST),&mi)||
+       (now>=nextStateCheck_&&!AutoHiding())){
+        Release();return false;
+    }
+    if(now>=nextStateCheck_)nextStateCheck_=now+1000;
+    const auto& m=mi.rcMonitor;
+    RECT visible{};
+    const bool tucked=!IntersectRect(&visible,&r,&m)||visible.bottom-visible.top<=4||visible.right-visible.left<=4;
+    const bool horizontal=r.right-r.left>r.bottom-r.top;
+    const bool atEdge=GetCursorPos(&cursor)&&PtInRect(&m,cursor)&&(horizontal?
+        (r.top<(m.top+m.bottom)/2 ? cursor.y<m.top+2 : cursor.y>=m.bottom-2):
+        (r.left<(m.left+m.right)/2 ? cursor.x<m.left+2 : cursor.x>=m.right-2));
+    if(atEdge||(!opening&&tucked)){Release();return false;}
     return true;
 }
 int RepairOrphans() {

@@ -209,6 +209,15 @@ const positionLabels=edge=>verticalDock(edge)?[t('垂直位置','Vertical positi
   [t('水平位置','Horizontal position'),t('左偏移','Left offset'),t('右偏移','Right offset')];
 const edgeOffsetLabel=edge=>edge==='bottom'?t('距底部上移','Raise from bottom'):t('距屏幕边缘','Distance from edge');
 
+export function dockSummary(dock) {
+  const edge=dock.edge??'bottom';
+  const material=materials().find(([key])=>key===dock.material)?.[1];
+  const side=dockEdges().find(([key])=>key===edge)?.[1];
+  const [,start,end]=positionLabels(edge);
+  const alignment=dock.positionMode==='left'?start:dock.positionMode==='right'?end:t('居中','center');
+  return material+'  ·  '+side+t('',' ')+alignment;
+}
+
 const centerBusy=state=>['loading','saving'].includes(state.controlCenterStatus);
 const centerMaterial=state=>state.controlCenter?.material??'follow';
 function centerSummary(state) {

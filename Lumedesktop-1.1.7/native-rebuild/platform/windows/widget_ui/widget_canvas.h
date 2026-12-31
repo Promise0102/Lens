@@ -9,6 +9,7 @@ class LayeredSurface;
 struct WidgetRect { float x=0,y=0,width=0,height=0; };
 struct WidgetBitmap { unsigned width=0,height=0;std::vector<std::uint32_t> pixels; };
 enum class WidgetTextAlign { Left,Center,Right };
+enum class WidgetTypeface { Default, Serif, Mono, Rounded };
 enum class WidgetTextWeight { Light=300,Normal=400,Medium=500,Semibold=600,Bold=700 };
 // Transparent foreground only. Glass is owned by WidgetMaterialRuntime.
 // A live canvas retains its bitmap/brush and bounded text formats between draws;
@@ -30,6 +31,8 @@ public:
               float alpha=1,bool semibold=false,WidgetTextAlign align=WidgetTextAlign::Left);
     void Text(const std::wstring&,WidgetRect,float size,std::uint32_t rgb,
               float alpha,WidgetTextWeight,WidgetTextAlign align=WidgetTextAlign::Left);
+    void TypefaceText(const std::wstring&,WidgetRect,float size,std::uint32_t rgb,float alpha,
+                      WidgetTextWeight,WidgetTextAlign,WidgetTypeface);
     // An explicit print face for paper-style widgets; ordinary UI text keeps
     // the existing font policy and format/measurement caches.
     void SerifText(const std::wstring&,WidgetRect,float size,std::uint32_t rgb,

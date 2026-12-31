@@ -289,3 +289,16 @@
 .NotesConflict { display:flex; flex-wrap:wrap; align-items:center; gap:6px; padding:8px 18px; font-size:12px; background:var(--notes-field); }
 .NotesConflict[hidden] { display:none; }
 .NotesConflict button { border:1px solid var(--notes-line); background:var(--notes-active); border-radius:5px; padding:4px 7px; }
+@keyframes notes-reveal { from { opacity: .25; translate: 0 4px; } }
+@media (prefers-reduced-motion: no-preference) {
+  .NotesRoot button, .NotesWindowClose, [data-notes-saved], .NotesRoot input {
+    transition: opacity 120ms ease-out, color 120ms ease-out, background-color 140ms ease-out,
+      border-color 140ms ease-out, box-shadow 140ms ease-out;
+  }
+  .NotesConfirm, .NotesConflict, .NotesFormula, .NotesBlank, .NotesStickyHeader button {
+    animation: notes-reveal 150ms cubic-bezier(.2,.8,.2,1);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .NotesRoot * { transition: none !important; animation: none !important; }
+}

@@ -28,7 +28,13 @@ public:
     // Material submenu adds "无材质" (command 7) for a Dock without glass.
     static UINT ShowDock(HWND owner, POINT position, bool frosted, bool none = false, bool startPinned = true, bool acrylicAvailable = false, bool acrylic = false);
     // Dynamic island: 8/9 material, 7 none, 11 settings, 12 countdown edit, 1 close.
-    static UINT ShowIsland(HWND owner, POINT position, bool frosted, bool none, bool editCountdown, bool acrylicAvailable = false, bool acrylic = false);
+    struct StyleChoices {
+        std::wstring title;
+        UINT firstCommand,selected;
+        std::vector<std::wstring> labels;
+    };
+    static UINT ShowIsland(HWND owner, POINT position, bool frosted, bool none, bool editCountdown,
+                           bool acrylicAvailable=false, bool acrylic=false, const std::vector<StyleChoices>& styles={});
     // Dock or launchpad item: 20 pin, 21 unpin, 22 open location, 23 remove from launchpad.
     static UINT ShowDockItem(HWND owner, POINT position, bool pinned, bool removable,
                              bool inCollection = false, bool dockActions = false, bool frosted = false, bool none = false,

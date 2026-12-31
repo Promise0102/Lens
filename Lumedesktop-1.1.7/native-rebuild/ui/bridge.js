@@ -320,7 +320,10 @@ export function validHostMessage(m) {
   if (m.type === 'dock-state') return validDockState(m);
   if (m.type === 'middleClose-state') return exactKeys(m,['version','type','enabled','error']) &&
     typeof m.enabled === 'boolean' && ['','save','runtime'].includes(m.error);
-  if (m.type === 'home-backdrop-state') return exactKeys(m,['version','type','transparency','error']) &&
+  if (m.type === 'bongoCat-state') return exactKeys(m,['version','type','enabled','running','error']) &&
+    typeof m.enabled==='boolean' && typeof m.running==='boolean' && ['','missing','runtime','save'].includes(m.error);
+  if (m.type === 'home-backdrop-state') return exactKeys(m,['version','type','transparency','error'],['material']) &&
+    (!Object.hasOwn(m,'material')||materials.includes(m.material)) &&
     integerIn(m.transparency,0,100) && ['','save'].includes(m.error);
   if (m.type === 'system-glass-state') {
     // Older hosts paired Search with Start and Quick Settings with Notifications.
@@ -363,7 +366,7 @@ export function validHostMessage(m) {
   if (m.type === "navigate") return m.page === "applicationSettings"
     ? exactKeys(m,["version","type","page","section"]) && ["general","performance","autostart","diagnostics"].includes(m.section)
     : m.page==='dynamicIsland'?exactKeys(m,['version','type','page'],['section'])&&
-      (!Object.hasOwn(m,'section')||m.section==='notifications'||m.section==='lyrics'||islandStyleWidgets.includes(m.section))
+      (!Object.hasOwn(m,'section')||m.section==='notifications'||m.section==='lyrics'||m.section==='time'||islandStyleWidgets.includes(m.section))
     : m.page==='radial'?exactKeys(m,['version','type','page'],['section'])&&
       (!Object.hasOwn(m,'section')||m.section==='shortcut')
     : m.page==="music"&&m.section==="desktop"?exactKeys(m,["version","type","page","section"])
@@ -556,7 +559,8 @@ export function createBridge(webview = globalThis.window?.chrome?.webview) {
         linkActions.includes(name)&&exactKeys(data,[]));
       if (scope==='homeBackdrop') return postScoped(scope,action,fields,(name,data)=>
         name==='snapshot' ? exactKeys(data,[]) :
-          name==='set' && exactKeys(data,['value']) && integerIn(data.value,0,100));
+          name==='set' && exactKeys(data,['value'],['material']) && integerIn(data.value,0,100) &&
+          (!Object.hasOwn(data,'material')||materials.includes(data.material)));
       if (scope==='systemGlass') return postScoped(scope,action,fields,(name,data)=>
         name==='set' ? exactKeys(data,['key','value']) &&
           (data.key==='material' ? integerIn(data.value,2,4) :
@@ -567,6 +571,8 @@ export function createBridge(webview = globalThis.window?.chrome?.webview) {
           : ['snapshot','reset','zen'].includes(name) && exactKeys(data,[]));
       if (scope === 'controlCenter') return postScoped(scope,action,fields,(name,data)=>
         exactKeys(data,[]) && (['follow','snapshot'].includes(name) || materials.includes(name)));
+      if (scope==='bongoCat') return postScoped(scope,action,fields,(name,data)=>
+        exactKeys(data,[]) && ['snapshot','enable','disable'].includes(name));
       if (scope !== 'mifi' && scope !== 'middleClose') return false;
       if (scope==='mifi' && action==='material') return postScoped(scope,action,fields,(_,data)=>
         exactKeys(data,['value']) && materials.includes(data.value));
@@ -652,7 +658,7 @@ export function createBridge(webview = globalThis.window?.chrome?.webview) {
       }
       const allowed =
         (kind === 'dynamicIsland' && ((parts.length===2 && ['reset','resetAppearance','expand','collapse','focus','stopFocus'].includes(action)) ||
-          (parts.length===3 && ((['enabled','locked','hideFullscreen','topmost','hover','autoHide','autoPopupEnabled'].includes(action) && typeof value==='boolean') ||
+          (parts.length===3 && ((['enabled','locked','hideFullscreen','topmost','hover','autoHide','autoPopupEnabled','compactTimeEnabled'].includes(action) && typeof value==='boolean') ||
             (action==='size' && ['small','standard','large'].includes(value)) ||
             (action==='shape' && ['standard','capsule'].includes(value)) ||
             (action==='preview' && ['compact','expanded','stop'].includes(value)) ||
@@ -661,6 +667,7 @@ export function createBridge(webview = globalThis.window?.chrome?.webview) {
             (action==='hoverDelayMs' && integerIn(value,100,1000)) ||
             (action==='expandedLayout' && validExpandedLayout(value)) ||
             (action==='countdownDate' && integerIn(value,0,2932896)) ||
+            (['compactFace','compactTimeFont'].includes(action) && integerIn(value,0,6)) ||
             (action==='clockStyle' && ['simple','progress','digital','date','flip','pixel'].includes(value)) ||
             (action==='calendarStyle' && ['default','chinese-almanac'].includes(value)) ||
             (action==='countdownStyle' && ['standard','violet'].includes(value)) ||

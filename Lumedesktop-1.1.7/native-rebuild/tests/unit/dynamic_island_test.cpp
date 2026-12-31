@@ -1,5 +1,6 @@
 #include "apps/shell/dynamic_island_session.h"
 #include "platform/windows/dynamic_island/island_window.h"
+#include "platform/windows/dynamic_island/reset_radar_view.h"
 #include "platform/windows/widget_ui/window_layer_policy.h"
 #include "platform/windows/dynamic_island/island_preview.h"
 #include "platform/windows/dynamic_island/notification_icon.h"
@@ -316,6 +317,26 @@ void CheckAnimationSettings(){
     }
     window.Stop();
 }
+void CheckRadarRefresh(){
+    namespace radar=platform::windows::radar;
+    for(const float w:{280.f,378.f,radar::Width}){
+        const float x=w-16-radar::RefreshWidth(w)/2;
+        radar::Snapshot state;
+        radar::SetTestSnapshot(&state);
+        Check(radar::Hit(x,43,w)==radar::RefreshHit&&radar::Interactive(radar::RefreshHit),"manual refresh target");
+        Check(radar::Hit(x,65,w)==radar::FirstRow&&radar::Hit(x,140,w)==radar::FirstRow+1,"refresh leaves source links intact");
+        for(int i=0;i<static_cast<int>(radar::Intervals.size());++i)
+            Check(radar::Hit(radar::IntervalLeft(w)+(i+.5f)*radar::IntervalStep(w),219,w)==radar::FirstChoice+i,
+                  "interval controls stay separate from refresh");
+        state.loading=true;
+        radar::SetTestSnapshot(&state);
+        Check(!radar::Interactive(radar::Hit(x,43,w)),"refresh is disabled during a request");
+        state.loading=false;state.rateLimited=true;
+        radar::SetTestSnapshot(&state);
+        Check(!radar::Interactive(radar::Hit(x,43,w)),"refresh respects server backoff");
+        radar::SetTestSnapshot(nullptr);
+    }
+}
 void CheckExpandedWidgets(){
     using namespace platform::windows;
     using W=dynamic_island::ExpandedWidget;
@@ -573,6 +594,71 @@ void CheckExpandedWidgets(){
             {"leftWidget","temperatureRange"},{"rightWidget","lunar"},{"size","large"},{"shape","standard"},
             {"material","none"},{"topmost",true},{"hideFullscreen",false},{"autoHide",false},{"hoverExpand",true},
             {"hoverDelayMs",700},{"animationSpeed","fast"},{"bounce","subtle"}};
+        for(const auto* key:{L"compactFace",L"compactTimeFont"}){
+            const auto prefix=std::wstring(L"v1|dynamicIsland|")+key+L"|";
+            for(const auto* invalid:{L"",L"7",L"00",L"06",L"-1",L"2.5",L"2|3"})
+                Check(ui::ParsePageCommand(prefix+invalid)==PageCommand::Invalid,"reject invalid compact style");
+        }
+        {
+            const auto off=ui::ParsePageJson(L"\"v1|dynamicIsland|compactTimeEnabled|false\"");
+            const auto on=ui::ParsePageJson(L"\"v1|dynamicIsland|compactTimeEnabled|true\"");
+            Check(off==PageCommand::IslandCompactTimeOff&&on==PageCommand::IslandCompactTimeOn,
+                  "compact clock uses explicit boolean commands");
+            for(const auto* invalid:{L"",L"1",L"0",L"False",L"true ",L"true|false"})
+                Check(ui::ParsePageCommand(std::wstring(L"v1|dynamicIsland|compactTimeEnabled|")+invalid)==PageCommand::Invalid,
+                      "compact clock rejects non-boolean input");
+            Files switchFiles;
+            auto selected=legacy;
+            selected["compactFace"]=3;selected["compactTimeFont"]=5;
+            switchFiles.values[path]=selected.dump();
+            shell::DynamicIslandSession session(GetModuleHandleW(nullptr),styleOptions,&switchFiles);
+            Check(session.Restore()&&State(session)["compactTimeEnabled"]==true&&switchFiles.values[path]==selected.dump(),
+                  "existing styles stay enabled without a migration write");
+            session.HandlePage(off);
+            const auto saved=switchFiles.values[path];
+            shell::DynamicIslandSession restarted(GetModuleHandleW(nullptr),styleOptions,&switchFiles);
+            Check(restarted.Restore()&&State(restarted)["compactTimeEnabled"]==false,"restore disabled compact clock");
+            switchFiles.fail=true;
+            const auto failed=nlohmann::json::parse(*restarted.HandlePage(on));
+            Check(!failed["saved"]&&failed["compactTimeEnabled"]==false&&switchFiles.values[path]==saved,
+                  "failed compact clock save leaves the switch off");
+            switchFiles.fail=false;
+            const auto restored=nlohmann::json::parse(*restarted.HandlePage(on));
+            Check(restored["saved"]&&restored["compactTimeEnabled"]==true&&restored["compactFace"]==3&&
+                  restored["compactTimeFont"]==5,"re-enabling the compact clock restores the original styles");
+            for(const auto reset:{PageCommand::IslandResetAppearance,PageCommand::IslandReset}){
+                restarted.HandlePage(off);restarted.HandlePage(reset);
+                Check(State(restarted)["compactTimeEnabled"]==true,"reset enables the compact clock");
+            }
+        }
+        {
+            Files compactFiles;
+            compactFiles.values[path]=legacy.dump();
+            shell::DynamicIslandSession session(GetModuleHandleW(nullptr),styleOptions,&compactFiles);
+            Check(session.Restore()&&State(session)["compactFace"]==0&&State(session)["compactTimeFont"]==0,
+                  "older settings use default face and font");
+            for(int i=0;i<6;++i){
+                session.HandlePage(ui::ParsePageCommand(L"v1|dynamicIsland|compactFace|"+std::to_wstring(i)));
+                session.HandlePage(ui::ParsePageCommand(L"v1|dynamicIsland|compactTimeFont|"+std::to_wstring(5-i)));
+                const auto state=State(session);
+                Check(state["compactFace"]==i&&state["compactTimeFont"]==5-i&&state["clockStyle"]=="simple",
+                      "compact controls are independent of each other and the expanded clock");
+            }
+            const auto hideClock=ui::ParsePageCommand(L"v1|dynamicIsland|compactTimeFont|6");
+            const auto hideFace=ui::ParsePageCommand(L"v1|dynamicIsland|compactFace|6");
+            session.HandlePage(hideClock);
+            Check(State(session)["compactFace"]==5&&State(session)["compactTimeFont"]==6,"hide the clock only");
+            session.HandlePage(hideFace);
+            Check(State(session)["compactFace"]==6&&State(session)["compactTimeFont"]==6,"hide both compact components");
+            shell::DynamicIslandSession restarted(GetModuleHandleW(nullptr),styleOptions,&compactFiles);
+            Check(restarted.Restore()&&State(restarted)["compactFace"]==6&&State(restarted)["compactTimeFont"]==6,
+                  "restore both hidden compact components");
+            session.HandlePage(PageCommand::IslandCompactTimeFontFirst);
+            Check(State(session)["compactFace"]==6&&State(session)["compactTimeFont"]==0,"show just the clock");
+            compactFiles.fail=true;
+            const auto failed=nlohmann::json::parse(*session.HandlePage(PageCommand::IslandCompactFaceFirst));
+            Check(!failed["saved"]&&failed["compactFace"]==6,"failed compact style write retains hidden face");
+        }
         styleFiles.values[path]=legacy.dump();
         {
             shell::DynamicIslandSession session(GetModuleHandleW(nullptr),styleOptions,&styleFiles);
@@ -1701,6 +1787,7 @@ void Scenario(){
     CheckNotificationSurface();
     CheckVoiceNotificationSurface();
     CheckAnimationSettings();
+    CheckRadarRefresh();
     CheckExpandedWidgets();
     CheckClockRendering();
     CheckPerformanceRendering();
@@ -1801,7 +1888,7 @@ void Scenario(){
         session.Update(media);const HWND hwnd=session.Handle();
         Pump(900);Check(IsWindowVisible(hwnd),"playback keeps the island visible");
         RECT r{};GetClientRect(hwnd,&r);const int dpi=static_cast<int>(GetDpiForWindow(hwnd));
-        Check(r.right==IslandPx(236,dpi)&&r.bottom==IslandPx(34,dpi),"compact capsule settles at the enlarged standard size");
+        Check(r.right==IslandPx(196,dpi)&&r.bottom==IslandPx(34,dpi),"compact capsule settles at the fixed face and clock size");
         {
             const auto left=static_cast<PageCommand>(static_cast<int>(PageCommand::IslandLeftWidgetFirst)+20);
             const auto right=static_cast<PageCommand>(static_cast<int>(PageCommand::IslandRightWidgetFirst)+1);
@@ -1827,7 +1914,7 @@ void Scenario(){
                     "preview progress is a measured fraction");
             }
             session.ReleasePreview();Pump(900);Check(!weatherActive,"hidden compact choices do not retain the shared weather source");
-            GetClientRect(session.Handle(),&r);Check(r.right==IslandPx(236,dpi)&&r.bottom==IslandPx(34,dpi),
+            GetClientRect(session.Handle(),&r);Check(r.right==IslandPx(196,dpi)&&r.bottom==IslandPx(34,dpi),
                 "retired compact choices preserve the normal playback capsule instead of widening it for readouts");
         }
         Click(hwnd,100,15);Pump(900);
@@ -2204,24 +2291,59 @@ void Scenario(){
             const int dpi=static_cast<int>(GetDpiForWindow(window.Handle()));
             const auto px=[&](int dip){return IslandPx(dip,dpi);};
             const auto frame=window.Frame();
-            int minX=frame.width,minY=frame.height,maxX=0,maxY=0,count=0;
-            for(unsigned y=0;y<frame.height;++y)for(unsigned x=0;x<frame.width;++x){
-                const auto p=frame.pixels[static_cast<std::size_t>(y)*frame.width+x];
-                if(x<static_cast<unsigned>(px(100))&&((p>>8)&255)>180&&((p>>16)&255)<80&&(p&255)<80){
-                    minX=std::min(minX,static_cast<int>(x));maxX=std::max(maxX,static_cast<int>(x));
-                    minY=std::min(minY,static_cast<int>(y));maxY=std::max(maxY,static_cast<int>(y));++count;
+            // Check the interior of the attached shape, away from both shoulders.
+            const auto checkStatus=[&](const WidgetBitmap& pixels) {
+                int face=0,dial=0,time=0,artwork=0;
+                Check(pixels.width>=static_cast<unsigned>(px(196))&&pixels.height>=static_cast<unsigned>(px(34)),
+                      "compact status fits inside the returned frame");
+                for(int y=px(5);y<px(29);++y)for(int x=px(12);x<px(184);++x){
+                    const auto p=pixels.pixels[static_cast<std::size_t>(y)*pixels.width+x];
+                    const auto red=(p>>16)&255,green=(p>>8)&255,blue=p&255;
+                    if(green>180&&red<80&&blue<80)++artwork;
+                    if(red<105||green<82||blue<105)continue;
+                    if(x<px(84))++face;
+                    else if(x<px(111))++dial;
+                    else if(x>px(119))++time;
                 }
-            }
-            Check(minX>=px(16)&&count>px(20)*px(20)&&count>=(maxX-minX+1)*(maxY-minY+1)*.96,
-                  "standard compact artwork remains a complete rectangle inside the shoulders");
-            SaveFrame(frame,L"shape-standard-artwork.png");
+                Check(!artwork&&face>24&&dial>14&&time>50,
+                      "face, analog dial and seconds replace compact artwork and spectrum");
+            };
+            const auto checkSize=[&](int width,int height) {
+                RECT bounds{};GetClientRect(window.Handle(),&bounds);
+                Check(bounds.right==px(width)&&bounds.bottom==px(height),
+                      "compact size follows playback and independent face and time visibility");
+            };
+            checkSize(304,64);
+            Check(frame.width>static_cast<unsigned>(px(38))&&frame.height>static_cast<unsigned>(px(32)),
+                  "compact artwork is inside the playback frame");
+            const auto cover=frame.pixels[static_cast<std::size_t>(px(32))*frame.width+px(38)];
+            Check(((cover>>8)&255)>180&&((cover>>16)&255)<80&&(cover&255)<80,
+                  "the playing track shows its green cover on the left");
+            SaveFrame(frame,L"shape-standard-playing.png");
             playing.playing=false;window.Update({playing,L"",L"",0,false,false,false});window.Settle();
-            const auto paused=window.Frame();int barPixels=0;
-            for(int y=px(6);y<px(28);++y){
-                const auto p=paused.pixels[static_cast<std::size_t>(y)*paused.width+px(199)];
-                if(((p>>8)&255)>90&&((p>>8)&255)>((p>>16)&255)+40)++barPixels;
+            checkSize(196,34);
+            checkStatus(window.Frame());
+            for(unsigned i=0;i<static_cast<unsigned>(IslandFace::None);++i){
+                auto option=display;
+                option.face=static_cast<IslandFace>(i);
+                Check(window.SetDisplay(option),"compact option applies");window.Settle();checkStatus(window.Frame());
             }
-            Check(barPixels>=px(6),"standard paused spectrum retains upright bars instead of corner dots");
+            for(unsigned i=0;i<static_cast<unsigned>(IslandTimeFont::None);++i){
+                auto option=display;
+                option.timeFont=static_cast<IslandTimeFont>(i);
+                Check(window.SetDisplay(option),"compact option applies");window.Settle();checkStatus(window.Frame());
+            }
+            for(bool hideFace:{false,true})for(bool hideTime:{false,true}){
+                auto option=display;
+                if(hideFace)option.face=IslandFace::None;
+                if(hideTime)option.timeFont=IslandTimeFont::None;
+                Check(window.SetDisplay(option),"change compact visibility");window.Settle();
+                checkSize(hideFace?(hideTime?64:128):(hideTime?100:196),34);
+            }
+            Check(window.SetDisplay(display),"restore compact options");window.Settle();
+            checkSize(196,34);
+            const auto paused=window.Frame();
+            checkStatus(paused);
             SaveFrame(paused,L"shape-standard-paused.png");
             IslandPreviewRenderer renderer;
             wchar_t samplePath[32768]{};
@@ -2239,17 +2361,25 @@ void Scenario(){
                 window.SetDisplay(choice);window.Settle();
                 const float scale=size==IslandSize::Small?.86f:size==IslandSize::Large?1.4f:1.2f;
                 RECT bounds{};GetClientRect(window.Handle(),&bounds);
-                Check(bounds.right==IslandPx(236,dpi,scale)&&bounds.bottom==IslandPx(34,dpi,scale),
-                      "both shapes scale artwork, text and native bounds together at every size");
+                Check(bounds.right==IslandPx(196,dpi,scale)&&bounds.bottom==IslandPx(34,dpi,scale),
+                      "both shapes scale face, clock and native bounds together at every size");
                 const auto preview=window.Preview(choice,false);
-                Check(preview.width==PreviewPx(236,scale)&&preview.height==PreviewPx(34,scale),
+                Check(preview.width==PreviewPx(196,scale)&&preview.height==PreviewPx(34,scale),
                       "native preview uses the same enlarged size as the desktop island");
                 Check(window.Handle()==same&&!window.Expanded(),"preview never changes live HWND or expansion");
                 Check(preview.width>0&&preview.height>0,"offscreen native foreground exists");
                 auto changed=playing;changed.title=L"Different desktop song";changed.artist=L"Different artist";changed.artwork.clear();changed.position=90;
                 window.Update({changed,L"",L"",0,false,false,false});
                 const auto afterMedia=window.Preview(choice,false);
-                Check(preview.pixels.pixels==afterMedia.pixels.pixels,"sample preview is independent of desktop media and lyrics");
+                Check(preview.width==afterMedia.width&&preview.height==afterMedia.height,
+                      "sample geometry is independent of desktop media");
+                // The face and clock can change between frames. The gap must stay clear.
+                for(unsigned y=PreviewPx(8,scale);y<PreviewPx(26,scale);++y){
+                    const auto start=static_cast<std::size_t>(y)*preview.width+PreviewPx(81,scale);
+                    const auto end=start+PreviewPx(6,scale);
+                    Check(std::all_of(afterMedia.pixels.pixels.begin()+start,afterMedia.pixels.pixels.begin()+end,
+                            [](std::uint32_t pixel){return (pixel&0x00ffffff)==0;}),"face and clock have no separator");
+                }
                 window.Update({playing,L"",L"",0,false,false,false});
                 const auto scene=renderer.Render(preview,choice,{});
                 Check(scene.width==960&&scene.height==300,"shared material shader produces a complete native preview scene");

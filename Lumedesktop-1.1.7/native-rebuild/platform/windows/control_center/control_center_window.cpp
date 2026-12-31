@@ -1,6 +1,7 @@
 #include "platform/windows/material/acrylic_background.h"
 #include "platform/windows/control_center/control_center_window.h"
 #include "platform/windows/dock/dock_popup_bounds.h"
+#include "platform/windows/dock/dock_spring.h"
 #include "platform/windows/control_center/system_controls.h"
 #include "platform/windows/control_center/network_controls.h"
 #include "platform/windows/control_center/panel_worker.h"
@@ -33,7 +34,7 @@ constexpr wchar_t kClass[]=L"LumeControlCenter", kPasswordClass[]=L"LumeControlC
 constexpr UINT kState=WM_APP+0x6f6, kAction=WM_APP+0x6f8,kDismiss=WM_APP+0x6f9;
 constexpr UINT kBluetoothState=WM_APP+0x6fb;
 constexpr UINT_PTR kRefreshTimer=1,kContactTimer=2,kMaterialStartTimer=3,kPowerTimer=4;
-constexpr UINT_PTR kBrightnessCheck=5;
+constexpr UINT_PTR kBrightnessCheck=5,kMotionTimer=6;
 constexpr int kWidth=372,kHeight=380,kGap=12;
 constexpr float kCornerRadius=22.f;
 // The Dock and its settings page share one UI thread. Keep this separate
@@ -246,6 +247,7 @@ struct ControlCenterWindow::Impl : std::enable_shared_from_this<Impl> {
     inline static thread_local std::weak_ptr<Impl> visibleCenter;
     bool closing=false,shown=false,fresh=false,haveState=false,en=false,solidFallback=false;
     int pressed=-1,focus=-1,scroll=0,pickerScroll=0;
+    int reservedRows=0;
     bool linkExternal=false;
     std::uint64_t topology=0,lastScanTopology=0;
     int scrollRemainder=0;
@@ -254,6 +256,16 @@ struct ControlCenterWindow::Impl : std::enable_shared_from_this<Impl> {
     std::string page,picker,dragging,passwordSsid;
     ULONGLONG lastFullRead=0;
     float opacity=1;
+    // Only active while entering, leaving or changing a control. Use the same
+    // opacity for the layered-window and native glass paths.
+    double motionAt=0;
+    bool retiring=false;
+    float slide=0, pickerLift=0, hoverInk=0;
+    int hoverTarget=-1;
+    WidgetRect hoverBounds{};
+    std::string hoverKey;
+    std::string switching;
+    float tileMix=1;
     POINT cursor{};
     WidgetBitmap lastFrame;
     bool inputMaskReady=false;
@@ -334,7 +346,7 @@ struct ControlCenterWindow::Impl : std::enable_shared_from_this<Impl> {
            !(completion&&power.loading)) Render();
     }
     bool Prewarm(){if(!window||closing)return false;if(!haveState&&!workerGeneration)ReadState();return true;}
-    void Dismiss(){POINT point{};lastDismiss=GetCursorPos(&point)&&PtInRect(&anchor,point)?GetTickCount64():0;Close();}
+    void Dismiss(){POINT point{};lastDismiss=GetCursorPos(&point)&&PtInRect(&anchor,point)?GetTickCount64():0;Close(true);}
 
     std::wstring T(const wchar_t* zh,const wchar_t* translated)const{return en?translated:zh;}
     unsigned Dpi()const{return window?GetDpiForWindow(window):GetDpiForSystem();}
@@ -375,7 +387,7 @@ struct ControlCenterWindow::Impl : std::enable_shared_from_this<Impl> {
     void Push(std::string key,Json value){
         if(!shown||!workerGeneration)return;
         if(bluetoothWorker&&(key=="pair"||key=="retry-devices")){ReadBluetooth(std::move(key),std::move(value));return;}
-        if(key=="volume"||key=="brightness"||key=="mute"||key=="wifi"||key=="bluetooth"||key=="airplane")
+        if(key=="volume"||key=="brightness"||key=="mute")
             pending[key]={value,GetTickCount64()+2500};
         if(key=="bluetooth")StopBluetooth();
         worker->Push(workerGeneration,{std::move(key),std::move(value)});
@@ -394,7 +406,7 @@ struct ControlCenterWindow::Impl : std::enable_shared_from_this<Impl> {
         SetWindowPos(window,HWND_TOPMOST,origin.x,origin.y,width,height,SWP_NOACTIVATE);
     }
     bool UpdateMaterial(){
-        if(!window||closing||!shown||!UseGlass()||lastFrame.pixels.empty())return false;
+        if(!window||closing||(!shown&&!retiring)||!UseGlass()||lastFrame.pixels.empty())return false;
         LumeMaterialParameters parameters{};parameters.size=sizeof(parameters);parameters.owner=window;
         parameters.frosted=look==Material::Frosted;parameters.opticalProfile=look==Material::Frosted?1u:3u;
         parameters.studioScope=AppearanceScope();
@@ -407,6 +419,7 @@ struct ControlCenterWindow::Impl : std::enable_shared_from_this<Impl> {
         return material.State()==WidgetMaterialState::Detached?material.Attach(parameters):material.Update(parameters);
     }
     int HitAt(float x,float y)const{
+        y-=slide;
         for(std::size_t i=hits.size();i>0;--i){const auto& h=hits[i-1];if(x>=h.rect.x&&y>=h.rect.y&&x<h.rect.x+h.rect.width&&y<h.rect.y+h.rect.height)return static_cast<int>(i-1);}
         return -1;
     }
@@ -441,7 +454,10 @@ struct ControlCenterWindow::Impl : std::enable_shared_from_this<Impl> {
     }
     void Tile(float x,float y,const std::string& key,const std::wstring& title,const std::wstring& subtitle,bool detail){
         const bool available=Available(key.c_str()),on=On(key);const float alpha=available?1.f:.45f;
-        if(on&&available)canvas->Rounded({x,y,165,72},18,Accent());else Panel({x,y,165,72},18);
+        const float mix=switching==key?tileMix:1.f;
+        const float accent=available?(on?mix:1.f-mix):0.f;
+        if(accent<1)Panel({x,y,165,72},18);
+        if(accent>0)canvas->Rounded({x,y,165,72},18,Accent(),accent);
         canvas->Ellipse({x+12,y+19,34,34},0xffffff,.10f*alpha);Glyph(key,x+19,y+26,alpha);
         Text(title,{x+56,y+14,detail?70.f:100.f,24},13.5f,alpha,true);
         Text(subtitle,{x+56,y+41,detail?70.f:100.f,18},11.5f,alpha*.68f);
@@ -492,7 +508,7 @@ struct ControlCenterWindow::Impl : std::enable_shared_from_this<Impl> {
         if(!picker.empty()){
             const auto& choices=outputs;
             const auto maximum=std::min(8,static_cast<int>((bottom-12)/36));
-            const auto count=std::min<std::size_t>(choices.size(),maximum);pickerScroll=std::clamp(pickerScroll,0,std::max(0,static_cast<int>(choices.size())-maximum));const float y=bottom-4-static_cast<float>(count)*36;
+            const auto count=std::min<std::size_t>(choices.size(),maximum);pickerScroll=std::clamp(pickerScroll,0,std::max(0,static_cast<int>(choices.size())-maximum));const float y=bottom-4-static_cast<float>(count)*36+pickerLift;
             canvas->Rounded({20,y-4,332,static_cast<float>(count)*36+8},14,0x2a2a30);
             for(std::size_t i=0;i<count;++i){const auto& choice=choices[i+static_cast<std::size_t>(pickerScroll)];Button({24,y+i*36.f,324,34},Wide(choice.value("name",std::string{})),picker,choice.value("id",std::string{}));}
         }
@@ -538,6 +554,10 @@ struct ControlCenterWindow::Impl : std::enable_shared_from_this<Impl> {
     }
     void ChangePage(std::string target){
         StopBluetooth();
+        hoverTarget=-1;hoverInk=pickerLift=0;switching.clear();
+        // Move along Y only. A slider's X and value stay fixed even if
+        // the pointer lands before the page has settled.
+        slide=StartMotion()?(target.empty()?-6.f:6.f):0.f;
         page=std::move(target);picker.clear();scroll=0;settingsFailed=false;
         pressed=focus=-1;pressedTarget.reset();Push("view",page);ReadBluetooth();
         Place();SyncCorners();
@@ -549,7 +569,16 @@ struct ControlCenterWindow::Impl : std::enable_shared_from_this<Impl> {
         const auto radius=Radius();
         if(look==Material::Acrylic) PaintAcrylic(*canvas,window,AppearanceScope(),{0,0,width,height},radius);
         else canvas->Rounded({0,0,width,height},radius,UseGlass()?0x000000:0x1e1e22,UseGlass()?.004f:1.f);
+        canvas->Offset(0,slide);
         hits.clear();if(page.empty())Main();else if(page=="accessories")PowerDetails(height);else if(page=="brightness")BrightnessDetails(height);else Details(height);
+        if(hoverInk>0 && picker.empty()) {
+            if(hoverTarget>=0){
+                const auto index=static_cast<std::size_t>(hoverTarget);
+                if(index>=hits.size()||!hits[index].enabled||hits[index].key!=hoverKey){hoverTarget=-1;hoverInk=0;}
+                else hoverBounds=hits[index].rect;
+            }
+            if(hoverInk>0)canvas->Rounded(hoverBounds,9,0xffffff,.085f*hoverInk);
+        }
         if(focus>=0&&static_cast<std::size_t>(focus)<hits.size()){const auto r=hits[static_cast<std::size_t>(focus)].rect;canvas->Line(r.x,r.y+r.height-2,r.x+r.width,r.y+r.height-2,0x8ea5ff,1,2);}
         if(!canvas->Finish(lastFrame))return false;
         if(UseGlass()){
@@ -632,6 +661,7 @@ struct ControlCenterWindow::Impl : std::enable_shared_from_this<Impl> {
     }
     void ReceiveSnapshot(Json value){
         const auto before=PanelHeight();
+        reservedRows=0;
         // A slow read begun before a cable change must not resurrect an
         // old row. Preserve the other controls while a fresh scan is queued.
         if(value.contains("brightnessTopology")&&value["brightnessTopology"]!=topology)
@@ -645,6 +675,12 @@ struct ControlCenterWindow::Impl : std::enable_shared_from_this<Impl> {
                 dragging.clear();if(GetCapture()==window)ReleaseCapture();
             }
             if(page=="brightness"||page.empty()){focus=pressed=-1;pressedTarget.reset();}
+        }
+        // A requested radio change can be rejected. Only animate a confirmed change.
+        if(shown&&fresh&&page.empty())for(const auto key:{"wifi","bluetooth","airplane"}){
+            const auto item=value.find(key);
+            if(Available(key)&&item!=value.end()&&item->is_object()&&item->value("available",false)&&
+               item->value("on",false)!=On(key)&&StartMotion()){switching=key;tileMix=.22f;}
         }
         state=std::move(value);fresh=haveState=true;
         for(auto it=pending.begin();it!=pending.end();){
@@ -720,7 +756,8 @@ struct ControlCenterWindow::Impl : std::enable_shared_from_this<Impl> {
             state["brightness"]["display"]=id;Push("display",id);
         }
         else if(key=="battery-refresh"){ReadAccessoryPower(true);return;}
-        else if(key=="picker"){const auto next=hit.value.get<std::string>();picker=picker==next?"":next;pickerScroll=0;}
+        else if(key=="picker"){const auto next=hit.value.get<std::string>();picker=picker==next?"":next;pickerScroll=0;
+            pickerLift=!picker.empty()&&StartMotion()?5.f:0.f;}
         else if(key=="settings"){
             const auto target=hit.value.get<std::string>();const auto uri=SettingsUri(target);if(!uri)return;
             const bool noWifi=(target=="wifi"||target=="wifi-more")&&fresh&&!Available("wifi")&&state.value("wifiAdapter",true)==false;
@@ -749,22 +786,87 @@ struct ControlCenterWindow::Impl : std::enable_shared_from_this<Impl> {
         SyncCorners();
         if(Render())StartMaterialTimers();else Close();
     }
-    void Close(){
-        if(!window||closing)return;shown=false;StopWatchingOutside();ShowWindow(window,SW_HIDE);
+    bool StartMotion(){
+        BOOL enabled=TRUE;
+        if(!SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&enabled,0)||!enabled)return false;
+        if(!motionAt){
+            if(!SetTimer(window,kMotionTimer,12,nullptr))return false;
+            motionAt=AnimationSeconds();
+        }
+        return true;
+    }
+    void Hover(int index){
+        if(index>=0&&!hits[static_cast<std::size_t>(index)].enabled)index=-1;
+        if(index==hoverTarget)return;
+        hoverTarget=index;
+        if(index>=0){
+            hoverBounds=hits[static_cast<std::size_t>(index)].rect;
+            hoverKey=hits[static_cast<std::size_t>(index)].key;
+            TRACKMOUSEEVENT track{sizeof(track),TME_LEAVE,window,0};TrackMouseEvent(&track);
+            hoverInk=.28f;
+        }
+        if(!StartMotion()){hoverInk=index>=0?1.f:0.f;Render();}
+    }
+    void StepMotion(bool finish=false){
+        if(!motionAt)return;
+        const double now=AnimationSeconds();
+        const float dt=finish?1.f:static_cast<float>(now-motionAt);
+        motionAt=now;
+        const auto advance=[dt](float& value,float end,float speed){
+            value+=std::clamp(end-value,-dt*speed,dt*speed);
+            return value!=end;
+        };
+        bool moving=advance(opacity,retiring?0.f:1.f,retiring?10.f:5.f);
+        if(retiring&&!moving){ReleasePanel();return;}
+        const bool repaint=!retiring&&(slide!=0||pickerLift!=0||tileMix!=1||hoverInk!=(hoverTarget>=0?1.f:0.f));
+        if(repaint){
+            moving|=advance(slide,0,48);
+            moving|=advance(pickerLift,0,50);
+            moving|=advance(tileMix,1,7);
+            moving|=advance(hoverInk,hoverTarget>=0?1.f:0.f,10);
+            if(tileMix==1)switching.clear();
+        }
+        if(!moving){KillTimer(window,kMotionTimer);motionAt=0;}
+        if(repaint)Render();
+        else if(UseGlass()){
+            if(!UpdateMaterial()&&!retiring)Fallback();
+        }else surface.PresentCurrent(window,nullptr,static_cast<BYTE>(opacity*255));
+    }
+    void ReleasePanel(){
+        KillTimer(window,kMotionTimer);motionAt=0;
+        ShowWindow(window,SW_HIDE);
+        if(retiring)SetWindowLongPtrW(window,GWL_EXSTYLE,GetWindowLongPtrW(window,GWL_EXSTYLE)&~static_cast<LONG_PTR>(WS_EX_TRANSPARENT));
+        retiring=false;
+        material.Detach();ForgetAcrylicWindow(window);canvas.reset();surface.Release();lastFrame={};inputMaskReady=false;
+    }
+    void Close(bool animate=false){
+        if(!window||closing)return;
+        const bool fade=animate&&shown&&!passwordWindow&&(!UseGlass()||material.Status().frameReady)&&StartMotion();
+        shown=false;StopWatchingOutside();
         if(visibleCenter.lock().get()==this)visibleCenter.reset();
         ClosePassword();page.clear();KillTimer(window,kRefreshTimer);KillTimer(window,kContactTimer);KillTimer(window,kMaterialStartTimer);KillTimer(window,kPowerTimer);
         KillTimer(window,kBrightnessCheck);linkExternal=false;wheelScreen.clear();scrollRemainder=0;
+        // A rapid reopen must not move the output picker under the pointer.
+        // Keep only the previous row count, never stale monitor IDs or hits.
+        if(state.contains("brightness"))reservedRows=QuickRows();
         state.erase("brightness");lastFullRead=0;topology=lastScanTopology=0;
         if(workerGeneration)worker->Unbind(std::exchange(workerGeneration,0));
         StopBluetooth();
         if(GetCapture()==window)ReleaseCapture();dragging.clear();pressedTarget.reset();
-        material.Detach();ForgetAcrylicWindow(window);canvas.reset();surface.Release();lastFrame={};inputMaskReady=false;hits.clear();pending.clear();fresh=haveState;
+        hits.clear();pending.clear();fresh=haveState;
+        if(!fade){ReleasePanel();return;}
+        // Workers and input retire immediately. Only the cached frame lingers.
+        retiring=true;
+        SetWindowLongPtrW(window,GWL_EXSTYLE,GetWindowLongPtrW(window,GWL_EXSTYLE)|WS_EX_TRANSPARENT);
     }
     bool Show(){
         settingsFailed=false;
-        if(!window||closing)return false;shown=true;solidFallback=false;en=english.load();page.clear();picker.clear();scroll=0;pressed=focus=-1;fresh=haveState;
+        if(!window||closing)return false;
+        if(retiring)ReleasePanel();
+        shown=true;solidFallback=false;en=english.load();page.clear();picker.clear();scroll=0;pressed=focus=-1;fresh=haveState;
+        hoverTarget=-1;hoverInk=slide=pickerLift=0;switching.clear();tileMix=1;
         look=centerMaterial.value_or(dockLook);visibleCenter=weak_from_this();
-        BindWorker();canvas=std::make_unique<WidgetCanvas>();opacity=1.f;Place();SyncCorners();
+        BindWorker();canvas=std::make_unique<WidgetCanvas>();opacity=StartMotion()?.32f:1.f;Place();SyncCorners();
         if(!Render()){Close();return false;}
         const auto target=window;ShowWindow(target,SW_SHOW);if(closing||!IsWindow(target))return false;SetForegroundWindow(target);
         if(!shown)return true;WatchOutside();lastFullRead=0;ReadState();ReadAccessoryPower();SetTimer(target,kRefreshTimer,2000,nullptr);
@@ -791,7 +893,9 @@ struct ControlCenterWindow::Impl : std::enable_shared_from_this<Impl> {
         case WM_PRINTCLIENT:if(!self->lastFrame.pixels.empty()){const auto& frame=self->lastFrame;BITMAPINFO info{};info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);info.bmiHeader.biWidth=static_cast<LONG>(frame.width);info.bmiHeader.biHeight=-static_cast<LONG>(frame.height);info.bmiHeader.biPlanes=1;info.bmiHeader.biBitCount=32;SetDIBitsToDevice(reinterpret_cast<HDC>(wp),0,0,frame.width,frame.height,0,0,0,frame.height,frame.pixels.data(),&info,DIB_RGB_COLORS);}return 0;
         case WM_LBUTTONDOWN:{const auto p=point();self->pressed=self->HitAt(static_cast<float>(p.x),static_cast<float>(p.y));self->focus=self->pressed;
             self->pressedTarget.reset();if(self->pressed>=0){const auto hit=self->hits[static_cast<std::size_t>(self->pressed)];self->pressedTarget=hit;if(hit.enabled&&hit.key.rfind("slider:",0)==0){self->dragging=hit.key.substr(7);self->dragLeft=hit.value.is_number()?hit.value.get<float>():64.f;SetCapture(hwnd);self->SetSlider(self->dragging,static_cast<float>(p.x));}}return 0;}
-        case WM_MOUSEMOVE:if(!self->dragging.empty()){self->SetSlider(self->dragging,static_cast<float>(point().x));}return 0;
+        case WM_MOUSEMOVE:if(!self->dragging.empty()){self->SetSlider(self->dragging,static_cast<float>(point().x));}
+            else if(self->shown){const auto p=point();self->Hover(self->HitAt(static_cast<float>(p.x),static_cast<float>(p.y)));}return 0;
+        case WM_MOUSELEAVE:if(self->shown)self->Hover(-1);return 0;
         case WM_LBUTTONUP:{if(!self->dragging.empty()){self->SetSlider(self->dragging,static_cast<float>(point().x));self->dragging.clear();ReleaseCapture();self->pressed=-1;return 0;}
             const auto p=point();const auto hit=self->HitAt(static_cast<float>(p.x),static_cast<float>(p.y));const auto previous=std::exchange(self->pressed,-1);
             if(hit>=0&&hit==previous&&self->pressedTarget){const auto action=self->hits[static_cast<std::size_t>(hit)];if(action.key==self->pressedTarget->key&&action.value==self->pressedTarget->value)self->Activate(action);}self->pressedTarget.reset();return 0;}
@@ -800,7 +904,7 @@ struct ControlCenterWindow::Impl : std::enable_shared_from_this<Impl> {
             if(!self->picker.empty()){self->pickerScroll=std::max(0,self->pickerScroll-GET_WHEEL_DELTA_WPARAM(wp)/WHEEL_DELTA);self->Render();}
             else if(!self->page.empty()){self->scroll=std::max(0,self->scroll-GET_WHEEL_DELTA_WPARAM(wp)/WHEEL_DELTA);self->focus=-1;self->Render();}return 0;
         case WM_KEYDOWN:
-            if(wp==VK_ESCAPE){if(!self->picker.empty()){self->picker.clear();self->Render();}else if(!self->page.empty()){self->ChangePage({});self->Render();}else self->Close();}
+            if(wp==VK_ESCAPE){if(!self->picker.empty()){self->picker.clear();self->Render();}else if(!self->page.empty()){self->ChangePage({});self->Render();}else self->Close(true);}
             else if((wp==VK_TAB||(!self->page.empty()&&(wp==VK_UP||wp==VK_DOWN)))&&!self->hits.empty()){
                 const int count=static_cast<int>(self->hits.size());const bool previous=wp==VK_UP||(wp==VK_TAB&&GetKeyState(VK_SHIFT)<0);
                 for(int i=0;i<count;++i){self->focus=self->focus<0?(previous?count-1:0):(self->focus+(previous?count-1:1))%count;
@@ -819,6 +923,7 @@ struct ControlCenterWindow::Impl : std::enable_shared_from_this<Impl> {
         case WM_ACTIVATEAPP:if(!wp&&self->shown)self->Dismiss();return 0;
         case kDismiss:if(self->shown&&static_cast<cc::PanelWorker::Generation>(wp)==self->workerGeneration)self->Dismiss();return 0;
         case WM_DISPLAYCHANGE:
+            self->reservedRows=0;
             if(self->shown){
                 if(self->dragging.rfind("light:",0)==0){self->dragging.clear();if(GetCapture()==hwnd)ReleaseCapture();}
                 ++self->topology;self->linkExternal=false;self->lastFullRead=0;
@@ -836,13 +941,21 @@ struct ControlCenterWindow::Impl : std::enable_shared_from_this<Impl> {
                 self->Place();self->SyncCorners();self->Render();
                 SetTimer(hwnd,kBrightnessCheck,550,nullptr);
             }return 0;
+        case WM_SETTINGCHANGE:if(wp==SPI_SETCLIENTAREAANIMATION)self->StepMotion(true);return 0;
         case WM_TIMER:
+            if(wp==kMotionTimer){self->StepMotion();return 0;}
             if(wp==kBrightnessCheck){
                 KillTimer(hwnd,kBrightnessCheck);
                 if(self->shown){self->lastFullRead=0;self->ReadState();}
                 return 0;
             }
-            if(wp==kRefreshTimer&&self->shown){self->ReadState();self->ReadAccessoryPower();}
+            if(wp==kRefreshTimer&&self->shown){
+                if(self->reservedRows){ // No snapshot arrived on reopen.
+                    self->reservedRows=0;
+                    if(self->page.empty()){self->Place();self->SyncCorners();self->Render();}
+                }
+                self->ReadState();self->ReadAccessoryPower();
+            }
             else if(wp==kPowerTimer&&self->shown)self->ReadAccessoryPower(false,true);
             else if(wp==kContactTimer&&self->shown){POINT cursor{};GetCursorPos(&cursor);if(cursor.x!=self->cursor.x||cursor.y!=self->cursor.y){self->cursor=cursor;if(!self->UpdateMaterial())self->Fallback();}}
             else if(wp==kMaterialStartTimer&&self->shown)self->CheckMaterial(true);return 0;
@@ -893,7 +1006,7 @@ bool ControlCenterWindow::Prewarm(HINSTANCE instance,HWND owner,Material look){
     return impl_->Prewarm();
 }
 bool ControlCenterWindow::Toggle(HINSTANCE instance,HWND owner,RECT anchor,Material look,dock::Edge edge){
-    if(IsOpen()){Close();return true;}
+    if(IsOpen()){impl_->Close(true);return true;}
     if(GetTickCount64()-lastDismiss.load()<350)return true;
     if(impl_&&impl_->window&&impl_->owner==owner&&impl_->dockLook==look){impl_->anchor=anchor;impl_->edge=edge;return impl_->Show();}
     return Create(instance,owner,anchor,look,true,edge);

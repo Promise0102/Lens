@@ -12,6 +12,11 @@
 #include <cstdio>
 using namespace lume::platform::windows;
 namespace fs=std::filesystem;
+// Keep the manual refresh button independent of the live feed in this fixture.
+namespace lume::platform::windows::radar {
+static Snapshot headerState;
+Snapshot Read(){return headerState;}
+}
 namespace {
 using namespace radar;
 using namespace schedule_view;
@@ -55,7 +60,7 @@ void Test(const fs::path& folder,const fs::path& publicData){
         canvas.Rounded({0,0,width,Height},28,0x24262c);
         canvas.Rounded({.7f,.7f,width-1.4f,Height-1.4f},27.5f,0x010203);
         Icon(canvas,25,15,1,true);
-        DrawSnapshot(canvas,width,1.f,299,en,data,now);
+        DrawSnapshot(canvas,width,1.f,IslandHover{299},en,data,now);
         WidgetBitmap frame;
         Check(canvas.Finish(frame)&&!frame.pixels.empty(),"render pixels");
         if(path)Save(frame,folder/path);
@@ -79,6 +84,13 @@ void Test(const fs::path& folder,const fs::path& publicData){
     sample.products[1].estimateFrom=StartAt+85000;sample.products[1].estimateThrough=EndAt;
     sample.products[0].estimateFrom=StartAt+3600;sample.products[0].estimateThrough=EndAt-3600;
     for(float width:{265.f,280.f,344.f,345.f,378.f,Width}){
+        const auto refreshX=width-16-RefreshWidth(width)*.5f;
+        Check(Hit(refreshX,44,width)==RefreshHit,"manual refresh target");
+        headerState.loading=true;
+        Check(Hit(refreshX,44,width)==299,"ignore refresh while loading");
+        headerState.loading=false;headerState.rateLimited=true;
+        Check(Hit(refreshX,44,width)==299,"respect server backoff");
+        headerState.rateLimited=false;
         Check(Hit(20,44,width)==299&&Hit(31,CardsTop+CardHeight+1,width)==299,"blank space inert");
         Check(Hit(30,CardsTop+6,width)==FirstRow&&Hit(width-23,CardsTop+Pitch+43,width)==FirstRow+1,"two source targets");
         for(int i=0;i<6;++i){

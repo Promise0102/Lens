@@ -81,7 +81,8 @@ inline void DrawIslandFlipClock(WidgetCanvas& c,WidgetRect card,const SYSTEMTIME
     c.PopClip();
 }
 
-inline void DrawIslandPixelClock(WidgetCanvas& c,WidgetRect card,const SYSTEMTIME& now,float alpha){
+inline constexpr float IslandPixelFill=3.35f/4.f;
+inline void DrawIslandPixelNumber(WidgetCanvas& c,wchar_t value,float x,float top,float pitch,unsigned color,float alpha){
     // Six columns by ten rows; thick square strokes, independent of fonts.
     static constexpr unsigned digits[10][10]{
         {63,63,51,51,51,51,51,51,63,63},
@@ -94,8 +95,20 @@ inline void DrawIslandPixelClock(WidgetCanvas& c,WidgetRect card,const SYSTEMTIM
         {63,63,3,3,6,6,12,12,12,12},
         {63,63,51,51,63,63,51,51,63,63},
         {63,63,51,51,63,63,3,3,63,63}};
+    const float cell=IslandPixelFill*pitch;
+    const auto dot=[&](unsigned row,unsigned col){
+        c.Rounded({x+col*pitch,top+row*pitch,cell,cell},0,color,alpha);
+    };
+    if(value==L':'){
+        for(const unsigned row:{2u,3u,6u,7u})for(unsigned col=0;col<2;++col)dot(row,col);
+    }else if(value>=L'0'&&value<=L'9'){
+        for(unsigned row=0;row<10;++row)for(unsigned col=0;col<6;++col)
+            if(digits[value-L'0'][row]&(1u<<(5-col)))dot(row,col);
+    }
+}
+inline void DrawIslandPixelClock(WidgetCanvas& c,WidgetRect card,const SYSTEMTIME& now,float alpha){
     const float scale=std::min({1.f,card.width/200.f,card.height/144.f});
-    const float pitch=4*scale,cell=3.35f*scale;
+    const float pitch=4*scale;
     const float left=card.x+(card.width-47*pitch+.65f*scale)/2,top=card.y+(card.height-10*pitch+.65f*scale)/2;
     const unsigned values[]{now.wHour/10u,now.wHour%10u,now.wMinute/10u,now.wMinute%10u,now.wSecond/10u,now.wSecond%10u};
     c.PushClip(card);
@@ -104,12 +117,10 @@ inline void DrawIslandPixelClock(WidgetCanvas& c,WidgetRect card,const SYSTEMTIM
     for(int row=-3;row<=13;++row)c.Line(left,top+row*pitch,left+47*pitch,top+row*pitch,0xffffff,.025f*alpha,.35f*scale);
     float x=left;
     for(unsigned index=0;index<6;++index){
-        for(unsigned row=0;row<10;++row)for(unsigned col=0;col<6;++col)
-            if(digits[values[index]%10][row]&(1u<<(5-col)))c.Rounded({x+col*pitch,top+row*pitch,cell,cell},0,0xd7d7d7,alpha);
+        DrawIslandPixelNumber(c,static_cast<wchar_t>(L'0'+values[index]%10),x,top,pitch,0xd7d7d7,alpha);
         x+=7*pitch;
         if(index==1||index==3){
-            for(const unsigned row:{2u,3u,6u,7u})for(unsigned col=0;col<2;++col)
-                c.Rounded({x+col*pitch,top+row*pitch,cell,cell},0,0xd7d7d7,alpha);
+            DrawIslandPixelNumber(c,L':',x,top,pitch,0xd7d7d7,alpha);
             x+=3*pitch;
         }
     }

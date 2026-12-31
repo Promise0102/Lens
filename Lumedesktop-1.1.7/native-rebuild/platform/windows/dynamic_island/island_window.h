@@ -92,6 +92,9 @@ struct IslandTodoSource {
     std::function<std::optional<IslandTodo>(const std::string&)> find;
 };
 // None keeps the classic opaque black capsule.
+// Persisted values. Append new styles before Count to keep existing selections stable.
+enum class IslandFace : unsigned char { Smile, Wink, Cat, Star, Heart, Sleep, None, Count };
+enum class IslandTimeFont : unsigned char { Default, Mono, Rounded, Serif, Digital, Pixel, None, Count };
 enum class IslandMaterial { None, Liquid, Frosted, Acrylic };
 enum class IslandAnimationSpeed { Slow, Normal, Fast };
 enum class IslandBounce { Subtle, Normal, Bouncy };
@@ -104,11 +107,14 @@ struct IslandDisplay {
     bool hideFullscreen = true;  // Step aside for fullscreen apps, games and presentations.
     bool topmost = false;        // Explicitly chosen overlay above ordinary applications.
     bool hoverExpand = false;    // Expand after resting the pointer on the island.
+    bool compactTimeEnabled = true; // Keep the selected face and font when the compact clock is off.
     unsigned hoverDelayMs = 300; // 100..1000 ms in 50 ms steps.
     IslandAnimationSpeed animationSpeed = IslandAnimationSpeed::Normal;
     IslandBounce bounce = IslandBounce::Normal;
     bool autoHide = true;        // Idle: tuck against the screen top, leaving a sliver to hover.
     bool autoPopupEnabled = true;  // Surface playback changes and external clipboard copies.
+    IslandFace face = IslandFace::Smile;
+    IslandTimeFont timeFont = IslandTimeFont::Default;
     IslandSize size = IslandSize::Standard;
     IslandMaterial material = IslandMaterial::None;
     IslandShape shape = IslandShape::Capsule;
@@ -136,6 +142,7 @@ inline bool operator==(const IslandDisplay& a, const IslandDisplay& b) {
            a.hoverExpand == b.hoverExpand && a.hoverDelayMs == b.hoverDelayMs &&
            a.animationSpeed == b.animationSpeed && a.bounce == b.bounce && a.size == b.size && a.material == b.material &&
            a.autoHide == b.autoHide && a.autoPopupEnabled == b.autoPopupEnabled &&
+           a.compactTimeEnabled==b.compactTimeEnabled && a.face==b.face && a.timeFont==b.timeFont &&
            a.shape == b.shape && a.clockStyle == b.clockStyle && a.calendarStyle == b.calendarStyle &&
            a.countdownDate == b.countdownDate && a.countdownTitle == b.countdownTitle &&
            a.countdownCountUp == b.countdownCountUp &&
@@ -170,6 +177,8 @@ public:
     void SetToolsData(std::shared_ptr<IslandToolsData>);
     using SeekHandler=std::function<void(const dynamic_island::Media&,double)>;
     void SetSeekHandler(SeekHandler);
+    using CompactStyleHandler=std::function<void(IslandFace,IslandTimeFont)>;
+    void SetCompactStyleHandler(CompactStyleHandler);
     // Only numeric read markers are shared. Scroll/selection stay per monitor.
     using ReadMarkers=std::shared_ptr<std::set<std::uint64_t>>;
     // The session shares a single newest-first snapshot with all displays.

@@ -6,6 +6,7 @@ import {expandedWidgetPicker,syncExpandedWidgetPicker,validExpandedLayout,expand
 import {todoBoardMarkup} from './todo-board.js';
 import {islandNotificationsPage,syncIslandNotifications} from './island-notifications.js';
 import {islandToolsPage} from './island-tools.js';
+import {islandTime,syncIslandTime} from './island-time.js';
 import {islandStyles,syncIslandStyles} from './island-styles.js';
 
 // Focus remains hidden; music, the calendar, to-dos, clock, performance and countdown
@@ -20,6 +21,10 @@ const releasedLayout=code=>{
 const releaseState=state=>({...state,dynamicIsland:{...state.dynamicIsland,
   expandedLayout:releasedLayout(state.dynamicIsland.expandedLayout)}});
 
+const timeKeys=['compactFace','compactTimeFont'];
+const timeKeyCount=m=>timeKeys.filter(key=>Object.hasOwn(m,key)).length+Number(Object.hasOwn(m,'compactTimeEnabled'));
+const validTimeChoices=m=>(!Object.hasOwn(m,'compactTimeEnabled')||typeof m.compactTimeEnabled==='boolean')&&
+  timeKeys.every(key=>!Object.hasOwn(m,key)||(Number.isInteger(m[key])&&m[key]>=0&&m[key]<=6));
 export function validIslandState(m) {
   const keys=['version','type','enabled','running','locked','expanded','focusing','finished','remaining',
     'hideFullscreen','topmost','hover','autoHide','size','material','loadStatus','error','result','saved'];
@@ -28,7 +33,7 @@ export function validIslandState(m) {
   const hasScreenNames=Object.hasOwn(m||{},'screenNames');
   const animation=['hoverDelayMs','animationSpeed','bounce'].some(key=>Object.hasOwn(m||{},key));
   const hasAutoPopup=Object.hasOwn(m||{},'autoPopupEnabled');
-  return !!m && typeof m==='object' && !Array.isArray(m) && Object.keys(m).length===keys.length+(Object.hasOwn(m,'expandedLayout')?1:0)+(Object.hasOwn(m,'clockStyle')?1:0)+(Object.hasOwn(m,'calendarStyle')?1:0)+(Object.hasOwn(m,'countdownStyle')?1:0)+['countdownDate','countdownTitle','countdownReminder'].filter(key=>Object.hasOwn(m,key)).length+(Object.hasOwn(m,'shape')?1:0)+(compact?2:0)+(screens?2:0)+(hasScreenNames?1:0)+(animation?3:0)+(hasAutoPopup?1:0) &&
+  return !!m && typeof m==='object' && !Array.isArray(m) && validTimeChoices(m)&&Object.keys(m).length===keys.length+timeKeyCount(m)+(Object.hasOwn(m,'expandedLayout')?1:0)+(Object.hasOwn(m,'clockStyle')?1:0)+(Object.hasOwn(m,'calendarStyle')?1:0)+(Object.hasOwn(m,'countdownStyle')?1:0)+['countdownDate','countdownTitle','countdownReminder'].filter(key=>Object.hasOwn(m,key)).length+(Object.hasOwn(m,'shape')?1:0)+(compact?2:0)+(screens?2:0)+(hasScreenNames?1:0)+(animation?3:0)+(hasAutoPopup?1:0) &&
     keys.every(key=>Object.hasOwn(m,key)) && m.version===1 && m.type==='dynamicIsland-state' &&
     ['enabled','running','locked','expanded','focusing','finished','saved','hideFullscreen','topmost','hover','autoHide'].every(key=>typeof m[key]==='boolean') &&
     (!hasAutoPopup||typeof m.autoPopupEnabled==='boolean') &&
@@ -68,7 +73,7 @@ export function validIslandPreview(m) {
   const keys=['version','type','mode','shape','material','size','width','height','image','error'];
   const compact=Object.hasOwn(m||{},'leftWidget')&&Object.hasOwn(m||{},'rightWidget')&&Array.isArray(m.readings);
   const animation=Object.hasOwn(m||{},'animationSpeed')||Object.hasOwn(m||{},'bounce');
-  return !!m&&typeof m==='object'&&!Array.isArray(m)&&Object.keys(m).length===keys.length+(Object.hasOwn(m,'expandedLayout')?1:0)+(Object.hasOwn(m,'animating')?1:0)+(Object.hasOwn(m,'clockStyle')?1:0)+(Object.hasOwn(m,'calendarStyle')?1:0)+(compact?3:0)+(animation?2:0)&&keys.every(key=>Object.hasOwn(m,key))&&
+  return !!m&&typeof m==='object'&&!Array.isArray(m)&&validTimeChoices(m)&&Object.keys(m).length===keys.length+timeKeyCount(m)+(Object.hasOwn(m,'expandedLayout')?1:0)+(Object.hasOwn(m,'animating')?1:0)+(Object.hasOwn(m,'clockStyle')?1:0)+(Object.hasOwn(m,'calendarStyle')?1:0)+(compact?3:0)+(animation?2:0)&&keys.every(key=>Object.hasOwn(m,key))&&
     (!Object.hasOwn(m,'expandedLayout')||validExpandedLayout(m.expandedLayout))&&
     (!Object.hasOwn(m,'clockStyle')||['simple','progress','digital','date','flip','pixel'].includes(m.clockStyle))&&
     (!Object.hasOwn(m,'calendarStyle')||['default','chinese-almanac'].includes(m.calendarStyle))&&
@@ -231,7 +236,7 @@ export function islandPage(state,tab='settings') {
   const details=
     `<div class="settings-details"><h3>${t('功能说明','About the island')}</h3><p>${t('胶囊固定在顶部中央，点击展开或收起；展开后鼠标离开几秒会自动收起。','The capsule stays centered at the top and expands or collapses when clicked; it collapses a few seconds after the pointer leaves.')}</p><p>${t('展开后点击其他任意位置即收起；右键胶囊可切换材质。','When expanded, clicking anywhere else collapses it; right-click the capsule to change the material.')}</p><p>${t('播放音乐时显示封面、歌曲、歌手、进度和节奏频谱，并提供切歌与播放控制。','When music is playing, it shows the cover, track, artist, progress and beat spectrum with playback controls.')}</p></div>`;
   const labels={home:t('首页','Home'),music:t('音乐','Music'),todo:t('待办','To-do'),'quick-launch':t('快捷启动','Quick launch'),clock:t('时钟','Clock'),notifications:t('通知','Notifications'),settings:t('设置','Settings'),details:t('详情','Details')};
-  const body=tab==='home'?islandHome(state):tab==='settings'?preferences:tab==='details'?details:tab==='todo'?todoBoardMarkup('island'):tab==='notifications'?islandNotificationsPage(state):tab==='tools'?islandToolsPage(state):
+  const body=tab==='time'?islandTime(p,disabled):tab==='home'?islandHome(state):tab==='settings'?preferences:tab==='details'?details:tab==='todo'?todoBoardMarkup('island'):tab==='notifications'?islandNotificationsPage(state):tab==='tools'?islandToolsPage(state):
     `<div class="island-editor"><h2>${labels[tab]||labels.home}</h2><p class="island-editor__empty">${t('此模块的灵动岛参数将在后续接入。','Island options for this module will be added later.')}</p></div>`;
   return settingsFrame({title:t('灵动岛','Dynamic Island'),description:t('音乐播放信息与控制','Music playback information and controls'),
     tab,body,status:islandStatus(state),error:state.dynamicIslandStatus==='error',scope:'dynamicIsland',backLabel:t('返回桌面美化','Back to desktop styles'),variant:'island',pageTitle:tab==='settings'?t('设置','Settings'):undefined});
@@ -248,6 +253,7 @@ export function syncIslandControls(root,state) {
     syncSettingsControlBusy(control,inactive);
     control.toggleAttribute('data-island-pending',state.dynamicIslandStatus==='saving'&&inactive);
   };
+  syncIslandTime(root,p,button=>syncBusy(button,disabled||p.compactTimeEnabled===false));
   const home=root.querySelector('[data-island-home]');
   if(home) {
     const summary=home.querySelector('[data-island-component-summary]');
@@ -286,7 +292,7 @@ export function syncIslandControls(root,state) {
     syncExpandedWidgetPicker(home,state);
   }
   const behavior=behaviorToggles();
-  for(const [action,value] of [['toggle',p.enabled],...behavior.map(([key])=>[key,p[key]])]) {
+  for(const [action,value] of [['toggle',p.enabled],['compactTimeEnabled',p.compactTimeEnabled??true],...behavior.map(([key])=>[key,p[key]])]) {
     root.querySelectorAll(`[data-action="dynamicIsland-${action}"]`).forEach(button=>{
       button.classList.toggle('checked',value);button.setAttribute('aria-checked',String(value));
       syncBusy(button);

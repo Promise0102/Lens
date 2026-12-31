@@ -27,9 +27,10 @@
     int LampLevel(const Json& m){
         return std::clamp(Value("light:"+ScreenId(m),m.value("level",Group("brightness").value("level",0))).get<int>(),0,100);
     }
+    int QuickRows()const{return (QuickScreen(true)?1:0)+(QuickScreen(false)?1:0);}
     int PanelHeight()const{
         if(!page.empty())return kHeight;
-        const int rows=(QuickScreen(true)?1:0)+(QuickScreen(false)?1:0);
+        const int rows=std::max(reservedRows,QuickRows());
         return kHeight+(rows-1)*52;
     }
     void MonitorGlyph(float x,float y,bool internal,float alpha=1.f){
@@ -65,7 +66,7 @@
             Hit({16,y,110,40},"page","brightness");
             LampTrack(*m,137,y+20);y+=52;
         }
-        return y;
+        return reservedRows?278.f+52.f*reservedRows:y;
     }
     void BrightnessDetails(float height){
         Glyph("back",20,22);Hit({16,16,32,32},"back");

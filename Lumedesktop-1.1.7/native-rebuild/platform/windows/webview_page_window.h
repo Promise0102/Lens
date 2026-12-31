@@ -29,8 +29,7 @@ public:
     void ConfigureThreadWake(UINT message, std::function<void()> handler);
     // UI thread; callable before Run. Resizes around the current top-left.
     bool SetInterfaceScale(int percent);
-    // UI thread. Persists across manager close/reopen and renderer hibernation.
-    void SetWallpaperEnabled(bool enabled);
+    void SetBackgroundMaterial(std::string_view material);
     void ConfigureWallpaper(WallpaperHandler handler,std::wstring mediaDirectory,
         WallpaperDropHandler dropHandler = {});
     void ConfigureMusicBackground(std::wstring mediaDirectory);
@@ -58,7 +57,7 @@ private:
     VisibilityHandler visibilityHandler_;
     UINT wakeMessage_ = 0;
     int interfaceScale_ = 75;
-    bool wallpaperEnabled_ = true;
+    std::string backgroundMaterial_="none";
     std::function<void()> wakeHandler_;
     static LRESULT CALLBACK WindowProc(HWND, UINT, WPARAM, LPARAM);
 };

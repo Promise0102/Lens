@@ -3,6 +3,7 @@
 #include "platform/windows/text_util.h"
 #include "platform/windows/lume_window_ids.h"
 #include "platform/windows/ui_stall_trace.h"
+#include "apps/shell/bongo_cat_session.h"
 #include "apps/shell/calendar_session.h"
 #include "platform/windows/music_desktop_controls.h"
 #include "platform/windows/calendar/todo_sheet_window.h"
@@ -606,11 +607,12 @@ struct DesktopApplication::State {
             if(const auto reply=organizer.HandleWindowMessage(message)){Post(*reply);Wake();return;}
             if(const auto result=systemGlass.HandleMessage(message)){Post(*result);return;}
             if(const auto result=homeBackdrop.HandleMessage(message)){
-                window.SetWallpaperEnabled(homeBackdrop.UsesWallpaper());
+                window.SetBackgroundMaterial(homeBackdrop.VisibleMaterial());
                 Post(*result);return;
             }
             if(const auto result=mifi.HandleMessage(message)){Post(*result);Wake();return;}
             if(const auto result=controlCenterAppearance.HandleMessage(message)){Post(*result);Wake();return;}
+            if(const auto result=bongoCat.HandleMessage(message)){Post(*result);Wake();return;}
             if(const auto result=dock.HandleMiddleCommand(message)){Post(*result);Wake();return;}
             if(const auto command=ui::ParseApplicationSettingsPageJson(message)) {
                 if(command->action==ui::ApplicationSettingsAction::PreviewInterfaceScale) {
@@ -1156,6 +1158,14 @@ struct DesktopApplication::State {
         lifecycle.Add({"minimize",300,[this]{if(options.minimizeVisible)minimize.Restore();},stop(minimize),[this]{return minimize.Running();}});
         lifecycle.Add({"radial",30,[this]{if(options.radialVisible)radial.Restore();},stop(radial),[this]{return radial.Running();}});
         lifecycle.Add({"dock",40,start(dock),stop(dock),[this]{return dock.Running()||dock.Snapshot().enabled||dock.MiddleEnabled();}});
+        lifecycle.Add({"bongo-cat",45,[this]{
+            std::wstring path(32768,L'\0');
+            const auto n=GetModuleFileNameW(nullptr,path.data(),static_cast<DWORD>(path.size()));
+            if(!n||n>=path.size())return;
+            path.resize(n);
+            bongoCat.Restore(std::filesystem::path(path).parent_path(),
+                std::filesystem::u8path(options.applicationSettings.dataDirectory),options.verification);
+        },stop(bongoCat),[this]{return bongoCat.Running();}});
         lifecycle.Add({"island",50,[this]{
             const bool english=applicationSettings.Preferences().language=="en";
             dynamicIsland.SetEnglish(english);TodoSheetWindow::SetEnglish(english);ControlCenterWindow::SetEnglish(english);dynamicIsland.Restore();
@@ -1340,6 +1350,7 @@ struct DesktopApplication::State {
         window.Post(link.State());
         Post(controlCenterAppearance.State());
         Post(dock.MiddleState());
+        Post(bongoCat.State());
         Post(performance.State());
         Post(spectrum.State());
         Post(pomodoro.State());
@@ -1462,6 +1473,7 @@ struct DesktopApplication::State {
                 " visible="+std::to_string(IsWindowVisible(window)!=FALSE));
         };
         lifecycle.Restore();
+        window.SetBackgroundMaterial(homeBackdrop.VisibleMaterial());
         // A single approved upgrade may resume an already-running link.
         // Consume this per-launch signal once. Never persist it as auto-start,
         // and never resume a transient progress watch or Codex permission.
@@ -1474,7 +1486,6 @@ struct DesktopApplication::State {
                 RefreshIslandLink();
             }
         }
-        window.SetWallpaperEnabled(homeBackdrop.UsesWallpaper());
         SyncExternalMusicTimer();
         reminders.UpdateAppearance(Appearance());remindersStarted=true;reminders.Start();
         // Restack desktop widgets when Explorer replaces the desktop host after
@@ -1541,6 +1552,7 @@ struct DesktopApplication::State {
     RadialSession radial;
     ControlCenterAppearance controlCenterAppearance;
     DockSession dock;
+    BongoCatSession bongoCat;
     platform::windows::SystemMediaSession systemMedia;
     SystemGlassSession systemGlass;
     HomeBackdropSession homeBackdrop;

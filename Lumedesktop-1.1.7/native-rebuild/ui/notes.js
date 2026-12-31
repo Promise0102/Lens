@@ -262,7 +262,14 @@ export function mountNotesPage(container, { send, timers = globalThis, renderMar
     for (const [kind, value] of Object.entries(pressed))
       $(`[data-notes-format="${kind}"]`).setAttribute("aria-pressed", String(!!value));
   }
+  let paneMotion;
+  function revealPanes() {
+    paneMotion?.cancel();
+    if (container.ownerDocument.hidden || globalThis.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches) return;
+    paneMotion = $(".NotesPanes")?.animate?.([{opacity:.35},{opacity:1}], {duration:150,easing:"ease-out"});
+  }
   function load(note) {
+    const changed = current?.id !== note.id;
     conflict = false; conflictPanel.hidden = true;
     current = { id: note.id, createdAt: note.createdAt, updatedAt: note.updatedAt };
     titleInput.value = note.title;
@@ -276,6 +283,7 @@ export function mountNotesPage(container, { send, timers = globalThis, renderMar
     renderPreview();
     renderList();
     renderEditing();
+    if (changed) revealPanes();
   }
 
   function schedule() {
@@ -508,11 +516,13 @@ export function mountNotesPage(container, { send, timers = globalThis, renderMar
   function setMode(next) {
     closeFormula();
     if (next === "edit") { if (rich) syncRich(); else next = "source"; }
+    const changed = root.dataset.mode !== next;
     root.dataset.mode = next;
     storage.set("mode", next);
     renderChrome();
     renderPreview();
     renderLine();
+    if (changed) revealPanes();
   }
   function confirm(show) {
     $("[data-notes-confirm]").hidden = !show;
@@ -631,6 +641,7 @@ export function mountNotesPage(container, { send, timers = globalThis, renderMar
     dispose() {
       if (disposed || retiring) return;
       retiring = true;
+      paneMotion?.cancel();
       timers.clearTimeout(previewTimer);
       root.removeEventListener("click", onClick);
       root.removeEventListener("pointerdown", onFormatPointerDown);

@@ -39,7 +39,7 @@
     }
     void SettingsGear(float w,float alpha){
         auto& c=*canvas;
-        const float x=w-23,y=14,a=alpha*(hoverHit==MusicSettings?1.f:.64f);
+        const float x=w-23,y=14,a=alpha*(.64f+.36f*highlight(MusicSettings));
         c.AnnularSector(x,y,4.5f,5.9f,0,360,0xe1e1ec,a);
         c.AnnularSector(x,y,1.45f,2.7f,0,360,0xe1e1ec,a);
         for(int i=0;i<8;++i){
@@ -80,7 +80,7 @@
     void MusicSideControl(int id,float x,float y,float alpha){
         if(!MusicEnabled(id))return;
         auto& c=*canvas;
-        if(hoverHit==id)c.Rounded({x-18,y-18,36,36},18,0xffffff,alpha*.13f);
+        if(highlight(id)>0)c.Rounded({x-18,y-18,36,36},18,0xffffff,alpha*.13f*highlight(id));
         if(id==MusicRepeat){
             const bool active=view.media.repeatMode!=0;
             const auto color=active?accent:0x9e9ea6u;
@@ -175,26 +175,24 @@
         const float cx=side+info/2,divider=side+info+gap,left=divider+gap;
         const float art=narrow?58.f:64.f,sz=narrow?16.f:19.f;
         const WidgetRect picture{cx-art/2,69-art/2,art,art};
-        if(cover)c.ImageBitmap(cover,picture,alpha,art*.17f);
-        else if(playerIcon.Image())c.ImageBitmap(playerIcon.Image(),picture,alpha,art*.17f);
-        else PlayerBadge(picture,alpha);
+        if(!Art(cover?cover:playerIcon.Image(),picture,alpha,art*.17f))PlayerBadge(picture,alpha);
         const auto title=m.title.empty()?MusicApp():m.title;
-        c.Text(FitWeightedText(c,title,info,sz,W::Bold),{side,107,info,25},sz,0xf9f9fb,alpha,W::Bold,A::Center);
+        c.Text(FitWeightedText(c,title,info,sz,W::Bold),{side,107,info,25},sz,0xf9f9fb,alpha*TrackInk(),W::Bold,A::Center);
         const auto artist=m.artist.empty()?MusicApp():m.artist;
         if(artist!=title)c.Text(FitWeightedText(c,artist,info,narrow?12.f:13.5f,W::Medium),
-             {side,132,info,20},narrow?12.f:13.5f,0xafafb8,.93f*alpha,W::Medium,A::Center);
+             {side,132,info,20},narrow?12.f:13.5f,0xafafb8,.93f*alpha*TrackInk(),W::Medium,A::Center);
         c.Line(divider,46,divider,141,0xffffff,.12f*alpha,1);
         MusicLines(left,w-side-left,alpha,narrow);
         Bars(w-side-24,58,17,5,2.5f,2.8f,alpha);
         const bool known=m.positionKnown||(m.app.empty()&&m.duration>0);
         const bool dragging=ShowScrub();
-        const bool hot=dragging||hoverHit==MusicSeek;
+        const float hot=dragging?1.f:highlight(MusicSeek);
         const double elapsed=dragging?m.duration*scrubFraction:std::max(0.,Position());
         const float fraction=known&&m.duration>0?static_cast<float>(std::clamp(elapsed/m.duration,0.,1.)):0;
-        const float bar=hot?6.f:3.6f,extent=w-2*side,filled=fraction*extent;
+        const float bar=3.6f+2.4f*hot,extent=w-2*side,filled=fraction*extent;
         c.Rounded({side,164-bar/2,extent,bar},bar/2,0xffffff,.2f*alpha);
         if(filled>0)c.Rounded({side,164-bar/2,std::max(filled,bar),bar},bar/2,accent,alpha);
-        if(hot)c.Ellipse({side+filled-4.5f,159.5f,9,9},0xffffff,alpha);
+        if(hot>0)c.Ellipse({side+filled-4.5f,159.5f,9,9},0xffffff,alpha*hot);
         const std::wstring time=known?(m.estimatedPosition?L"≈":L"")+Duration(static_cast<unsigned>(elapsed)):L"–:––";
         c.Text(time,{side,169,76,16},10.5f,0xababba,.95f*alpha,W::Medium);
         c.Text(m.duration>0?Duration(static_cast<unsigned>(m.duration)):L"–:––",{w-side-76,169,76,16},

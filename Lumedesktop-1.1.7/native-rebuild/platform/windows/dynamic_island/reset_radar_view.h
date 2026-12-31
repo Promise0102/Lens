@@ -1,4 +1,5 @@
 #pragma once
+#include "platform/windows/dynamic_island/island_hover.h"
 #include "platform/windows/dynamic_island/reset_radar.h"
 #include "platform/windows/widget_ui/widget_canvas.h"
 #include "platform/windows/widget_ui/text_fit.h"
@@ -9,15 +10,21 @@
 
 namespace lume::platform::windows::radar {
 inline constexpr int Tab=155, FirstRow=156, FirstChoice=158;
+inline constexpr int RefreshHit=FirstChoice+static_cast<int>(Intervals.size());
+inline float RefreshWidth(float w){return w<378?28.f:66.f;}
 inline constexpr float Width=480.f,Height=350.f;
 inline constexpr float CardsTop=60.f,CardHeight=115.f,Pitch=123.f,IntervalTop=306.f;
 inline bool Interactive(int hit){
-    return hit>=Tab&&hit<FirstChoice+static_cast<int>(Intervals.size());
+    return hit>=Tab&&hit<=RefreshHit;
 }
 inline float IntervalLeft(float w){return w<345?63.f:87.f;}
 inline float IntervalStep(float w){return (w-18-IntervalLeft(w))/static_cast<float>(Intervals.size());}
 inline int Hit(float x,float y,float w){
     if(w<265)return 299;
+    if(y>=30&&y<57&&x>=w-16-RefreshWidth(w)&&x<w-16){
+        const auto state=Read();
+        return state.loading||state.rateLimited?299:RefreshHit;
+    }
     for(int i=0;i<2;++i){
         const float top=CardsTop+Pitch*i;
         if(x>=16&&x<w-16&&y>=top&&y<top+CardHeight)return FirstRow+i;
@@ -162,8 +169,8 @@ inline void ProductGlyph(WidgetCanvas& c,int index,float x,float y,std::uint32_t
                    x+16.5f,y+14,x+13.5f,y+19,x+9,y+23},rgb,a,.65f);
     }
 }
-inline void DrawSnapshot(WidgetCanvas& c,float w,float alpha,int hover,bool en,const Snapshot& state,
-                         std::int64_t now){
+inline void DrawSnapshot(WidgetCanvas& c,float w,float alpha,const IslandHover& hover,bool en,const Snapshot& state,
+                         std::int64_t now,int previousInterval=0,float selection=1.f){
     if(alpha<=.01f||w<265)return;
     using namespace schedule_view;
     using Align=WidgetTextAlign;
@@ -186,13 +193,25 @@ inline void DrawSnapshot(WidgetCanvas& c,float w,float alpha,int hover,bool en,c
     const bool failed=state.failed[0]||state.failed[1];
     const bool stale=failed||state.products[0].degraded||state.products[1].degraded;
     draw(en?L"Reset forecast":L"重置预告",19,30,en?114.f:88.f,26,15,white,1,true);
-    std::wstring badge=en?L"AIHOT  ·  UTC+8":L"AIHOT  ·  北京时间";
-    if(state.saveFailed)badge=en?L"UTC+8  ·  Interval not saved":L"北京时间  ·  间隔未保存";
-    else if(state.loading)badge+=en?L"  Updating":L"  更新中";
-    else if(stale)badge+=failed?(en?L"  Offline":L"  更新失败"):(en?L"  Delayed":L"  核验延迟");
+    const float buttonW=RefreshWidth(w),buttonX=w-16-buttonW;
+    std::wstring badge=w<345?L"UTC+8":narrow||en?L"AIHOT · UTC+8":L"AIHOT · 北京时间";
+    if(state.loading)badge+=en?L"  Updating…":L"  更新中…";
+    else if(state.rateLimited)badge=en?L"Try again later":L"请求受限，稍后再试";
+    else if(state.saveFailed)badge=en?L"Could not save interval":L"刷新间隔未能保存";
+    else if(stale)badge+=(failed?(en?L"  Offline":L"  更新失败"):(en?L"  Delayed":L"  核验延迟"));
     else if(stamp.size()==16)badge+=L"  "+stamp.substr(narrow?11:5)+(en||narrow?L"":L" 更新");
-    const float header=en?134.f:104.f;
-    draw(badge,header,31,w-19-header,25,10.8f,stale||state.saveFailed?amber:muted,.94f,false,right);
+    const float badgeLeft=en?134.f:104.f;
+    const bool disabled=state.loading||state.rateLimited;
+    draw(badge,badgeLeft,31,buttonX-badgeLeft-8,25,10.5f,
+         state.loading?0x65e5c3:stale||state.saveFailed||state.rateLimited?0xffc680:0xb8bcc7,.95f,false,WidgetTextAlign::Right);
+    const float hotRefresh=disabled?0.f:hover(RefreshHit);
+    const float opacity=disabled?.42f:.88f+.12f*hotRefresh;
+    c.Rounded({buttonX,30,buttonW,27},9,0xffffff,(.09f+.10f*hotRefresh)*alpha);
+    const float cx=buttonX+(narrow?14.f:13.f),cy=43.5f;
+    c.AnnularSector(cx,cy,4.6f,6.f,92,325,0xffffff,opacity*alpha);
+    c.Line(cx+5,cy-2,cx+5,cy-6,0xffffff,opacity*alpha,1.4f);
+    c.Line(cx+5,cy-2,cx+1,cy-2,0xffffff,opacity*alpha,1.4f);
+    if(!narrow)draw(en?L"Refresh":L"刷新",buttonX+22,30,buttonW-26,27,en?10.f:11.f,0xffffff,opacity,true,WidgetTextAlign::Center);
     for(int i=0;i<2;++i){
         const auto& s=state.products[i];
         const float top=CardsTop+Pitch*i;
@@ -206,14 +225,14 @@ inline void DrawSnapshot(WidgetCanvas& c,float w,float alpha,int hover,bool en,c
         }
         const bool pending=forecast.phase==Phase::Pending;
         const bool dated=forecast.phase==Phase::Planned||forecast.phase==Phase::Window;
-        const bool active=hover==FirstRow+i;
+        const float hot=hover(FirstRow+i);
         const bool hasEstimate=!forecast.estimate.empty();
         const float left=narrow?26.f:30.f;
         const float innerRight=w-left;
         const float span=innerRight-left;
         const float titleStart=left+40;
         const auto visibleColor=state.failed[i]||pending?amber:dated?tint:muted;
-        c.Rounded({16,top,w-32,CardHeight},15,0xffffff,(active?.135f:.078f)*alpha);
+        c.Rounded({16,top,w-32,CardHeight},15,0xffffff,(.078f+.057f*hot)*alpha);
         if(dated)c.Rounded({16,top,w-32,CardHeight},15,tint,.04f*alpha);
         ProductGlyph(c,i,left,top+4,tint,alpha);
         std::wstring title=i?L"Antigravity":L"Codex";
@@ -230,8 +249,8 @@ inline void DrawSnapshot(WidgetCanvas& c,float w,float alpha,int hover,bool en,c
             }
         }
         if(!narrow){
-            c.Line(innerRight-5,top+17,innerRight-2,top+20,white,(active?1.f:.55f)*alpha,1.2f);
-            c.Line(innerRight-2,top+20,innerRight-5,top+23,white,(active?1.f:.55f)*alpha,1.2f);
+            c.Line(innerRight-5,top+17,innerRight-2,top+20,white,(.55f+.45f*hot)*alpha,1.2f);
+            c.Line(innerRight-2,top+20,innerRight-5,top+23,white,(.55f+.45f*hot)*alpha,1.2f);
         }
         const float mainSize=narrow?15.5f:dated?18.5f:16.f;
         const bool hasLine=hasEstimate||pending||forecast.phase==Phase::Window;
@@ -276,15 +295,19 @@ inline void DrawSnapshot(WidgetCanvas& c,float w,float alpha,int hover,bool en,c
         const int value=Intervals[i];
         const bool active=value==state.interval;
         const float x=left+i*step;
-        if(active||hover==FirstChoice+i)c.Rounded({x+2,IntervalTop+2,step-4,24},7,white,(active?.21f:.11f)*alpha);
+        if(active){
+            const auto prior=std::find(Intervals.begin(),Intervals.end(),previousInterval);
+            const float shift=prior==Intervals.end()?0.f:static_cast<float>((prior-Intervals.begin())-i)*step*(1-selection);
+            c.Rounded({x+2+shift,IntervalTop+2,step-4,24},7,0xffffff,.21f*alpha);
+        }else if(hover(FirstChoice+i)>0)c.Rounded({x+2,IntervalTop+2,step-4,24},7,0xffffff,.11f*hover(FirstChoice+i)*alpha);
         const bool compact=en||w<395;
         const auto label=std::to_wstring(value<60?value:value/60)+
             (value<60?(compact?L"m":L"分钟"):(compact?L"h":L"小时"));
         draw(label,x+1,IntervalTop,step-2,28,w<345?10.f:11.f,white,active?1.f:.70f,active,middle);
     }
 }
-inline void Draw(WidgetCanvas& c,float w,float alpha,int hover,bool en){
+inline void Draw(WidgetCanvas& c,float w,float alpha,const IslandHover& hover,bool en,int previousInterval,float selection){
     if(alpha<=.01f||w<265)return;
-    DrawSnapshot(c,w,alpha,hover,en,Read(),static_cast<std::int64_t>(std::time(nullptr)));
+    DrawSnapshot(c,w,alpha,hover,en,Read(),static_cast<std::int64_t>(std::time(nullptr)),previousInterval,selection);
 }
 } // namespace lume::platform::windows::radar

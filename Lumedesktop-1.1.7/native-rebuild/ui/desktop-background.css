@@ -1,47 +1,67 @@
-/* A still on the desktop-styles page, with the original theme behind settings. */
-#app {
-  --home-shade:linear-gradient(180deg,rgba(7,9,14,.56),rgba(6,9,15,.30) 44%,rgba(5,7,9,.19));
+/* The WebView and native window provide real alpha. Only the fill behind the manager fades. */
+:root[data-ui-theme] #app {
+  background:color-mix(in srgb,var(--lume-page-background),transparent var(--home-transparency,100%));
+  --manager-panel:rgba(21,24,34,.82);
+  --manager-rim:#e0e8ff33;
+  --manager-sheen:linear-gradient(138deg,#edf0ff16,#edf1ff06 64%,#f0f4ff0c);
+  --manager-contrast:#030512ec;
+  --manager-label:#fff;
+  --manager-acrylic:#161f3463;
 }
-html[data-ui-theme="light-blue"] #app {
-  --home-shade:linear-gradient(180deg,#ffffff9c,#ffffff3b 54%,#ffffff23);
+:root[data-ui-theme="light-blue"] #app {
+  --manager-panel:rgba(255,255,255,.85);
+  --manager-rim:#959faa4d;
+  --manager-sheen:linear-gradient(138deg,#fff8,#fff3);
+  --manager-contrast:#fffffff0;
+  --manager-label:#191c25;
+  --manager-acrylic:#f7f8ff78;
 }
-#app.has-still:has(#content .desktop-toolbar) {
-  /* Fade the composited wallpaper to the theme. No opacity on controls or cards. */
-  --home-veil:color-mix(in srgb,var(--lume-page-background) var(--home-transparency,0%),transparent);
-  background-color:var(--lume-page-background);
-  background-image:linear-gradient(var(--home-veil),var(--home-veil)),var(--home-shade),var(--desktop-still);
-  background-position:center;
-  background-size:cover;
-  background-repeat:no-repeat;
+/* A small neutral grain tile over the host's live blur. Only acrylic uses this tint. */
+#app[data-manager-material="acrylic"]::before {
+  content:""; position:absolute; inset:0; z-index:-1; pointer-events:none;
+  opacity:var(--home-transparency,100%);
+  background:var(--manager-acrylic) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='128' height='128'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='.12'/%3E%3C/svg%3E");
 }
-#app.has-still.home-solid:has(#content .desktop-toolbar) { background-image:none; }
-#app.has-still .ExperienceRoot:has(.desktop-toolbar),
-#app.has-still .ExperienceRoot:has(.desktop-toolbar) .DesktopBeautyLayout { background:transparent; }
-#app.has-still .desktop-toolbar .DesktopTitle,
-#app.has-still:has(.desktop-toolbar) .lumadesk-mark {
-  text-shadow:0 1px 7px #000b;
+#app :is(.ExperienceRoot,.DesktopBeautyLayout,.application-settings,.settings,
+          .settings--sidebar .settings-card,.settings--sidebar .settings-body) {
+  background:transparent;
 }
-#app.has-still .ExperienceRoot:has(.desktop-toolbar) .Card {
-  background: linear-gradient(155deg,rgba(43,47,57,.68),rgba(12,14,20,.70));
-  border:1px solid rgba(255,255,255,.14);
-  border-top-color:rgba(255,255,255,.27);
-  backdrop-filter:blur(22px) saturate(122%);
-  box-shadow:0 7px 22px #0002,inset 0 1px 0 #ffffff0b;
+#app :is(.application-settings,.settings--sidebar) {
+  --component-panel:transparent;
+  --beauty-panel:var(--manager-panel);
 }
-#app.has-still .ExperienceRoot:has(.desktop-toolbar) .Card:is(:hover,:focus-within) {
-  border-color:rgba(229,242,255,.58);
-  box-shadow:inset 0 0 0 1px #ffffff14;
+#app :is(.widget-catalog .Card,.application-settings__field,.application-settings__diagnostics-intro,
+          .settings-details,.settings-group__body,.glass-settings__panel,.island-settings__card,
+          .sg-panel,.cb-card,.ln-card:not(.ln-service)) {
+  background:var(--manager-sheen),var(--manager-panel);
+  border-color:var(--manager-rim);
+  box-shadow:inset 0 1px 2px #f2f4ff0d,0 5px 18px #0a0b1810;
 }
-#app.has-still .desktop-toolbar .ModuleSearch {
-  background:rgba(17,21,28,.63);border-color:rgba(255,255,255,.2);
-  backdrop-filter:blur(18px);
+#app .settings--sidebar:not(.settings--island) .settings-body > .setting-row {
+  background-color:var(--beauty-panel);
+  border-color:var(--manager-rim);
 }
-#app.has-still .desktop-toolbar .SearchInput::placeholder { color:rgba(245,249,255,.68); }
-html[data-ui-theme="light-blue"] #app.has-still .ExperienceRoot:has(.desktop-toolbar) .Card,
-html[data-ui-theme="light-blue"] #app.has-still .desktop-toolbar .ModuleSearch {
-  background:linear-gradient(155deg,#fffe,#f5f9ffb8);
-  border-color:#ffffffb3;
+#app .widget-catalog .Card:is(:hover,:focus-within) { border-color:var(--beauty-accent); }
+
+/* Keep small controls readable even against a desktop of the opposite brightness. */
+#app :is(aside.settings-side-nav,.island-appearance) {
+  background:var(--manager-panel); border:1px solid var(--manager-rim); border-radius:22px;
 }
-html[data-ui-theme="light-blue"] #app.has-still .desktop-toolbar .SearchInput::placeholder { color:#475369; }
-html[data-ui-theme="light-blue"] #app.has-still .desktop-toolbar .DesktopTitle,
-html[data-ui-theme="light-blue"] #app.has-still:has(.desktop-toolbar) .lumadesk-mark { text-shadow:0 1px 6px #fffd; }
+#app [data-visible="true"] .lume-titlebar__controls { background:var(--manager-panel); border-bottom-left-radius:14px; }
+#app .lumadesk-mark, #app .settings-side-nav__back--titlebar {
+  left:0; margin:0; width:fit-content; padding-inline:20px 14px; border-bottom-right-radius:14px;
+  background:var(--manager-panel);
+}
+#app :is([data-settings-heading],.settings-component-title,.island-component-workspace__title,
+         .island-styles>h2,.sg-heading>h1,.ln-heading>h1,.cb-heading>h1) {
+  text-shadow:0 1px 2px var(--manager-contrast),0 0 6px var(--manager-contrast);
+}
+#app :is(.settings-group__head h2,.island-styles__content>h3,.island-settings__section>h2,
+         .settings-card>.status:not(.error),.cb-privacy) {
+  color:var(--manager-label);
+  text-shadow:0 0 2px var(--manager-contrast),0 1px 3px var(--manager-contrast),0 0 5px var(--manager-contrast);
+}
+@media (prefers-reduced-motion:no-preference) {
+  :root[data-ui-theme] #app { transition:background-color .1s ease-out; }
+  #app[data-manager-material="acrylic"]::before,.home-backdrop__preview::before { transition:opacity .1s ease-out; }
+}

@@ -184,8 +184,8 @@ void Scenario(bool visual) {
     const auto h1 = reinterpret_cast<std::uint64_t>(first), h2 = reinterpret_cast<std::uint64_t>(second);
     std::vector<lume::dock::ProgramWindow> windows{{"C:/A.exe", "文档一", h1, false}};
     std::string activated, contextual, discarded;
-    std::uint64_t selected = 0;
-    unsigned places = 0, collections = 0;
+    std::uint64_t selected = 0, closed = 0;
+    unsigned places = 0, collections = 0, closeRequests = 0;
     DockWindow* view = nullptr;
     DockWindowPorts ports;
     ports.slotsName = L"Local\\LumeDockInteractionSlots-" + std::to_wstring(GetCurrentProcessId());
@@ -195,6 +195,12 @@ void Scenario(bool visual) {
     };
     ports.windowsFor = [&](const Item&) { return windows; };
     ports.focusWindow = [&](std::uint64_t handle) { selected = handle; };
+    ports.canCloseOne = [] { return false; }; // Middle-click close is disabled.
+    ports.closeOne = [&](const Item& item, std::uint64_t handle) {
+        Check(item.kind == Kind::Pinned && item.target == "C:/A.exe", "close keeps the running pin's target");
+        ++closeRequests;
+        closed = handle; // No window is actually closed by the fixture.
+    };
     ports.activate = [&](std::size_t i) { activated = view->ItemAt(i)->path; };
     ports.context = [&](std::size_t i, POINT) { contextual = view->ItemAt(i)->path; };
     ports.place = [&](std::size_t, std::size_t, std::size_t) { ++places; };
@@ -299,8 +305,57 @@ void Scenario(bool visual) {
     };
     click(gap, scale(28));
     Check(!selected && IsWindowVisible(leftGallery), "clicking between cards does not select a window");
+    const auto firstClose = MAKELPARAM(gap - scale(6 + 21), scale(21));
+    const auto secondClose = MAKELPARAM(width - scale(21), scale(21));
+    const auto body = MAKELPARAM(secondCenter, scale(72));
+    const auto press = [&](LPARAM point) { SendMessageW(leftGallery, WM_LBUTTONDOWN, MK_LBUTTON, point); };
+    const auto release = [&](LPARAM point) { SendMessageW(leftGallery, WM_LBUTTONUP, 0, point); };
+    press(firstClose); release(secondClose);
+    press(secondClose); release(body);
+    press(body); release(secondClose);
+    press(secondClose);
+    SendMessageW(leftGallery, WM_MOUSEMOVE, MK_LBUTTON, body);
+    SendMessageW(leftGallery, WM_MOUSEMOVE, MK_LBUTTON, secondClose);
+    release(secondClose);
+    for (const UINT cancel : {WM_CANCELMODE, WM_CAPTURECHANGED, WM_MOUSELEAVE}) {
+        press(secondClose);
+        SendMessageW(leftGallery, cancel, 0, 0);
+        release(secondClose);
+    }
+    Check(!selected && !closeRequests && IsWindowVisible(leftGallery),
+          "crossing close buttons, dragging off or losing capture neither closes nor activates a card");
     click(secondCenter, scale(28));
     Check(selected == h2 && !IsWindowVisible(leftGallery), "the former caption gap activates its card's window");
+
+    // Only one card fits on each page. Returning to the same HWND after
+    // scrolling must not revive a press that started before the page change.
+    DockAppearance paged;
+    const RECT previewArea{0, 0, scale(320), scale(350)};
+    paged.monitor = DisplayMonitor{L"Preview fixture", previewArea, previewArea, true};
+    selected = 0;
+    Check(dock.Show({pinned}, paged), "show a running pin without the running area");
+    Pump(300);
+    Hover(dock, 0);
+    Check(IsWindowVisible(leftGallery) && Title(leftGallery).find(L"1/2") != std::wstring::npos,
+          "a narrow gallery pages the two windows");
+    const auto pageClose = MAKELPARAM(scale(216 - 21), scale(21));
+    const auto scroll = [&](int delta) { SendMessageW(leftGallery, WM_MOUSEWHEEL, MAKEWPARAM(0, delta), 0); };
+    press(pageClose);
+    scroll(-WHEEL_DELTA);
+    scroll(WHEEL_DELTA);
+    release(pageClose);
+    Check(!closeRequests && !selected && IsWindowVisible(leftGallery), "paging cancels a held close button");
+    scroll(-WHEEL_DELTA);
+    Check(Title(leftGallery).find(L"2/2") != std::wstring::npos, "second preview page is active");
+    SendMessageW(leftGallery, WM_MBUTTONDOWN, MK_MBUTTON, pageClose);
+    SendMessageW(leftGallery, WM_MBUTTONUP, 0, pageClose);
+    Check(!closeRequests && IsWindowVisible(leftGallery), "disabled middle click remains disabled");
+    press(pageClose); release(pageClose);
+    Check(closeRequests == 1 && closed == h2 && !selected && !IsWindowVisible(leftGallery),
+          "the visible close button selects exactly the second HWND without activating it");
+    const auto stillPinned = dock.ItemAt(0);
+    Check(discarded.empty() && stillPinned && stillPinned->path == pinned.path,
+          "closing a preview leaves the launcher pinned");
     CloseHandle(secondSnapshot);
     CloseHandle(firstSnapshot);
     windows.pop_back();
@@ -357,11 +412,11 @@ void Scenario(bool visual) {
     SendMessageW(dock.Handle(), WM_RBUTTONUP, 0, At(dock, 5));
     Check(activated == "C:/A.exe" && contextual == "C:/A.exe", "reordered click and context keep application identity");
 
-    Drag(dock, 5, left1.left - dock.IconBounds(5).left);
+    Drag(dock, 5, left1.left - dock.IconBounds(5).left, left1.top - dock.IconBounds(5).top);
     SendMessageW(dock.Handle(), WM_KEYDOWN, VK_ESCAPE, 0); Pump(650);
     Check(places == 0 && dock.IconBounds(7).left < dock.IconBounds(5).left, "Escape cancels cross-section pinning and restores running order");
     const auto runningPoint = At(dock, 5);
-    Drag(dock, 5, left1.left - dock.IconBounds(5).left);
+    Drag(dock, 5, left1.left - dock.IconBounds(5).left, left1.top - dock.IconBounds(5).top);
     Release(dock, runningPoint);
     Check(places == 0 && discarded.empty(), "returning to running area before release cancels pinning");
     auto away = Drag(dock, 5, 0, -MulDiv(200, unit, 96));
@@ -374,8 +429,8 @@ void Scenario(bool visual) {
     Check(!dock.Removing(), "returning to Dock cancels close feedback");
     Release(dock, back);
     Check(discarded.empty() && places == 1 && collections == 0, "dropping back into the apps section pins rather than closing or collecting");
-    Check(dock.IconBounds(2).left < dock.IconBounds(3).left && dock.IconBounds(3).left < dock.IconBounds(5).left,
-        "left pinned icons remain before all running icons");
+    Check(dock.IconBounds(2).left < dock.IconBounds(3).left && dock.IconBounds(5).bottom < dock.IconBounds(3).top,
+        "pinned icons remain below the running row");
     away = Drag(dock, 5, 0, -MulDiv(200, unit, 96));
     auto refreshed = items; refreshed.erase(refreshed.begin() + 6);
     dock.Show(refreshed, false); // refresh while capture is held

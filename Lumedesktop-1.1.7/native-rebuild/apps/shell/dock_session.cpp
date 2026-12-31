@@ -17,6 +17,7 @@
 #include "platform/windows/organizer/organizer_drop_target.h"
 #include "platform/windows/organizer/organizer_text.h"
 #include "platform/windows/widget_ui/LumeWidgetMenu.h"
+#include "platform/windows/taskbar/taskbar_visibility.h"
 #include "vendor/nlohmann/json.hpp"
 #include <shlobj.h>
 #include <shobjidl.h>
@@ -70,18 +71,13 @@ const char* MaterialStatus(WidgetMaterialState state) {
     default: return "inactive";
     }
 }
-std::shared_ptr<const WidgetBitmap> ReadDockArtwork(const std::filesystem::path& file) {
+std::shared_ptr<const WidgetBitmap> DockPixels(IWICImagingFactory* factory, IWICBitmapSource* source) {
     using Microsoft::WRL::ComPtr;
-    ComPtr<IWICImagingFactory> factory;
-    ComPtr<IWICBitmapDecoder> decoder;
-    ComPtr<IWICBitmapFrameDecode> frame;
     ComPtr<IWICFormatConverter> converted;
     UINT width = 0, height = 0;
-    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))) ||
-        FAILED(factory->CreateDecoderFromFilename(file.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnLoad, &decoder)) ||
-        FAILED(decoder->GetFrame(0, &frame)) || FAILED(frame->GetSize(&width, &height)) || width != 256 || height != 256 ||
+    if (FAILED(source->GetSize(&width, &height)) || width != 256 || height != 256 ||
         FAILED(factory->CreateFormatConverter(&converted)) ||
-        FAILED(converted->Initialize(frame.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone,
+        FAILED(converted->Initialize(source, GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone,
                                      nullptr, 0, WICBitmapPaletteTypeCustom))) return {};
     auto bitmap = std::make_shared<WidgetBitmap>();
     bitmap->width = width;
@@ -92,6 +88,64 @@ std::shared_ptr<const WidgetBitmap> ReadDockArtwork(const std::filesystem::path&
     if (std::none_of(bitmap->pixels.begin(), bitmap->pixels.end(), [](auto pixel) { return pixel >> 24; })) return {};
     return bitmap;
 }
+std::shared_ptr<const WidgetBitmap> ReadDockArtwork(const std::filesystem::path& file) {
+    using Microsoft::WRL::ComPtr;
+    ComPtr<IWICImagingFactory> factory;
+    ComPtr<IWICBitmapDecoder> decoder;
+    ComPtr<IWICBitmapFrameDecode> frame;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))) ||
+        FAILED(factory->CreateDecoderFromFilename(file.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnLoad, &decoder)) ||
+        FAILED(decoder->GetFrame(0, &frame))) return {};
+    return DockPixels(factory.Get(), frame.Get());
+}
+std::shared_ptr<const WidgetBitmap> RecycleStockIcon(bool full) {
+    using Microsoft::WRL::ComPtr;
+    SHSTOCKICONINFO stock{sizeof(stock)};
+    ComPtr<IWICImagingFactory> factory;
+    ComPtr<IWICBitmap> source;
+    if (FAILED(SHGetStockIconInfo(full ? SIID_RECYCLERFULL : SIID_RECYCLER, SHGSI_ICONLOCATION, &stock)) ||
+        FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory)))) return {};
+    HICON icon = nullptr;
+    if (FAILED(SHDefExtractIconW(stock.szPath, stock.iIcon, 0, &icon, nullptr, 256)) || !icon) return {};
+    const auto result = factory->CreateBitmapFromHICON(icon, &source);
+    DestroyIcon(icon);
+    return SUCCEEDED(result) ? DockPixels(factory.Get(), source.Get()) : nullptr;
+}
+// A shell query can touch several disks. Poll only a pinned bin, off the UI
+// thread, and decode a stock icon only when its empty/full state changes.
+struct RecycleArtwork {
+    std::shared_ptr<const WidgetBitmap> bitmap;
+    std::atomic_bool busy{false};
+    bool full = false; // Only accessed by the single in-flight worker.
+    struct Query {
+        std::shared_ptr<RecycleArtwork> cache;
+        HWND target;
+        std::weak_ptr<std::atomic_bool> notification;
+    };
+    static void CALLBACK Read(PTP_CALLBACK_INSTANCE, void* context) {
+        std::unique_ptr<Query> query(static_cast<Query*>(context));
+        auto& cache = *query->cache;
+        if (SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) {
+            SHQUERYRBINFO info{sizeof(info)};
+            if (SUCCEEDED(SHQueryRecycleBinW(nullptr, &info))) {
+                const bool full = info.i64NumItems > 0;
+                if (cache.full != full || !std::atomic_load(&cache.bitmap)) {
+                    try {
+                        if (auto icon = RecycleStockIcon(full)) {
+                            cache.full = full;
+                            std::atomic_store(&cache.bitmap, std::move(icon));
+                            if (auto pending = query->notification.lock())
+                                if (!pending->exchange(true) && !PostMessageW(query->target, IconsUpdated, 0, 0))
+                                    pending->store(false);
+                        }
+                    } catch (...) { /* Keep the last good icon and retry on the next poll. */ }
+                }
+            }
+            CoUninitialize();
+        }
+        cache.busy = false;
+    }
+};
 // The shared widget menu draws with GDI+; it is started only around a menu.
 template<class Show> UINT Menu(Show show) {
     Gdiplus::GdiplusStartupInput input;
@@ -215,6 +269,12 @@ struct DockSession::Impl {
     bool motionEnabling = false;
     std::vector<std::string> launchpadDesktop;
     HWND helper = nullptr;
+    static constexpr UINT_PTR OverflowTimer=0x7c8;
+    taskbar_visibility::OverflowGuard overflowGuard;
+    void ReleaseOverflow(){
+        if(helper)KillTimer(helper,OverflowTimer);
+        overflowGuard.Release();
+    }
     HWINEVENTHOOK hook = nullptr, minimizeHook = nullptr;
     HHOOK summonMouseHook = nullptr;
     bool summonCapturing = false, summoned = false, summonHotkeyRegistered = false;
@@ -232,6 +292,8 @@ struct DockSession::Impl {
     }
     unsigned iconPixels = 0;
     OrganizerIconCache icons;
+    std::shared_ptr<RecycleArtwork> recycleArtwork = std::make_shared<RecycleArtwork>();
+    ULONGLONG nextRecycleCheck = 0;
     enum class Artwork { Launchpad, RecycleBin, ControlCenter, SystemTray, Count };
     struct ArtworkSlot { std::shared_ptr<const WidgetBitmap> bitmap; bool attempted = false; };
     std::array<ArtworkSlot, static_cast<std::size_t>(Artwork::Count)> artwork;
@@ -280,13 +342,12 @@ struct DockSession::Impl {
                 dock_sources::FocusWindow(handle);
             },
             [this] { return trayStatus; }, slot == 0,
-            [this,slot](const dock::Item& item, const dock::Item& bin) {
-                // Running entries represent windows; only explicit pins are
-                // real references the user can drag to the Recycle Bin.
-                return item.kind == dock::Kind::Pinned && QueueRecycle(slot, {item.path}, bin.path);
-            },
+            // Internal drops use Discard to unpin only. A pin may be the executable itself.
+            // Only the external dropOnto callback above may queue files for recycling.
+            {},
             [this](const dock::Item& item, std::uint64_t handle) {
-                if (!middleClose || !ready || stopped || options.verification) return;
+                // A preview's explicit close button is independent of the middle-click preference.
+                if ((!handle && !middleClose) || !ready || stopped || options.verification) return;
                 if (item.kind != dock::Kind::Window && item.kind != dock::Kind::Running &&
                     !(item.kind == dock::Kind::Pinned && item.running)) return;
                 // The launcher's install-subfolder heuristic is suitable for
@@ -328,6 +389,7 @@ struct DockSession::Impl {
         return result;
     }
     void StopDocks() {
+        ReleaseOverflow();
         EndSummon();
         for (auto& window : docks) window->Stop();
         projected.clear();
@@ -648,8 +710,10 @@ struct DockSession::Impl {
             if (item.path.compare(0, 2, "::") != 0) break;
             [[fallthrough]];
         case dock::Kind::Pinned:
-            if (!item.path.empty() && RecycleBinItem(item.path))
+            if (!item.path.empty() && RecycleBinItem(item.path)) {
+                if (const auto bitmap = std::atomic_load(&recycleArtwork->bitmap)) return bitmap;
                 if (const auto bitmap = DockArtwork(Artwork::RecycleBin)) return bitmap;
+            }
             break;
         default: break;
         }
@@ -732,11 +796,23 @@ struct DockSession::Impl {
             if (dock::MotionKey(items[i]) == key) return i;
         return DockWindow::None;
     }
+    void CheckRecycleArtwork(ULONGLONG now) {
+        if (now < nextRecycleCheck || !helper || std::none_of(prefs.pinned.begin(), prefs.pinned.end(),
+                [this](const auto& path) { return RecycleBinItem(path); })) return;
+        if (recycleArtwork->busy.exchange(true)) return;
+        nextRecycleCheck = now + 2500; // Piggyback on the existing three-second Dock poll.
+        auto* query = new RecycleArtwork::Query{recycleArtwork, helper, iconNotificationPending};
+        if (!TrySubmitThreadpoolCallback(RecycleArtwork::Read, query, nullptr)) {
+            delete query;
+            recycleArtwork->busy = false;
+        }
+    }
     bool Refresh(bool force = false) {
         if (!ready) return false;
         if (gameIdle && !force && !summoned) return true;
         bool inventoryChanged = false;
         const auto now = GetTickCount64();
+        CheckRecycleArtwork(now);
         if (force || now - checkedScreens >= 1000) {
             checkedScreens = now;
             auto inventory = ReadScreens();
@@ -946,6 +1022,7 @@ struct DockSession::Impl {
         for (const auto timer : {PollTimer, SettleTimer, PrepareTimer}) KillTimer(helper, timer);
     }
     void DestroyHelper(bool keepIcons = false) {
+        ReleaseOverflow();
         pendingMenu.reset();
         pendingRecycle.reset();
         if (summonHotkeyRegistered && helper) UnregisterHotKey(helper, SummonHotkeyId);
@@ -1000,6 +1077,10 @@ struct DockSession::Impl {
         }
         if (self && message == WM_HOTKEY && w == SummonHotkeyId) { self->BeginShortcutSummon(); return 0; }
         if (self && message == EdgeSummonRequested) { self->BeginEdgeSummon(false); return 0; }
+        if(self&&message==WM_TIMER&&w==OverflowTimer){
+            if(!self->overflowGuard.Poll(openingNotificationArea.load()))KillTimer(hwnd,OverflowTimer);
+            return 0;
+        }
         if (self && message == WM_TIMER && w == EdgeSummonTimer) { self->BeginEdgeSummon(true); return 0; }
         if (self && message == SummonedDockDismissed) { self->EndSummon(); return 0; }
         if (self && message == DockShellMenuResultMessage) {
@@ -1284,6 +1365,7 @@ struct DockSession::Impl {
             return;
         }
         if (openingNotificationArea.exchange(true)) return;
+        if(helper&&overflowGuard.Begin()&&!SetTimer(helper,OverflowTimer,50,nullptr))overflowGuard.Release();
         try {
             // Explorer may take time to create the overflow. Keep the Dock's UI thread free.
             std::thread([anchor, placement] {
@@ -1293,6 +1375,7 @@ struct DockSession::Impl {
             }).detach();
         } catch (...) {
             openingNotificationArea = false;
+            ReleaseOverflow();
             diag::Log("dock-notification-area", "Unable to start Explorer request");
         }
     }
@@ -1406,6 +1489,7 @@ struct DockSession::Impl {
         const auto owner = std::find_if(docks.begin(), docks.end(), [&](const auto& dock) { return dock->Handle() == request.owner; });
         if (owner != docks.end()) (*owner)->CompleteRecycle(request.bin, !recycled.empty());
         if (recycled.empty()) return;
+        nextRecycleCheck = 0;
         auto next = prefs;
         const auto desktop = dock_sources::DesktopPaths();
         bool changed = false;

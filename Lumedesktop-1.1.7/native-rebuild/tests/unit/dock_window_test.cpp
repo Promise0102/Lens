@@ -75,17 +75,17 @@ LPARAM IconAt(const DockWindow& dock, std::size_t index, int dx = 0) {
     return MAKELPARAM((icon.left + icon.right) / 2 - layer.left + dx, (icon.top + icon.bottom) / 2 - layer.top);
 }
 // Drags items[index] horizontally by `pixels` in small steps.
-void DragBy(const DockWindow& dock, std::size_t index, int pixels) {
+void DragBy(const DockWindow& dock, std::size_t index, int pixels, int down = 0) {
     SendMessageW(dock.Handle(), WM_MOUSEMOVE, 0, IconAt(dock, index));
     Pump(400);
     const LPARAM start = IconAt(dock, index);
     SendMessageW(dock.Handle(), WM_LBUTTONDOWN, MK_LBUTTON, start);
     const int step = pixels > 0 ? 8 : -8;
     for (int moved = 0; std::abs(moved) < std::abs(pixels); moved += step) {
-        SendMessageW(dock.Handle(), WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(GET_X_LPARAM(start) + moved, GET_Y_LPARAM(start)));
+        SendMessageW(dock.Handle(), WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(GET_X_LPARAM(start) + moved, GET_Y_LPARAM(start) + down));
         Pump(16);
     }
-    SendMessageW(dock.Handle(), WM_LBUTTONUP, 0, MAKELPARAM(GET_X_LPARAM(start) + pixels, GET_Y_LPARAM(start)));
+    SendMessageW(dock.Handle(), WM_LBUTTONUP, 0, MAKELPARAM(GET_X_LPARAM(start) + pixels, GET_Y_LPARAM(start) + down));
 }
 LPARAM BeginDragBy(const DockWindow& dock, std::size_t index, int pixels) {
     SendMessageW(dock.Handle(), WM_MOUSEMOVE, 0, IconAt(dock, index));
@@ -105,7 +105,7 @@ LPARAM BeginDragBy(const DockWindow& dock, std::size_t index, int pixels) {
 }
 int OrganizerDragScenario() {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    Check(SUCCEEDED(OleInitialize(nullptr)), "initialize organizer drag fixture OLE");
+    Check(SUCCEEDED(OleInitialize(nullptr)), "initialize Dock fixture OLE");
     unsigned pins = 0, opensWithFiles = 0, discarded = 0;
     std::vector<std::string> imported;
     DockWindowPorts ports;
@@ -176,14 +176,14 @@ int OrganizerDragScenario() {
     std::cout << "organizer to Dock target and ordinary-icon pin route passed\n";
     return 0;
 }
-int IsolatedOrganizerDrag() {
-    const auto name = L"LumeOrganizerDockDrag-" + std::to_wstring(GetCurrentProcessId());
+int IsolatedScenario(const wchar_t* scenario) {
+    const auto name = L"LumeDockFixture-" + std::to_wstring(GetCurrentProcessId());
     HDESK desktop = CreateDesktopW(name.c_str(), nullptr, nullptr, 0, GENERIC_ALL, nullptr);
-    Check(desktop != nullptr, "create private organizer-to-Dock test desktop");
+    Check(desktop != nullptr, "create private Dock test desktop");
     if (!desktop) return 1;
     wchar_t executable[32768]{};
     Check(GetModuleFileNameW(nullptr, executable, 32768) != 0, "find drag fixture executable");
-    std::wstring command = std::wstring(L"\"") + executable + L"\" --organizer-drag-scenario";
+    std::wstring command = std::wstring(L"\"") + executable + L"\" " + scenario;
     std::wstring location = std::wstring(L"WinSta0\\") + name;
     STARTUPINFOW startup{}; startup.cb = sizeof(startup); startup.lpDesktop = location.data();
     startup.dwFlags = STARTF_USESTDHANDLES;
@@ -199,15 +199,15 @@ int IsolatedOrganizerDrag() {
     Check(bounded, "bound the private drag fixture process");
     const bool started = bounded && CreateProcessW(executable, command.data(), nullptr, nullptr, TRUE,
         CREATE_SUSPENDED | CREATE_NO_WINDOW, nullptr, nullptr, &startup, &child);
-    Check(started, "start organizer drag on its private desktop");
+    Check(started, "start Dock scenario on its private desktop");
     DWORD code = 1;
     if (started) {
         const bool assigned = AssignProcessToJobObject(job, child.hProcess) != FALSE;
-        Check(assigned, "assign organizer drag fixture lifetime");
+        Check(assigned, "assign Dock fixture lifetime");
         if (assigned) {
             ResumeThread(child.hThread);
             const bool finished = WaitForSingleObject(child.hProcess, 15000) == WAIT_OBJECT_0;
-            Check(finished, "private organizer drag fixture completes in time");
+            Check(finished, "private Dock fixture completes in time");
             if (finished) GetExitCodeProcess(child.hProcess, &code);
         }
         CloseHandle(child.hThread); CloseHandle(child.hProcess);
@@ -307,13 +307,104 @@ void SystemItemDrops() {
     Check(discarded == "C:/Apps/a.exe" && placed == 99, "a Dock icon dragged onto the bin leaves the Dock");
     bin.Stop();
 }
+void DockRows() {
+    using lume::dock::Edge;
+    const std::vector<Item> rows{
+        {Kind::Launchpad}, {Kind::StartMenu}, {Kind::Pinned, "D:/fixture/network.lnk", "切换网络", false, 0},
+        {Kind::Pinned, "D:/fixture/editor.exe", "Editor", true, 1}, {Kind::Separator},
+        {Kind::Running, "D:/fixture/editor.exe", "Editor", true}, {Kind::Window, "D:/fixture/tool.exe", "Tool", true},
+        {Kind::Separator}, {Kind::NotificationArea}, {Kind::SystemTray}};
+    const auto slot = [&](std::size_t index) { return DockWindow::Slot(rows, index); };
+    Check(slot(2).x < slot(0).x && slot(0).x < slot(1).x && slot(1).x < slot(3).x,
+          "network precedes launchpad and Start without reindexing");
+    Check(slot(4).width == 0 && slot(7).width > 0 && slot(8).y == slot(2).y && slot(9).y == slot(2).y,
+          "tray stays in the pinned row with its separator");
+    Check(slot(5).y + slot(5).height < slot(2).y && slot(6).y == slot(5).y &&
+          std::abs(slot(5).x + slot(6).x + slot(6).width - DockWindow::Width(rows)) < .01f,
+          "running and minimized windows share an independently centred upper row");
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        if (rows[i].kind == Kind::Separator) continue;
+        const auto r = slot(i);
+        Check(DockWindow::Hit(rows, r.x + r.width / 2, r.y + r.height / 2) == i, "slot hit retains model index");
+    }
+    DockWindowPorts ports;
+    ports.publishSlots = false;
+    std::size_t clicked = DockWindow::None;
+    unsigned external = 0, discarded = 0;
+    ports.acceptsDrop = [](const Item& item) { return item.path == "fixture/bin"; };
+    ports.dropOnto = [&](const auto&, const Item&) { ++external; return true; };
+    ports.discard = [&](const Item& item) { if (item.path == "D:/fixture/editor.exe") ++discarded; };
+    ports.activate = [&](std::size_t index) { clicked = index; };
+    DockWindow dock(GetModuleHandleW(nullptr), ports);
+    DockAppearance look; look.frosted = true;
+    for (const auto edge : {Edge::Top, Edge::Left, Edge::Right, Edge::Bottom}) {
+        look.edge = edge;
+        Check(dock.Show(rows, look), "Dock shows on all edges");
+        Pump(350);
+        const auto a = dock.IconBounds(2), b = dock.IconBounds(5);
+        if (edge == Edge::Bottom) Check(b.bottom < a.top, "live running tile above pins");
+        else if (edge == Edge::Top) Check(a.top == b.top, "top edge keeps one row");
+        else Check(a.left == b.left, "side edge keeps one column");
+    }
+    for (std::size_t i : {2u, 0u, 1u, 5u, 8u, 9u}) {
+        clicked = DockWindow::None;
+        const auto point = IconAt(dock, i);
+        SendMessageW(dock.Handle(), WM_LBUTTONDOWN, MK_LBUTTON, point);
+        SendMessageW(dock.Handle(), WM_LBUTTONUP, 0, point);
+        Check(clicked == i, "live click activates the correct network, launchpad, Start, app or tray entry");
+    }
+    auto withBin = rows;
+    withBin.insert(withBin.begin() + 4, Item{Kind::Pinned, "fixture/bin", "Bin", false, 2});
+    Check(dock.Show(withBin, look), "synthetic bin on the pinned row");
+    Pump(550);
+    const auto bin = dock.IconBounds(4), app = dock.IconBounds(3);
+    Check(dock.DropPathsAt({"fixture/sample"}, {(bin.left + bin.right) / 2, (bin.top + bin.bottom) / 2}) &&
+          external == 1, "external files use the drop callback");
+    dock.CompleteRecycle("fixture/bin", false);
+    DragBy(dock, 3, bin.left - app.left);
+    Pump(500);
+    Check(external == 1 && discarded == 1, "internal drop only requests unpinning");
+    auto pins = rows;
+    pins.erase(pins.begin() + 4, pins.begin() + 7);
+    const auto expanded = dock.ScreenBounds();
+    Check(dock.Show(pins, look), "hide empty running row");
+    Pump(500);
+    const auto compact = dock.ScreenBounds();
+    Check(compact.bottom == expanded.bottom && compact.top > expanded.top &&
+          dock.IconBounds(2).right < dock.IconBounds(0).left, "pins remain at bottom with no running entries");
+    for (const RECT display : {RECT{0,0,1920,1080}, RECT{0,0,1366,768}}) {
+        look.monitor = DisplayMonitor{L"Fixture", display, display, true};
+        auto many = rows;
+        for (std::size_t n = 2; n < 28; ++n)
+            many.insert(many.begin() + 2 + n, Item{Kind::Pinned, "fixture/" + std::to_string(n), "Fixture", false, n});
+        Check(dock.Show(many, look), "many pins on a laptop display");
+        Pump(600);
+        SendMessageW(dock.Handle(), WM_MOUSEMOVE, 0, IconAt(dock, 16));
+        Pump(650);
+        const auto bar = dock.ScreenBounds();
+        Check(bar.left >= 0 && bar.right <= display.right && dock.IconBounds(2).left >= bar.left &&
+              dock.IconBounds(many.size() - 1).right <= bar.right, "hover wave stays inside work area");
+        Check(dock.ScaleOf(16) > 1.1f && dock.IconBounds(31).bottom < dock.IconBounds(16).top &&
+              dock.ScaleOf(31) == 1.f, "magnified lower row leaves running icons unobstructed");
+        SendMessageW(dock.Handle(), WM_MOUSELEAVE, 0, 0);
+        Pump(500);
+    }
+    dock.Stop();
+}
 }  // namespace
 int main(int argc, char** argv) {
-    if (argc == 2 && std::string_view(argv[1]) == "--organizer-drag-only") return IsolatedOrganizerDrag();
+    if (argc == 2 && std::string_view(argv[1]) == "--organizer-drag-only") return IsolatedScenario(L"--organizer-drag-scenario");
     if (argc == 2 && std::string_view(argv[1]) == "--organizer-drag-scenario") return OrganizerDragScenario();
+    if (argc == 2 && std::string_view(argv[1]) == "--rows-only") return IsolatedScenario(L"--rows-scenario");
     const bool hoverOnly = argc == 2 && std::string_view(argv[1]) == "--hover-only";
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    if (argc == 2 && std::string_view(argv[1]) == "--rows-scenario") {
+        DockRows();
+        CoUninitialize();
+        if (!failures) std::cout << "PASS two-row layout, edge modes, clicks, network, tray and 28 pins\n";
+        return failures ? 1 : 0;
+    }
     {   // The Recycle Bin shortcut accepts dropped files; other shortcuts do not.
         using namespace lume::platform::windows;
         const auto bin=ShellLocationShortcut(L"::{645FF040-5081-101B-9F08-00AA002F954E}");
@@ -331,10 +422,10 @@ int main(int argc, char** argv) {
                                   {Kind::Pinned, "C:\\Apps\\c.exe", "C", false, 2}, {Kind::Separator, {}, {}, false},
                                   {Kind::Running, "C:\\Apps\\d.exe", "D", true}};
     // Pure layout.
-    Check(std::abs(DockWindow::Width(items) - (2 * DockWindow::Padding + 6 * DockWindow::IconSize + 1 + 6 * DockWindow::Gap)) < .01f,
-          "width covers icons, separator and gaps");
+    Check(std::abs(DockWindow::Width(items) - (2 * DockWindow::Padding + 5 * DockWindow::IconSize + 4 * DockWindow::Gap)) < .01f,
+          "width covers the longer row");
     const auto third = DockWindow::Slot(items, 2);
-    Check(DockWindow::Hit(items, third.x + 5, 30) == 2, "icon hit");
+    Check(DockWindow::Hit(items, third.x + 5, third.y + 5) == 2, "icon hit");
     Check(DockWindow::Hit(items, DockWindow::Slot(items, 5).x, 30) != 5, "separator is not clickable");
     Check(DockWindow::Hit(items, 2, 30) == DockWindow::None, "padding is background");
     Check(std::abs(DockWindow::Magnification(0) - DockWindow::MaxScale) < .001f &&
@@ -390,7 +481,7 @@ int main(int argc, char** argv) {
     SendMessageW(dock.BarHandle(), WM_WINDOWPOSCHANGING, 0, reinterpret_cast<LPARAM>(&implicit));
     Check((implicit.flags & SWP_NOZORDER) != 0, "glass bar rejects implicit z-order changes");
     // Hover magnifies the icon under the pointer more than its neighbours.
-    SendMessageW(dock.Handle(), WM_MOUSEMOVE, 0, DockAt(dock, third.x + third.width / 2, 40));
+    SendMessageW(dock.Handle(), WM_MOUSEMOVE, 0, DockAt(dock, third.x + third.width / 2, third.y + third.height / 2));
     Pump(500);
     Check(dock.ScaleOf(2) > 1.3f && dock.ScaleOf(2) > dock.ScaleOf(3) && dock.ScaleOf(3) > dock.ScaleOf(5) - .01f,
           "hover magnifies the pointed icon most");
@@ -442,7 +533,7 @@ int main(int argc, char** argv) {
     const auto drag = [&](std::size_t index, int pixels) {
         dock.Show(items, false); Pump(600);
         moved = {99, 99, 99};
-        DragBy(dock, index, pixels);
+        DragBy(dock, index, pixels, index == 6 ? dock.IconBounds(2).top - dock.IconBounds(6).top : 0);
         SendMessageW(dock.Handle(), WM_MOUSELEAVE, 0, 0);
         Pump(700);
         return moved;
@@ -467,7 +558,7 @@ int main(int argc, char** argv) {
     // A launchpad item dragged over the Dock opens a gap; leaving closes it.
     RECT barNow{};
     GetWindowRect(dock.BarHandle(), &barNow);
-    const POINT over{(barNow.left + barNow.right) / 2, (barNow.top + barNow.bottom) / 2};
+    const POINT over{(barNow.left + barNow.right) / 2, (dock.IconBounds(2).top + dock.IconBounds(2).bottom) / 2};
     Check(dock.DragHover(over) && dock.DragSlot() != DockWindow::None, "a drag over the Dock opens a slot");
     Pump(500);
     Check(dock.GapOpen() > .9f, "the gap springs open");
@@ -657,7 +748,7 @@ int main(int argc, char** argv) {
             if (release) SendMessageW(out.Handle(), WM_LBUTTONUP, 0, MAKELPARAM(GET_X_LPARAM(start), GET_Y_LPARAM(start) - up));
             return removing;
         };
-        const int away = static_cast<int>(160 * Scale(out.Handle()));
+        const int away = static_cast<int>(270 * Scale(out.Handle()));
         Check(dragUp(1, away, false), "a pinned icon dragged above the Dock is marked for removal");
         HWND ghost = FixtureWindow(L"LumeNativeDockDragIcon");
         Check(ghost && IsWindowVisible(ghost), "the dragged icon follows the pointer outside the Dock");

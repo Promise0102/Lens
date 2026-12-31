@@ -47,7 +47,7 @@ struct Rig {
 void Draw(const Sheet& s,const wchar_t* file,float w=392,unsigned dpi=144,bool english=false,float fade=1){
     WidgetCanvas c;const float h=s.Height();
     Check(c.Begin(w,h,dpi),"canvas");c.Rounded({0,0,w,h},24,0x28292d);c.Rounded({1,1,w-2,h-2},23,0x000000);
-    s.Draw(c,w,h,fade,english,Sheet::FirstPhone,-1,false);
+    s.Draw(c,w,h,fade,english,IslandHover{Sheet::FirstPhone},-1,false);
     WidgetBitmap out;Check(c.Finish(out)&&out.width>100,"render");if(file)SavePng(file,std::move(out));
 }
 void Tester(){

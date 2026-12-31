@@ -39,8 +39,7 @@ public sealed partial record Lyrics(IReadOnlyList<LyricLine> Lines, bool Synced,
             foreach (Match stamp in stamps)
                 result.Add(new(Math.Max(0, StampSeconds(stamp) + offset), text, words));
         }
-        if (result.Count > 0)
-            return InstrumentalNotice(result.Select(l => l.Text)) ? new([], true, source, true) : new(WithoutShortGaps([.. result.OrderBy(l => l.Seconds).Distinct()]), true, source, instrumental);
+        if (result.Count > 0) return Timed(result, source, instrumental);
         var lines = (plain ?? "").Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0).ToArray();
         if (lines.Length == 0) return new([], true, source, instrumental);
         if (InstrumentalNotice(lines)) return new([], true, source, true);
@@ -224,9 +223,19 @@ public sealed partial record Lyrics(IReadOnlyList<LyricLine> Lines, bool Synced,
             if (comma < 0 || text.Length == 0 || !Milliseconds(header[..comma], out double start)) continue;
             result.Add(new(Math.Max(0, start + offset), text, words));
         }
-        if (result.Count > 0)
-            return InstrumentalNotice(result.Select(line => line.Text)) ? new([], true, source, true) : new(WithoutShortGaps([.. result.OrderBy(line => line.Seconds).Distinct()]), true, source, instrumental);
-        return new([], true, source, instrumental);
+        return Timed(result, source, instrumental);
+    }
+
+    private static Lyrics Timed(List<LyricLine> rows, string source, bool instrumental)
+    {
+        // A timestamped status is not a lyric. Keep the gap in a mixed response,
+        // but let the next source try if the whole response is just a status.
+        for (int i = 0; i < rows.Count; i++)
+            if (rows[i].Text.Trim() is "暂无歌词" or "无歌词" or "没有歌词" or "暂无滚动歌词" or "歌词加载中" or "正在加载歌词")
+                rows[i] = new(rows[i].Seconds, "");
+        if (rows.All(row => string.IsNullOrWhiteSpace(row.Text))) return new([], true, source, instrumental);
+        if (InstrumentalNotice(rows.Select(row => row.Text))) return new([], true, source, true);
+        return new(WithoutShortGaps([.. rows.OrderBy(row => row.Seconds).Distinct()]), true, source, instrumental);
     }
     // QQ Music, NetEase and KuGou give a song without words a lyric of only credits ("作曲 : Yiruma") and a notice such as
     // "纯音乐，请欣赏" or "此歌曲为没有填词的纯音乐，请您欣赏"; such a lyric is the song's mark as instrumental. A notice worded

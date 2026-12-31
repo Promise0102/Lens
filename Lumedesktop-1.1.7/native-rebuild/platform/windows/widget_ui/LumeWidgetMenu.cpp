@@ -1,5 +1,6 @@
 #include "StdAfx.h"
 #include "platform/windows/widget_ui/window_layer_policy.h"
+#include "platform/windows/widget_ui/surface_motion.h"
 #include "platform/windows/lume_window_ids.h"
 #include "LumeWidgetMenu.h"
 #include "core/dock/dock_model.h"
@@ -19,6 +20,7 @@
 
 namespace
 {
+using lume::platform::windows::SurfaceMotion;
 constexpr const wchar_t* kWindowClass = lume::window_ids::WidgetMenuClass;
 constexpr int kRootWidth = 250;
 constexpr int kSubmenuWidth = 170;
@@ -282,6 +284,12 @@ struct MenuState
 	LumeWidgetMenu::Scope scope = LumeWidgetMenu::Scope::Desktop;
 	std::vector<MenuItem> items;
 	int hover = -1;
+	SurfaceMotion motion;
+	void SetHover(int row)
+	{
+		hover = row;
+		motion.Move(window, row);
+	}
 	int pressed = -1;
 	int scrollOffset = 0;
 	int visibleRows = 0;
@@ -620,7 +628,6 @@ void DrawMenu(MenuState* state, HDC hdc)
 	lume::platform::windows::direct_write::Style textStyle;
 	textStyle.size = state->compact ? 13.0f : 14.0f;
 	textStyle.flags |= DT_END_ELLIPSIS;
-	Gdiplus::SolidBrush hoverBrush(color(theme.hover, theme.dark ? 28 : 18));
 	Gdiplus::Pen divider(color(theme.divider, theme.dark ? 42 : 32), 1.0f);
 
 	const int end = min(static_cast<int>(state->items.size()),
@@ -640,8 +647,9 @@ void DrawMenu(MenuState* state, HDC hdc)
 			graphics.DrawLine(&divider, rect.X + 4, lineY, rect.GetRight() - 4, lineY);
 			continue;
 		}
-		if (index == state->hover)
+		if (const float ink = state->motion.Highlight(index); ink > 0)
 		{
+			Gdiplus::SolidBrush hoverBrush(color(theme.hover, static_cast<BYTE>((theme.dark ? 28 : 18) * ink)));
 			Gdiplus::GraphicsPath path;
 			AddRoundedRect(path, rect, 5.0f);
 			graphics.FillPath(&hoverBrush, &path);
@@ -674,6 +682,12 @@ void DrawMenu(MenuState* state, HDC hdc)
 		}
 	}
 
+	// Fade the menu contents only, preserving the native backdrop and focus.
+	if (state->motion.entry < 1)
+	{
+		Gdiplus::SolidBrush veil(color(theme.panel, 255 - state->motion.Opacity()));
+		graphics.FillRectangle(&veil, 0, 0, client.right, client.bottom);
+	}
 	Gdiplus::Graphics target(hdc);
 	target.SetPageUnit(Gdiplus::UnitPixel);
 	target.SetInterpolationMode(Gdiplus::InterpolationModeNearestNeighbor);
@@ -793,7 +807,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
 		}
 		if (hover != state->hover)
 		{
-			state->hover = hover;
+			state->SetHover(hover);
 			InvalidateRect(window, nullptr, FALSE);
 			KillTimer(window, 1);
 			if (hover >= 0 && state->items[hover].command == 0 &&
@@ -810,10 +824,21 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
 			return 0;
 		}
 		KillTimer(window, 1);
-		state->hover = -1;
+		state->SetHover(-1);
+		InvalidateRect(window, nullptr, FALSE);
+		return 0;
+	case WM_SETTINGCHANGE:
+		if (wParam != SPI_SETCLIENTAREAANIMATION) break;
+		state->motion.Finish(window);
 		InvalidateRect(window, nullptr, FALSE);
 		return 0;
 	case WM_TIMER:
+		if (wParam == SurfaceMotion::Timer)
+		{
+			state->motion.Tick(window);
+			InvalidateRect(window, nullptr, FALSE);
+			return 0;
+		}
 		if (wParam == kParentHoverTimer)
 		{
 			KillTimer(window, kParentHoverTimer);
@@ -851,7 +876,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
 			state->scrollOffset = min(
 				max(0, state->scrollOffset + direction),
 				static_cast<int>(state->items.size()) - state->visibleRows);
-			state->hover = -1;
+			state->SetHover(-1);
 			InvalidateRect(window, nullptr, FALSE);
 		}
 		return 0;
@@ -915,7 +940,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
 			for (int step = 0; step < count; ++step) {
 				next = (next + direction + count) % count;
 				if (state->items[next].separator || !state->items[next].enabled) continue;
-				state->hover = next;
+				state->SetHover(next);
 				if (next < state->scrollOffset) state->scrollOffset = next;
 				if (next >= state->scrollOffset + state->visibleRows) state->scrollOffset = next - state->visibleRows + 1;
 				InvalidateRect(window, nullptr, FALSE);
@@ -1076,6 +1101,7 @@ UINT ShowPopup(HWND owner, POINT position, MenuKind kind,
 		&backdrop, sizeof(backdrop));
 	SetWindowRgn(state.window, CreateRoundRectRgn(0, 0,
 		state.width + 1, state.height + 1, Scale(&state, 10), Scale(&state, 10)), TRUE);
+	state.motion.Enter(state.window);
 	ShowWindow(state.window, state.keepOwnerFocus ? SW_SHOWNOACTIVATE : SW_SHOWNORMAL);
 	if (!state.keepOwnerFocus) SetForegroundWindow(state.window);
 	SetCapture(state.window);
@@ -1299,7 +1325,8 @@ UINT LumeWidgetMenu::ShowDock(HWND owner, POINT position, bool frosted, bool non
     return DockPopup(owner, position, frosted, none, startPinned, false, false, false, acrylicAvailable, acrylic);
 }
 
-UINT LumeWidgetMenu::ShowIsland(HWND owner, POINT position, bool frosted, bool none, bool editCountdown, bool acrylicAvailable, bool acrylic)
+UINT LumeWidgetMenu::ShowIsland(HWND owner, POINT position, bool frosted, bool none, bool editCountdown,
+                                bool acrylicAvailable, bool acrylic, const std::vector<StyleChoices>& styles)
 {
     std::vector<MenuItem> items {
         { L"材质设置", 0, MenuKind::Material, MenuIcon::Material },
@@ -1307,6 +1334,13 @@ UINT LumeWidgetMenu::ShowIsland(HWND owner, POINT position, bool frosted, bool n
         { L"打开设置", 11, MenuKind::Root, MenuIcon::Settings },
         { L"关闭组件", 1, MenuKind::Root, MenuIcon::Close }
     };
+    for(auto it=styles.rbegin();it!=styles.rend();++it) {
+        if(it->labels.empty())continue;
+        MenuItem group{it->title,0,MenuKind::PanelStyle,MenuIcon::Color};
+        for(UINT i=0;i<it->labels.size();++i)
+            group.children.push_back({it->labels[i],it->firstCommand+i,MenuKind::PanelStyle,MenuIcon::None,false,i==it->selected});
+        items.insert(items.begin(),std::move(group));
+    }
     if (editCountdown) items.insert(items.begin(), { L"编辑倒数日", 12, MenuKind::Root, MenuIcon::Settings });
     return ShowPopup(owner, position, MenuKind::Root, 0, 0, 100, false, &items, MaterialMenu::Widget(frosted,none).WithAcrylic(acrylicAvailable, acrylic));
 }

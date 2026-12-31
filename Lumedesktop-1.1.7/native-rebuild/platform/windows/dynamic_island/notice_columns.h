@@ -1,4 +1,5 @@
 #pragma once
+#include "platform/windows/dynamic_island/island_hover.h"
 // Native Lens presentation inspired by MoFeng2223/BrimDeck's notice columns,
 // session grouping and visible-row batching. See the BrimDeck attribution in
 // the release notices. This implementation owns no receiver, disk or network.
@@ -254,7 +255,7 @@ struct Columns {
         const int hit=FirstHit+static_cast<int>(actions.size());
         actions.push_back({box,kind,id});return hit;
     }
-    void Filters(WidgetCanvas& c,float w,float y,float a,int hover,bool en,float slide=0){
+    void Filters(WidgetCanvas& c,float w,float y,float a,const IslandHover& hover,bool en,float slide=0){
         const float total=en?186.f:164.f;
         const float x=w-total-44;
         auto left=x;
@@ -265,7 +266,7 @@ struct Columns {
             if(!searching)Label(c,query,field,12,.92f*a);
             const int hit=Add({left+total+5,y+1,24,26},Kind::CloseSearch,0,slide);
             const auto mid=left+total+17;
-            for(float d:{-4.f,4.f})c.Line(mid-4,y+14+d,mid+4,y+14-d,White,(hover==hit?1:.64f)*a,1.3f);
+            for(float d:{-4.f,4.f})c.Line(mid-4,y+14+d,mid+4,y+14-d,White,(.64f+.36f*hover(hit))*a,1.3f);
             return;
         }
         c.Rounded({left,y,total,28},8,White,.06f*a);
@@ -275,13 +276,13 @@ struct Columns {
             const auto k=static_cast<Kind>(i);
             const WidgetRect box{left,y,width,28};
             const auto hit=Add(box,k,0,slide);
-            if(filter==k||hit==hover)c.Rounded({left+2,y+2,width-4,24},6,White,(filter==k?.15f:.075f)*a);
+            if(filter==k||hover(hit)>0)c.Rounded({left+2,y+2,width-4,24},6,White,(filter==k?.15f:.075f*hover(hit))*a);
             c.Text(labels[i],box,11.5f,White,(filter==k?.99f:.64f)*a,filter==k?Bold:Normal,Middle);
             left+=width;
         }
         field={x+9,y+3,total-3,22};
         const auto hit=Add({left+2,y,28,28},Kind::Search,0,slide);
-        const auto ink=(hover==hit?1.f:.53f)*a;
+        const auto ink=(.53f+.47f*hover(hit))*a;
         c.AnnularSector(left+15,y+13,4,5.25f,0,360,White,ink);
         c.Line(left+18,y+16,left+22,y+20,White,ink,1.3f);
     }
@@ -307,7 +308,7 @@ struct Columns {
     }
     template<class Icon>
     void Draw(WidgetCanvas& c,const Rows& rows,float width,float height,float alpha,float slide,
-              bool en,int hover,int copied,bool allowOpen,bool allowDelete,Icon icon){
+              bool en,const IslandHover& hover,int copied,bool allowOpen,bool allowDelete,Icon icon){
         actions.clear();
         if(alpha<.01f||width<265||height<160)return;
         const bool dual=width>=540;
@@ -333,12 +334,12 @@ struct Columns {
             const float center=(top+height-14)*.5f;
             const auto toggle=Add({split-6,center-14,12,28},Kind::Fold,0,slide);
             const auto grip=rail?-2:Add({split-6,top,12,height-top-14},Kind::Split,0,slide);
-            const bool lit=hover==grip||hover==toggle||rail;
-            c.Line(split,top,split,height-14,White,(lit?.38f:.12f)*alpha,lit?1.6f:1);
-            if(lit){
-                c.Rounded({split-6,center-13,12,26},6,0x222224,alpha);
+            const float lit=rail?1.f:std::max(hover(grip),hover(toggle));
+            c.Line(split,top,split,height-14,White,(.12f+.26f*lit)*alpha,1.f+.6f*lit);
+            if(lit>0){
+                c.Rounded({split-6,center-13,12,26},6,0x222224,alpha*lit);
                 const float sign=rail?-1.f:1.f;
-                for(float d:{-4.f,4.f})c.Line(split-sign*2,center+d,split+sign*2,center,White,.84f*alpha,1.3f);
+                for(float d:{-4.f,4.f})c.Line(split-sign*2,center+d,split+sign*2,center,White,.84f*alpha*lit,1.3f);
             }
             if(current&&Message(current->Head())){
                 static const auto wechat=Glow(0x21ad83),qq=Glow(0x418ace),ai=Glow(0x8670d4);
@@ -376,9 +377,9 @@ struct Columns {
                 const auto unreadHit=Add(unread,Kind::Unread,0,slide);
                 const auto allHit=Add(allRead,Kind::ReadAll,0,slide);
                 const auto moreHit=Add(more,Kind::More,0,slide);
-                if(unreadOnly||hover==unreadHit)c.Rounded(unread,7,Blue,(unreadOnly?.23f:.12f)*alpha);
-                if(hover==allHit)c.Rounded(allRead,7,White,.1f*alpha);
-                if(hover==moreHit||menu)c.Rounded(more,7,White,.1f*alpha);
+                if(unreadOnly||hover(unreadHit)>0)c.Rounded(unread,7,Blue,(unreadOnly?.23f:.12f*hover(unreadHit))*alpha);
+                if(hover(allHit)>0)c.Rounded(allRead,7,White,.1f*alpha*hover(allHit));
+                if(hover(moreHit)>0||menu)c.Rounded(more,7,White,.1f*alpha*(menu?1.f:hover(moreHit)));
                 c.Text(en?L"Unread":L"未读",unread,11,unreadOnly?0x80c6ff:White,.67f*alpha,Normal,Middle);
                 const float x=right-36,y=top+14;
                 c.Line(x-5,y,x-2,y+3,White,.65f*alpha,1.1f);
@@ -403,7 +404,7 @@ struct Columns {
                     const float y0=std::max(viewport.y,row.y),y1=std::min(bottom,row.y+row.height);
                     if(y1<=y0)continue;
                     const int hit=Add({row.x,y0,row.width,y1-y0},Kind::Select,e.id,slide);
-                    if(&group==current||hit==hover)c.Rounded(row,10,White,(&group==current?.135f:.075f)*alpha);
+                    if(&group==current||hover(hit)>0)c.Rounded(row,10,White,(&group==current?.135f:.075f*hover(hit))*alpha);
                     icon(e,row.x+8,y+13,24,alpha);
                     if(UnreadGroup(group)){
                         c.Ellipse({row.x+26,y+10,8,8},0,alpha);
@@ -441,7 +442,7 @@ struct Columns {
         if(!dual){
             const WidgetRect back{left-5,top-2,28,25};
             const int backHit=Add(back,Kind::Back,0,slide);
-            if(backHit==hover)c.Rounded(back,7,White,.12f*alpha);
+            if(hover(backHit)>0)c.Rounded(back,7,White,.12f*alpha*hover(backHit));
             Symbol(c,Kind::Back,back.x+12,back.y+12,alpha);
             heading+=24;
         }
@@ -451,7 +452,7 @@ struct Columns {
         if(Message(head)&&!Previous(head)){
             const WidgetRect toggle{right-(en?95.f:73.f),top-1,en?95.f:73.f,23};
             const int hit=Add(toggle,Kind::Toggle,head.id,slide);
-            if(hit==hover)c.Rounded(toggle,6,White,.12f*alpha);
+            if(hover(hit)>0)c.Rounded(toggle,6,White,.12f*alpha*hover(hit));
             c.Text(hasUnread?(en?L"Mark read":L"标为已读"):(en?L"Mark unread":L"标为未读"),
                    toggle,10.8f,White,.67f*alpha,Normal,Right);
         }else Label(c,L"Windows",{right-79,top,79,21},11,.52f*alpha,false,Right);
@@ -491,7 +492,7 @@ struct Columns {
                         const auto from=std::max(y0,y),to=std::min(end-4,bottom);
                         if(to>from){
                             const auto hit=Add({left,from,span-6,to-from},Kind::Pick,entry.id,slide);
-                            if(&entry==active||hover==hit)c.Rounded({left,y,span-6,end-y-5},7,White,(&entry==active?.07f:.04f)*alpha);
+                            if(&entry==active||hover(hit)>0)c.Rounded({left,y,span-6,end-y-5},7,White,(&entry==active?.07f:.04f*hover(hit))*alpha);
                         }
                         Label(c,entry.time,{left+5,y+1,textWidth,16},10,.56f*alpha);
                     }
@@ -506,7 +507,7 @@ struct Columns {
         auto action=[&](Kind kind,float x,bool enabled){
             const WidgetRect b{x,footer,32,32};
             const auto hit=enabled?Add(b,kind,active->id,slide):-2;
-            c.Rounded(b,16,White,(hover==hit?.17f:.07f)*alpha);
+            c.Rounded(b,16,White,(.07f+.10f*hover(hit))*alpha);
             Symbol(c,kind,x+16,footer+16,(enabled?.91f:.3f)*alpha,enabled&&copied==hit);
         };
         action(Kind::Remove,left,allowDelete);
@@ -514,7 +515,7 @@ struct Columns {
         if(allowOpen&&active->icon!="ai"){
             const WidgetRect open{right-82,footer,82,32};
             const auto hit=Add(open,Kind::Open,active->id,slide);
-            c.Rounded(open,16,White,(hover==hit?.82f:.98f)*alpha);
+            c.Rounded(open,16,White,(.98f-.16f*hover(hit))*alpha);
             c.Text(Message(*active)?(en?L"Open app":L"打开应用"):(en?L"Open":L"打开"),
                    open,12,0x101217,alpha,Bold,Middle);
         }

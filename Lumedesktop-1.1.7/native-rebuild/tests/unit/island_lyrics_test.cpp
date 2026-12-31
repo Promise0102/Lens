@@ -1,5 +1,6 @@
 // Synthetic captions rendered on an isolated, non-input desktop.
 #include "platform/windows/dynamic_island/island_window.h"
+#include "platform/windows/dynamic_island/island_hover.h"
 #include "platform/windows/dynamic_island/island_tools_data.h"
 #include "platform/windows/widget_ui/window_layer_policy.h"
 #include <gdiplus.h>
@@ -14,6 +15,15 @@ using namespace lume::platform::windows;
 namespace {
 void Check(bool ok,const char* name){if(!ok)throw std::runtime_error(name);}
 void ModelChecks(){
+    IslandHover hover;
+    hover.Move(2);hover.progress=.5f;
+    Check(hover(2)==.5f&&hover(-1)==0,"hover fades in without lighting empty space");
+    hover.Move(3);hover.progress=.5f;
+    Check(hover(2)==.25f&&hover(3)==.5f,"hover interpolates both controls");
+    hover.Move(2);
+    Check(hover(2)==.25f&&hover(3)==.5f,"rapid reversal resumes from current feedback");
+    hover.Move(-1);hover.progress=1;
+    Check(hover(2)==0&&hover(3)==0&&hover(-1)==0,"hover leaves without a stale highlight");
     using dynamic_island::TimedWordRanges;
     dynamic_island::LyricCue words{2.,5.,L"测试 片段 A",{{2.,3.,L"测试"},{3.,4.,L"片段"},{4.,5.,L"A"}}};
     const auto edges=TimedWordRanges(words,5.);
@@ -78,12 +88,107 @@ void NativeChecks(bool save){
     m.session=1;m.id="test-1";m.available=m.playing=true;m.app="LumaDesk:preview";
     m.title=L"灵动岛 · 歌词预览";m.artist=L"本地模拟";
     const auto width=[&](){RECT r{};GetWindowRect(island.Handle(),&r);return r.right-r.left;};
-    island.Update(view);island.Settle();const int normal=width();
+    const auto height=[&](){RECT r{};GetWindowRect(island.Handle(),&r);return r.bottom-r.top;};
+    island.Update(view);island.Settle();const int normal=width(),normalHeight=height();
     m.liveLyric=L"当前行 · 正在播放";m.liveLyricNext=L"下一行 · 即将显示";
     island.Update(view);island.Settle();
     Check(width()>normal,"caption lane width");
     Check((GetWindowLongPtrW(island.Handle(),GWL_EXSTYLE)&WS_EX_TOPMOST)!=0,"captions above applications");
     Save(island,L"compact.png",save);
+    const int tall=height();
+    Check(tall>normalHeight,"captions extend below the clock");
+    const auto live=m;
+    m.playing=false;island.Update(view);island.Settle();
+    Check(height()==normalHeight&&width()==normal,"pause retracts compact captions");
+    display.compactTimeEnabled=false;
+    Check(island.SetDisplay(display),"disable compact clock");
+    island.Settle();
+    const int plainWidth=width(),plainHeight=height();
+    Check(plainWidth<normal&&plainHeight<normalHeight&&std::abs(plainWidth-4*plainHeight)<5,"paused plain bar");
+    const auto paused=island.Frame().pixels;
+    island.Update({});island.Settle();
+    Check(width()==plainWidth&&height()==plainHeight&&island.Frame().pixels==paused,"empty and paused bars match");
+    const LPARAM center=MAKELPARAM(plainWidth/2,plainHeight/2);
+    SendMessageW(island.Handle(),WM_LBUTTONDOWN,MK_LBUTTON,center);
+    SendMessageW(island.Handle(),WM_LBUTTONUP,0,center);
+    island.Settle();Check(island.Expanded(),"plain bar still opens the island");
+    island.Expand(false);island.Update(view);island.Settle();
+    m.playing=true;island.Update(view);island.Settle();
+    const int lineWidth=width();
+    Check(lineWidth>normal&&height()<tall,"compact clock off keeps captions in one row");
+    m.liveLyric.clear();m.liveLyricNext.clear();island.Update(view);island.Settle();
+    Check(width()>plainWidth&&width()<lineWidth&&height()==normalHeight,"song title fits in a shorter row");
+    m=live;m.playing=false;island.Update(view);island.Settle();
+    Check(width()==plainWidth&&height()==plainHeight,"pause restores the plain bar");
+    display.compactTimeEnabled=true;
+    Check(island.SetDisplay(display),"restore compact clock");
+    island.Settle();Check(width()==normal&&height()==normalHeight,"clock and face restore together");
+    m.playing=true;m.liveLyric.clear();m.liveLyricNext.clear();
+    m.positionKnown=true;m.duration=22.;
+    m.lyrics=std::make_shared<const std::vector<dynamic_island::LyricCue>>(
+        std::vector<dynamic_island::LyricCue>{{3,5,L"同步测试"},{15,19,L"第二段"}});
+    island.Update(view);island.Settle();
+    Check(height()==normalHeight,"no empty row during intro");
+    m.position=4.;island.Update(view);island.Settle();
+    Check(height()==tall,"timed caption opens row");
+    m.position=10.;island.Update(view);island.Settle();
+    Check(height()==normalHeight,"instrumental gap retracts row");
+    m.position=4.;island.Update(view);island.Settle();
+    Check(height()==tall,"seek restores compact row");
+
+    // An identified player keeps its cover during an intro; unrelated video does not.
+    m.lyrics.reset();m.neteaseSongId="synthetic";
+    island.Update(view);island.Settle();
+    Check(height()==tall,"known track during intro");
+    const auto coverPixel=[&](){
+        const auto frame=island.Frame();
+        const auto x=static_cast<unsigned>(width()/8),y=static_cast<unsigned>(height()/2);
+        Check(x<frame.width&&y<frame.height,"compact cover bounds");
+        return frame.pixels[static_cast<std::size_t>(y)*frame.width+x];
+    };
+    const auto fallback=coverPixel();
+    m.artwork="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAAEnQAABJ0Ad5mH3gAAAAiSURBVChThcihEQAACAAh919aOx88GjP7SCihhBJKKKEEDoMXf4GjQpJVAAAAAElFTkSuQmCC";
+    island.Update(view);island.Settle();
+    Check(coverPixel()!=fallback,"compact cover replaces fallback");
+    Save(island,L"cover-intro.png",save);
+    m.artwork.clear();island.Update(view);island.Settle();
+    Check(coverPixel()==fallback,"expired artwork clears");
+    m.playing=false;island.Update(view);island.Settle();
+    Check(height()==normalHeight,"paused identified track retracts");
+    m.neteaseSongId.clear();m.app="browser.exe";m.playing=true;
+    island.Update(view);island.Settle();
+    Check(height()==normalHeight,"no cover strip for unrelated media");
+
+    m.app=live.app;m.id="follow-test";m.duration=35.;
+    m.lyrics=std::make_shared<const std::vector<dynamic_island::LyricCue>>(
+        std::vector<dynamic_island::LyricCue>{
+            {0,10,L"逐字时标高亮测试",{{0,1,L"逐字时标高亮"},{9,10,L"测试"}}},
+            {10,20,L"逐行进度高亮测试"},
+            {20,30,L"这是一段用于检查超长字幕横向跟随并完整显示最后几个字的本地测试文本"}});
+    const auto bright=[&](double pos){
+        m.position=pos;island.Update(view);island.Settle();
+        const auto frame=island.Frame();
+        const auto w=static_cast<unsigned>(width()),h=static_cast<unsigned>(height());
+        Check(w<=frame.width&&h<=frame.height,"compact lyric bounds");
+        unsigned count=0;
+        for(unsigned y=h*59/100;y<h;++y)for(unsigned x=w/4;x<w;++x){
+            const auto px=frame.pixels[static_cast<std::size_t>(y)*frame.width+x];
+            if(((px>>8)&255u)>180)++count;
+        }
+        return count;
+    };
+    const auto afterWord=bright(2.);
+    Check(afterWord>0&&bright(8.)==afterWord,"explicit word gap does not use line interpolation");
+    Save(island,L"compact-word.png",save);
+    BOOL animations=TRUE;
+    SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&animations,0);
+    const auto beginning=bright(11.);
+    const auto late=bright(19.);
+    if(animations)Check(late>beginning&&bright(11.)<late,"line sweep follows playback and seeks");
+    bright(20.1);Save(island,L"compact-start.png",save);
+    bright(25.);Save(island,L"compact-middle.png",save);
+    bright(29.9);Save(island,L"compact-end.png",save);
+    m=live;island.Update(view);island.Settle();
     island.Expand(true);island.Settle();Save(island,L"expanded.png",save);
     const auto original=m;
     m.id="timed-test";m.positionKnown=true;m.duration=10;m.lyricFontSize=17;

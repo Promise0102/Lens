@@ -349,3 +349,6 @@ html:has(.todo-editor-page), .todo-editor-page { height: 100%; margin: 0; overfl
 .tb-sheet--standalone { position: static; display: block; height: 100%; padding: 0; }
 .tb-sheet--standalone .tb-sheet__panel { width: 100%; height: 100%; max-height: none; border-radius: 0; box-shadow: none; opacity: 1; transform: none; transition: none; }
 .tb-sheet--standalone .tb-sheet__head[data-tb-drag] { cursor: default; user-select: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .tb-sheet--standalone:not([hidden]) .tb-sheet__panel { animation: tb-pop 160ms var(--tb-ease); }
+}
