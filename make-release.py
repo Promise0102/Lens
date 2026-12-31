@@ -3,7 +3,7 @@ from pathlib import Path
 from zipfile import ZipFile, ZIP_DEFLATED
 import argparse, configparser, hashlib, os, re
 base = Path(__file__).resolve().parent
-ver = '1.1.7.20'
+ver = '1.1.7.24'
 title = 'Lens'
 stage = base / ('export-' + ver)
 glass_mods = {
@@ -72,7 +72,7 @@ def archive(dest, root, files):
     os.replace(temp, dest)
 def source():
     check_glass(base/'third-party/ExplorerGlass')
-    exclude = ['Lumedesktop-1.1.7/build-artifacts','Lumedesktop-1.1.7/showcase',
+    exclude = ['Lumedesktop-1.1.7/build-artifacts','Lumedesktop-1.1.7/showcase','Lumedesktop-1.1.7/native-rebuild/brim/obj','Lumedesktop-1.1.7/native-rebuild/brim/bin',
                'MiFi-client/vendor/webview','MiFi-client/vendor/webview.zip','MiFi-client/vendor/preview.json.gz',
                'MiFi-client/vendor/preview-assets.zip','MiFi-client/dist','MiFi-client/tests/bin',
                'MiFi-client/upstream/web/node_modules']
@@ -80,6 +80,13 @@ def source():
         for directory, dirs, files in os.walk(base / name):
             d=Path(directory)
             dirs[:] = [f for f in dirs if f not in ('.git','node_modules','__pycache__') and (d/f).relative_to(base).as_posix() not in exclude]
+            if name=='WindSend-Android' and 'tls' in dirs and re.fullmatch(
+                    r'core/protocol/src/(main|test|testFixtures)/kotlin/com/doraemon/windsend/protocol',
+                    d.relative_to(base/name).as_posix()):
+                # This exact source path holds Kotlin TLS clients and protocol tests.
+                # Exclude runtime certificate directories everywhere else.
+                for p in (d/'tls').glob('*.kt'):
+                    if p.is_file() and not p.is_symlink():yield p
             if name in ('LumaDrop','WindSend-Android'):
                 dirs[:]=[f for f in dirs if f not in ('.gradle','.kotlin','.vendor','.idea','build','dist','out','test-bin','.cxx','keystore','logs','tls')]
             for filename in files:
@@ -88,7 +95,7 @@ def source():
                     continue
                 if (d/filename).relative_to(base).as_posix() not in exclude and not filename.startswith(('.icon-', '.package-', '.copy-')):
                     yield d/filename
-    for item in ['package-local.ps1','prepare-explorer-glass.ps1','BUILD-LOCAL.md','使用说明.md','make-release.py']:
+    for item in ['package-local.ps1','prepare-explorer-glass.ps1','BUILD-LOCAL.md','使用说明.md','make-release.py','README.md','LICENSE','docs/THIRD-PARTY-NOTICES.txt','docs/images/music.png','docs/images/notifications.png']:
         yield base/item
     for item in ['ui-simulation.cjs','render-card.in','render-card.ps1','test-appearance.ps1','appearance-test.cpp',
                  'check-desktop-still.cpp','measure-card.ps1',
@@ -113,7 +120,7 @@ def source():
             if p.suffix.lower() in ('.ps1','.cpp','.h','.py','.cjs') or (
                     p.suffix.lower()=='.json' and re.search(r'(?:^|[._-])fake(?:$|[._-])',p.stem,re.I)):
                 yield p
-    for folder in ('message-popup','tile-snap','player-icon','lyrics-probe'):
+    for folder in ('message-popup','tile-snap','player-icon','lyrics-probe','paste-popup'):
         tests=base/'simulation'/folder
         if tests.is_symlink() or tests.is_junction(): continue
         for p in tests.glob('*'):

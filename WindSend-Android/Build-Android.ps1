@@ -2,6 +2,7 @@
 param(
     [string]$SdkRoot='',
     [string]$GradlePath='',
+    [string]$GradleHome='',
     [string]$OutputPath='',
     [switch]$Offline,
     [switch]$SignExisting,
@@ -45,7 +46,8 @@ try {
         $env:JAVA_HOME=Split-Path $bin
         $env:ANDROID_HOME=$SdkRoot
         $env:ANDROID_SDK_ROOT=$SdkRoot
-        $env:GRADLE_USER_HOME=Join-Path $base '.vendor\gradle-home'
+        if($GradleHome){$env:GRADLE_USER_HOME=(Resolve-Path -LiteralPath $GradleHome).Path}
+        else{$env:GRADLE_USER_HOME=Join-Path $base '.vendor\gradle-home'}
         $opts=@(':app:assembleRelease','--no-daemon','--no-configuration-cache','--console=plain')
         if($Offline){$opts+='--offline'}
         & $GradlePath @opts

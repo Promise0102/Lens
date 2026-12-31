@@ -2,6 +2,9 @@ import {t} from './localization.js';
 import {toggle,titlebarBackIcon,escapeHTML as h} from './dom.js';
 
 const symbols={
+  change:'<path d="m14 5 5 5M4 20l5-1L21 7a2 2 0 0 0 0-3l-1-1a2 2 0 0 0-3 0L5 15zM12 20h9"/>',
+  book:'<path d="M12 6v15M12 6q-4-4-10-2v15q6-2 10 2 4-4 10-2V4q-6-2-10 2Z"/>',
+  down:'<path d="m6 9 6 6 6-6"/>',
   bell:'<path d="M5 10a7 7 0 0 1 14 0v3l2 3v1H3v-1l2-3zM9.5 20a3 3 0 0 0 5 0M12 3V1.6"/>',
   scan:'<path d="M3 8V4a1 1 0 0 1 1-1h4m8 0h4a1 1 0 0 1 1 1v4M3 16v4a1 1 0 0 0 1 1h4m8 0h4a1 1 0 0 0 1-1v-4M2 12h20"/>',
   codex:'<path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/>',
@@ -63,6 +66,7 @@ function errorText(code){
     start:t('风传启动失败，请检查安装文件后重试。','WindSend could not start. Check the installation and try again.'),
     stopped:t('风传已退出，可重新打开互联。','WindSend exited. Turn Link on to start it again.'),
     folder:t('无法打开安卓安装包目录，请检查安装文件。','Could not open the Android installer folder. Check the installation.'),
+    receiveConfig:t('无法读取或保存接收文件夹，请选择可写入的本地文件夹后重试。','Could not open or save the receive folder. Try a writable local folder.'),
     offline:t('暂时无法获取互联状态。','Could not read Link status.'),
   }[code]||'';
 }
@@ -79,6 +83,7 @@ function markup(){
         <div class="ln-body">
           <div class="ln-flex"><h2>${t('风传','WindSend')}</h2><span class="ln-status" role="status"></span></div>
           <p data-ln-hint></p>
+          <ul class="ln-phones" aria-label="${t('定向投送设备','Direct transfer devices')}" aria-live="polite" hidden></ul>
         </div>
         <div class="ln-switch ln-flex"><strong>${t('启用互联','Enable Link')}</strong>
           ${toggle(false,t('启用互联','Enable Link'),'link-toggle',true)}</div>
@@ -109,6 +114,31 @@ function markup(){
         </div>
       </section>
       <div class="ln-columns">
+        <section class="ln-card ln-receive" aria-labelledby="ln-receive-title">
+          <header class="ln-flex">${tile('folder')}<h2 class="ln-body" id="ln-receive-title">${t('接收文件夹','Receive folder')}</h2></header>
+          <p class="ln-receive-note">${t('手机发来的文件将保存到这里。','Files sent from your phone are saved here.')}</p>
+          <div class="ln-path" dir="ltr" tabindex="0" aria-label="${t('接收路径','Folder path')}"></div>
+          <div class="ln-folder-actions ln-flex">
+            ${btn('openReceiveFolder',t('打开文件夹','Open folder'),'folder','ln-primary')}
+            ${btn('chooseReceiveFolder',t('更改位置','Change location'),'change')}
+          </div>
+          <div class="ln-folder-status" role="status" hidden></div>
+          <div class="ln-pending ln-flex" hidden>
+            <p class="ln-body">${t('重启互联后，新文件将保存到所选位置。','New files will use this location after you restart Link.')}</p>
+            ${btn('restartLink',t('重启互联','Restart Link'),'refresh','ln-subtle')}
+          </div>
+        </section>
+        <section class="ln-card ln-network">
+          <header class="ln-flex">${tile('network')}<h2 class="ln-body">${t('本机地址','PC addresses')}</h2>
+            ${btn('refresh',t('刷新','Refresh'),'refresh','ln-subtle')}</header>
+          <div class="ln-addresses"></div>
+          <div class="ln-port ln-flex"><span>${t('端口','Port')}</span><b></b><span class="ln-copy-status" role="status"></span></div>
+          <div class="ln-channel ln-flex"><span class="ln-body">${t('灵动岛投送','Island transfers')}</span><span data-ln-channel role="status"></span></div>
+        </section>
+      </div>
+      <details class="ln-guide">
+        <summary class="ln-flex">${tile('book')}<span>${t('使用指南','How to use Link')}</span><span class="ln-guide-label ln-body">${t('配对、文件互传与剪贴板','Pairing, file transfers and clipboard')}</span>${icon('down',18)}</summary>
+        <div class="ln-columns ln-guide-content">
         <section class="ln-card ln-pair">
           <header class="ln-flex">${tile('phone')}<h2>${t('首次配对','Pair your phone')}</h2></header>
           <ol>
@@ -119,30 +149,25 @@ function markup(){
             <li><strong>${t('在手机上添加电脑','Add this PC on your phone')}</strong>
               <p>${t('点「＋」选择「自动发现」，或选「指定地址」填写电脑 IP 和端口。','In WindSend, tap + and use Auto discovery. To connect by address, enter this PC’s IP address and port.')}</p></li>
           </ol>
-          <p class="ln-island" data-link-pair-extra>${icon('info',16)}<span>${t('在手机的「连续剪贴板同步」页开启「后台互联」，将文件拖到灵动岛即可选择在线手机。','On your phone, turn on Background Link under Live clipboard sync. Drag files to Dynamic Island and choose an online phone.')}</span></p>
+          <p class="ln-island" data-link-pair-extra>${icon('info',16)}<span>${t('请安装随 Lens 提供的最新版手机端。配对后打开手机端即可连接灵动岛。要在锁屏或切换应用后保持连接，请在「连续剪贴板同步」页开启「后台互联」。','Install the latest Android app bundled with Lens. After pairing, open it to join Dynamic Island. For a persistent connection, turn on Background Link under Live clipboard sync.')}</span></p>
         </section>
-        <section class="ln-card ln-network">
-          <header class="ln-flex">${tile('network')}<h2 class="ln-body">${t('本机地址','PC addresses')}</h2>
-            ${btn('refresh',t('刷新','Refresh'),'refresh','ln-subtle')}</header>
-          <div class="ln-addresses"></div>
-          <div class="ln-port ln-flex"><span>${t('端口','Port')}</span><b></b><span class="ln-copy-status" role="status"></span></div>
-          <div class="ln-remote"><strong class="ln-flex">${icon('globe',16)}${t('跨网络连接','Across networks')}</strong>
-            <p>${t('两端加入同一个 Tailscale 私网，在手机上填写电脑的 Tailscale IP。灵动岛发送和手机提醒需要直连，风传中继仅用于常规互传与剪贴板。','Join the same Tailscale network and enter the PC’s Tailscale IP on the phone. Dynamic Island and phone alerts need a direct connection. WindSend Relay supports regular transfers and clipboard sync.')}</p></div>
-        </section>
-      </div>
-      <div class="ln-columns ln-usage">
-        <section class="ln-card">
+        <div class="ln-guide-stack">
+        <section class="ln-card ln-usage">
           <header class="ln-flex">${tile('file')}<h2>${t('文件互传','File transfer')}</h2></header>
           <p>${t('电脑复制文件或文件夹后，在手机端点「复制」接收。手机发到电脑时，点「文件」选择要发送的文件。','Copy files or folders on your PC, then tap Copy on your phone to receive them. To send to your PC, tap File and choose files on your phone.')}</p>
         </section>
-        <section class="ln-card">
+        <section class="ln-card ln-usage">
           <header class="ln-flex">${tile('clip')}<h2>${t('共享剪贴板','Shared clipboard')}</h2></header>
           <p>${t('在手机端点「复制」获取电脑剪贴板，点「推送」把手机剪贴板发到电脑。需要持续同步时，在手机的设备菜单开启「连续剪贴板同步」。','On your phone, tap Copy to get the PC clipboard or Push to send the phone clipboard. For continuous sync, open the phone’s device menu and enable live clipboard sync.')}</p>
         </section>
-      </div>
+        </div>
+        </div>
+          <div class="ln-remote"><strong class="ln-flex">${icon('globe',16)}${t('跨网络连接','Across networks')}</strong>
+            <p>${t('两端加入同一个 Tailscale 私网，在手机上填写电脑的 Tailscale IP。灵动岛发送和手机提醒需要直连，风传中继仅用于常规互传与剪贴板。','Join the same Tailscale network and enter the PC’s Tailscale IP on the phone. Dynamic Island and phone alerts need a direct connection. WindSend Relay supports regular transfers and clipboard sync.')}</p></div>
+      </details>
     </div></div>`;
 }
-export function confirmStop(app){
+export function confirmStop(app,restart=false){
   // WebView disables script dialogs. An accessible, in-app confirmation is
   // shared by both entry points, including the home card's master switch.
   return new Promise(resolve=>{
@@ -151,9 +176,11 @@ export function confirmStop(app){
     d.setAttribute('aria-labelledby','ln-confirm-title');
     d.setAttribute('aria-describedby','ln-confirm-body');
     d.innerHTML=`<link rel="stylesheet" href="link.css">
-      <h2 id="ln-confirm-title">${t('关闭互联？','Turn off Link?')}</h2>
-      <p id="ln-confirm-body">${t('风传将退出，文件传输、剪贴板同步和手机提醒将停止。','WindSend will quit. File transfers, clipboard sync and phone alerts will stop.')}</p>
-      <div class="ln-flex">${btn('cancel',t('取消','Cancel'))}${btn('stop',t('关闭互联','Turn off Link'),'','ln-danger')}</div>`;
+      <h2 id="ln-confirm-title">${restart?t('重启互联？','Restart Link?'):t('关闭互联？','Turn off Link?')}</h2>
+      <p id="ln-confirm-body">${restart
+        ?t('重启会中断正在传输的文件，并暂时暂停剪贴板同步和手机提醒。确认传输已完成后再继续。','Restarting interrupts file transfers and briefly pauses clipboard sync and alerts. Make sure transfers are complete before continuing.')
+        :t('风传将退出，文件传输、剪贴板同步和手机提醒将停止。','WindSend will quit. File transfers, clipboard sync and phone alerts will stop.')}</p>
+      <div class="ln-flex">${btn('cancel',t('取消','Cancel'))}${btn('stop',restart?t('重启互联','Restart Link'):t('关闭互联','Turn off Link'),'','ln-danger')}</div>`;
     d.querySelector('[data-ln="cancel"]').autofocus=true;
     d.addEventListener('click',event=>{
       const target=event.target.closest('[data-ln]');
@@ -171,6 +198,9 @@ export function mountLink(root,send) {
   const alert=el('.ln-alert'),feedback=el('.ln-copy-status');
   const progress=el('.ln-progress-list'),summary=el('.ln-progress-status'),alerts=el('.ln-alerts');
   const scan=el('[data-ln="scanProgress"]'),stop=el('[data-ln="stopProgress"]'),codex=el('[data-action="link-codex"]');
+  const phones=el('.ln-phones'),channel=el('[data-ln-channel]'),directory=el('.ln-path');
+  const openFolder=el('[data-ln="openReceiveFolder"]'),changeFolder=el('[data-ln="chooseReceiveFolder"]');
+  const pending=el('.ln-pending'),folderStatus=el('.ln-folder-status');
   // Native snapshots drive progress. No timers, polling, activity titles,
   // clipboard content or Codex event payloads are stored on this page.
   const meters=new Map();
@@ -270,21 +300,86 @@ export function mountLink(root,send) {
       feedback.textContent=t('请按 Ctrl+C 手动复制','Press Ctrl+C to copy');
     }
   }
+  let phoneSignature='',confirmingRestart=false;
+  function syncPhones(data){
+    const unavailable=data?.error==='offline';
+    const enabled=!!data?.enabled&&!unavailable;
+    const mode=enabled?data.channel:'off';
+    const rows=data?.phones??[];
+    const registered=rows.length>0;
+    const online=mode==='ready'&&rows.some(phone=>phone.online);
+    const status=unavailable?t('状态未知','Unknown'):
+      mode==='ready'?(online?t('可发送','Ready to send'):t('等待手机','Waiting for phone')):
+      mode==='starting'?t('正在连接','Connecting'):
+      mode==='unavailable'?t('暂不可用','Unavailable'):
+      enabled?t('未就绪','Not ready'):t('未启用','Off');
+    const message=unavailable?t('请重试以读取互联状态。','Retry to check Link status.'):
+      !enabled?t('开启后，风传将在 Windows 托盘运行。','Turn on Link to run WindSend in the system tray.'):
+      mode==='unavailable'?t('灵动岛投送暂不可用。请检查端口 6780 后刷新。','Island transfers are unavailable. Check port 6780 and refresh.'):
+      mode==='starting'?t('正在连接手机投送服务…','Connecting to the phone transfer service…'):
+      mode!=='ready'?t('请从风传托盘菜单配对手机。','Pair a phone from the WindSend tray menu.'):
+      online?t('将文件拖到灵动岛，选择在线手机即可发送。','Drag files to Dynamic Island and select an online phone.'):
+      registered?t('请在手机上打开棱光互联，或开启「后台互联」保持在线。','Open the Android app or enable Background Link to stay online.'):
+      t('已在风传配对？请打开随 Lens 提供的最新版棱光互联。','Already paired in WindSend? Open the latest Android app bundled with Lens.');
+    if(hint.textContent!==message)hint.textContent=message;
+    if(channel.textContent!==status)channel.textContent=status;
+    channel.dataset.level=online?'live':mode==='unavailable'?'warn':'idle';
+    const key=JSON.stringify([mode,rows]);
+    if(key===phoneSignature)return;
+    phoneSignature=key;
+    phones.replaceChildren();
+    phones.hidden=!registered;
+    for(const phone of rows){
+      const ready=mode==='ready'&&phone.online;
+      const li=root.ownerDocument.createElement('li');li.className='ln-phone-chip';
+      li.dataset.online=String(ready);
+      li.innerHTML=`${icon('phone',16)}<bdi></bdi><span></span>`;
+      const label=li.querySelector('bdi');
+      label.textContent=phone.name;label.title=phone.name;
+      li.querySelector('span').textContent=ready?t('在线','Online'):t('离线','Offline');
+      phones.append(li);
+    }
+  }
+  function syncFolder(data,action){
+    const supported=typeof data?.receiveFolder==='string';
+    const path=data?.receiveFolder||'';
+    const value=path||(!data?t('正在读取…','Checking…'):supported?t('暂未读取到接收位置','Receive location not available yet'):t('暂不可用','Unavailable'));
+    if(directory.textContent!==value){directory.textContent=value;directory.title=path;}
+    directory.dataset.empty=String(!path);
+    const inactive=!!action||!supported||data?.error==='offline';
+    changeFolder.disabled=inactive;
+    openFolder.disabled=inactive||!path;
+    pending.hidden=!(data?.enabled&&data.receivePending&&supported);
+    const detail=data?.error==='receiveConfig'?errorText(data.error):
+      action==='chooseReceiveFolder'?t('请在系统窗口中选择文件夹…','Choose a folder in the system dialog…'):
+      action==='restartLink'?t('正在重启互联…','Restarting Link…'):'';
+    if(folderStatus.textContent!==detail)folderStatus.textContent=detail;
+    folderStatus.hidden=!detail;
+    folderStatus.classList.toggle('ln-warning',data?.error==='receiveConfig');
+  }
+  async function restart(){
+    if(confirmingRestart||!last?.enabled||!last.receivePending)return;
+    confirmingRestart=true;
+    const desired=last.receiveFolder;
+    try{
+      if(await confirmStop(root,true)&&!disposed&&last?.enabled&&last.receivePending&&last.receiveFolder===desired)
+        send('restartLink');
+    }finally{confirmingRestart=false;}
+  }
   function sync(data,action=''){
     last=data;
     const live=!!data?.enabled,offline=data?.error==='offline',loading=!!action;
     inner.setAttribute('aria-busy',String(loading));
     card.dataset.live=String(live&&!offline);
-    state.textContent=loading&&action!=='openApk'
-      ? action==='enable'?t('正在启动','Starting'):action==='disable'?t('正在停止','Stopping'):t('正在读取','Checking')
-      : offline?t('状态未知','Unknown'):live?t('已启动','Running'):t('未启动','Stopped');
-    hint.textContent=live&&!offline
-      ? t('Rust 版已在 Windows 托盘运行。配对和设备操作请在风传中完成。','The Rust app is running in the Windows tray. Use WindSend to pair and manage devices.')
-      : t('开启后，风传 Rust 版将在 Windows 托盘运行。','Turning on Link starts WindSend for Windows (Rust) in the system tray.');
+    state.textContent=action==='enable'?t('正在启动','Starting'):action==='disable'?t('正在停止','Stopping'):
+      action==='restartLink'?t('正在重启','Restarting'):
+      action==='snapshot'&&!data?t('正在读取','Checking'):
+      offline?t('状态未知','Unknown'):live?t('已启动','Running'):t('未启动','Stopped');
+    syncPhones(data);
     onOff.setAttribute('aria-checked',String(live));
     onOff.classList.toggle('checked',live);
     onOff.disabled=loading||offline;
-    const error=errorText(data?.error);
+    const error=data?.error==='receiveConfig'?'':errorText(data?.error);
     alert.hidden=!error;
     alert.firstElementChild.textContent=error;
     alert.querySelector('button').hidden=!offline;
@@ -294,6 +389,7 @@ export function mountLink(root,send) {
     }
     for(const btn of root.querySelectorAll('button[data-ln]'))
       btn.disabled=loading||(offline&&btn.dataset.ln!=='snapshot');
+    syncFolder(data,action);
     syncAlerts(data,action);
   }
   function click(event){
@@ -309,14 +405,16 @@ export function mountLink(root,send) {
       send(action,{value:btn.dataset.task});
     }
     else if((action==='scanProgress'||action==='stopProgress')&&last?.enabled)send(action);
-    else if(['refresh','openApk','snapshot'].includes(action))send(action);
+    else if(action==='restartLink')restart();
+    else if(['refresh','openApk','snapshot','openReceiveFolder','chooseReceiveFolder'].includes(action))send(action);
   }
   root.addEventListener('click',click);
   sync(null,'snapshot');
   return {
     sync,busy:action=>sync(last,action),offline:()=>sync({enabled:false,error:'offline'}),
     dispose(){
-      disposed=true;++copyEpoch;last=null;signature='';meters.clear();
+      disposed=true;++copyEpoch;last=null;signature=phoneSignature='';meters.clear();
+      root.querySelector('dialog.ln-confirm')?.close('cancel');
       clearTimeout(feedbackTimer);root.removeEventListener('click',click);
     },
   };

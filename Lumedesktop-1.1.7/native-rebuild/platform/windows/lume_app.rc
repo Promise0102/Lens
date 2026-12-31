@@ -3,8 +3,8 @@
 IDI_LUME_APP ICON "../../packaging/Lume-Prism.ico"
 
 1 VERSIONINFO
- FILEVERSION 1,1,7,20
- PRODUCTVERSION 1,1,7,20
+ FILEVERSION 1,1,7,24
+ PRODUCTVERSION 1,1,7,24
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS 0x40004L
@@ -21,14 +21,14 @@ BEGIN
 #else
    VALUE "FileDescription", "Lens"
 #endif
-   VALUE "FileVersion", "1.1.7.20"
+   VALUE "FileVersion", "1.1.7.24"
    VALUE "ProductName", "Lens"
 #ifdef LENS_ICON_HELPER
    VALUE "OriginalFilename", "LumeIconHost.exe"
 #else
    VALUE "OriginalFilename", "Lens.exe"
 #endif
-   VALUE "ProductVersion", "1.1.7.20"
+   VALUE "ProductVersion", "1.1.7.24"
   END
  END
  BLOCK "VarFileInfo"

@@ -88,6 +88,8 @@ internal fun HomeScreen(
     settings: AppUiSettings,
     deviceStoreState: DeviceStoreState,
     onRetryDeviceLoad: () -> Unit,
+    inboxStatus: com.doraemon.windsend.sync.IslandFileStatus = com.doraemon.windsend.sync.IslandFileStatus(),
+    onInboxSelect: (String?) -> Unit = {},
     activeTransfers: Map<String, ActiveTransferState>,
     backgroundRequests: Collection<ActiveTransferState>,
     nextDiagnosticOpId: () -> String,
@@ -394,6 +396,8 @@ internal fun HomeScreen(
                                         onOpenClipboardSync = { onOpenClipboardSync(device.id) },
                                         onEdit = { onOpenDeviceSettings(device.id) },
                                         onDelete = { deletingDevice = device },
+                                        islandStatus = inboxStatus,
+                                        onIslandSelect = onInboxSelect,
                                     )
                                 }
                             }

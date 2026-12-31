@@ -23,6 +23,7 @@ struct Context {
     // Cached with the foreground policy, independently of fullscreen hiding.
     // Used only to suspend invisible desktop content, never to hide overlays.
     RECT foregroundBounds{};
+    bool captureOverlay = false;
 };
 inline bool Covers(const RECT& window, const RECT& monitor) {
     return window.left <= monitor.left && window.top <= monitor.top &&
@@ -64,7 +65,7 @@ inline bool ForegroundCanOccludeContent(DWORD exStyle) {
 inline void ApplyForegroundProtection(Context& result, bool shellForeground, QUERY_USER_NOTIFICATION_STATE state) {
     result.exclusive = false;
     result.allDisplays = false;
-    if (shellForeground) {
+    if (shellForeground || result.captureOverlay) {
         result.fullscreen.clear();
         result.foreignForeground = false;
         result.foregroundBounds = {};
@@ -78,9 +79,16 @@ inline void ApplyForegroundProtection(Context& result, bool shellForeground, QUE
 inline Context Capture() {
     Context result; result.foreground = GetForegroundWindow();
     const HWND foreground = result.foreground;
+    DWORD pid = 0; GetWindowThreadProcessId(foreground, &pid);
+    const auto exStyle=static_cast<DWORD>(GetWindowLongPtrW(foreground,GWL_EXSTYLE));
+    // A capture UI must not make the game policy hide the content being
+    // selected, even if the shell is still reporting a previous D3D session.
+    if (capture_overlay::IsSelection(foreground,pid,exStyle)) {
+        result.captureOverlay=true;
+        return result;
+    }
     QUERY_USER_NOTIFICATION_STATE state = QUNS_ACCEPTS_NOTIFICATIONS;
     if (FAILED(SHQueryUserNotificationState(&state))) state = QUNS_ACCEPTS_NOTIFICATIONS;
-    DWORD pid = 0; GetWindowThreadProcessId(foreground, &pid);
     const bool application = foreground && IsWindowVisible(foreground) && !IsIconic(foreground) &&
         pid && pid != GetCurrentProcessId() && !ShellDesktop(foreground);
     result.foreignForeground = application;
@@ -90,8 +98,7 @@ inline Context Capture() {
         const bool hidden = SUCCEEDED(DwmGetWindowAttribute(foreground, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked;
         if (!hidden && (SUCCEEDED(DwmGetWindowAttribute(foreground, DWMWA_EXTENDED_FRAME_BOUNDS, &bounds, sizeof(bounds))) ||
                         GetWindowRect(foreground, &bounds))) {
-            const auto exStyle = GetWindowLongPtrW(foreground, GWL_EXSTYLE);
-            if (ForegroundCanOccludeContent(static_cast<DWORD>(exStyle))) result.foregroundBounds = bounds;
+            if (ForegroundCanOccludeContent(exStyle)) result.foregroundBounds = bounds;
             struct Scan {
                 RECT bounds; bool maximized; DWORD style; QUERY_USER_NOTIFICATION_STATE notification;
                 std::vector<RECT>* displays;
@@ -108,7 +115,7 @@ inline Context Capture() {
     bool shellForeground = ShellDesktop(foreground) || ShellDesktop(GetAncestor(foreground, GA_ROOT));
     // Avoid opening the foreground process on ordinary windowed-app refreshes.
     if (!shellForeground && (!result.fullscreen.empty() || ExclusiveNotificationState(state)))
-        shellForeground = ShellSurface(foreground);
+        shellForeground = shell_surface::ShellOwnerSurface(foreground);
     ApplyForegroundProtection(result, shellForeground, state);
     return result;
 }
@@ -117,6 +124,10 @@ inline thread_local bool balancedIdle=false;
 inline thread_local bool balancedPolicyIdle=false;
 inline thread_local std::function<bool(const Context&)> balancedPolicy;
 inline thread_local bool fullscreenProtection=true;
+inline thread_local bool pauseFullscreen=true;
+inline bool ResumeDrawing(const Context& state) {
+    return state.captureOverlay||(!pauseFullscreen&&(!state.fullscreen.empty()||state.exclusive));
+}
 inline bool Protected(const RECT& bounds, const Context& state, bool hideFullscreen = true) {
     return fullscreenProtection && (state.allDisplays || ((hideFullscreen || state.exclusive) &&
         std::any_of(state.fullscreen.begin(), state.fullscreen.end(),
@@ -193,6 +204,7 @@ inline bool Blocked(HWND window, const Entry& entry, const Context& state, const
     if (entry.owner && entry.kind == Kind::Popup && !IsWindowVisible(entry.owner)) return true;
     RECT bounds{}; if(proposed)bounds=*proposed;else GetWindowRect(window, &bounds);
     if (IsRectEmpty(&bounds) && entry.owner) GetWindowRect(entry.owner, &bounds);
+    if (ResumeDrawing(state)) return false;
     const auto* island=IslandPolicy(entry);
     // An active caption or an island explicitly kept above games must stay usable.
     if (balancedIdle && entry.kind!=Kind::Editor && !(entry.kind==Kind::Island&&!entry.hideFullscreen)) return true;
@@ -261,18 +273,22 @@ inline void SampleDesktopCoverage() {
                 }
                 return TRUE;
             }
-            if (!IsWindowVisible(hwnd) || IsIconic(hwnd) ||
-                !ForegroundCanOccludeContent(static_cast<DWORD>(GetWindowLongPtrW(hwnd,GWL_EXSTYLE)))) return TRUE;
+            if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) return TRUE;
+            const auto exStyle=static_cast<DWORD>(GetWindowLongPtrW(hwnd,GWL_EXSTYLE));
+            if (!ForegroundCanOccludeContent(exStyle)) return TRUE;
             RECT rect{};
             if (!GetWindowRect(hwnd, &rect) || !Intersects(rect, s.extent)) return TRUE;
             DWORD pid = 0, cloaked = 0;
             GetWindowThreadProcessId(hwnd, &pid);
-            if (!pid || (pid == s.shell && ShellSurface(hwnd))) return TRUE;
+            if (!pid || (pid == s.shell && shell_surface::ShellOwnerSurface(hwnd))) return TRUE;
             if (pid == GetCurrentProcessId() && (Registered(hwnd) ||
                 GetPropW(hwnd, lume::window_ids::GlassSurfaceOwnerProp) ||
                 GetPropW(hwnd, lume::window_ids::DesktopCompanionOwnerProp))) return TRUE;
             if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked)
                 return TRUE;
+            // A selector can be split across monitors or remain non-activating.
+            // Do not let any of its windows fill the opaque coverage mask.
+            if (capture_overlay::IsSelection(hwnd,pid,exStyle)) return TRUE;
             RECT bounds{};
             if (FAILED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &bounds, sizeof(bounds))))
                 bounds = rect;
@@ -293,7 +309,7 @@ inline void SampleDesktopCoverage() {
     allDesktopCovered = scan.covered == total;
 }
 inline bool ContentOccluded(HWND window) {
-    if (!enabled) return false;
+    if (!enabled||ResumeDrawing(context)) return false;
     const auto found = windows.find(window);
     if (found == windows.end()) return false;
     const Entry* entry=&found->second;
@@ -364,7 +380,7 @@ inline void Apply(HWND window) {
 }
 inline void Update(const Context& next, bool sampleDesktop = false) {
     context = next;
-    if (enabled && sampleDesktop) SampleDesktopCoverage();
+    if (enabled && sampleDesktop && !ResumeDrawing(next)) SampleDesktopCoverage();
     else {
         allDesktopCovered = false;
         for (auto& pair : windows) pair.second.coverageBounds = {};
@@ -374,18 +390,63 @@ inline void Update(const Context& next, bool sampleDesktop = false) {
     for (const auto window : roots) Apply(window);
     for (const auto window : children) Apply(window);
 }
+// Only evaluate non-activating selectors on a potential transition into
+// fullscreen suppression or while already parked. The process-wide shell
+// notification state may actually be reporting an overlay *above* the app.
+// No pixels, captions, filenames or screenshots are captured here.
+inline bool VisibleCaptureLayer() {
+    struct Search { RECT displays[32]{}; unsigned count=0; bool match=false; } search;
+    EnumDisplayMonitors(nullptr,nullptr,[](HMONITOR monitor,HDC,LPRECT,LPARAM data)->BOOL{
+        auto& s=*reinterpret_cast<Search*>(data);
+        MONITORINFO mi{sizeof(mi)};
+        if(s.count<32&&GetMonitorInfoW(monitor,&mi))s.displays[s.count++]=mi.rcMonitor;
+        return s.count<32?TRUE:FALSE;
+    },reinterpret_cast<LPARAM>(&search));
+    if(!search.count)return false;
+    EnumWindows([](HWND hwnd, LPARAM parameter)->BOOL {
+        if(!IsWindowVisible(hwnd)||IsIconic(hwnd))return TRUE;
+        const auto ex=static_cast<DWORD>(GetWindowLongPtrW(hwnd,GWL_EXSTYLE));
+        if(!(ex&(WS_EX_TOPMOST|WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW)))return TRUE;
+        RECT bounds{};
+        if(!GetWindowRect(hwnd,&bounds)||IsRectEmpty(&bounds))return TRUE;
+        // Exclude small floating toolbars, pinned images and tray popups.
+        auto& scan=*reinterpret_cast<Search*>(parameter);
+        const bool fills=std::any_of(scan.displays,scan.displays+scan.count,[&](const RECT& r){
+            return bounds.left<=r.left+2 && bounds.top<=r.top+2 &&
+                bounds.right>=r.right-2 && bounds.bottom>=r.bottom-2;
+        });
+        if(!fills)return TRUE;
+        DWORD pid=0,cloaked=0;
+        GetWindowThreadProcessId(hwnd,&pid);
+        if(!pid||!capture_overlay::IsSelection(hwnd,pid,ex)||
+           (SUCCEEDED(DwmGetWindowAttribute(hwnd,DWMWA_CLOAKED,&cloaked,sizeof(cloaked)))&&cloaked))return TRUE;
+        scan.match=true;
+        return FALSE;
+    },reinterpret_cast<LPARAM>(&search));
+    return search.match;
+}
+inline void PreparePolicy(Context& state,bool detectOverlays) {
+    if(!state.captureOverlay && detectOverlays &&
+       (state.exclusive || !state.fullscreen.empty() || balancedPolicyIdle || balancedIdle))
+        state.captureOverlay=VisibleCaptureLayer();
+    if(state.captureOverlay)ApplyForegroundProtection(state,false,QUNS_ACCEPTS_NOTIFICATIONS);
+    // Without a screen-sized foreground window, an exclusive notification
+    // is not proof that the foreground program is a game. This also covers
+    // the interval before a tool window is shown and just after dismissal.
+    if(!fullscreenProtection&&state.fullscreen.empty()){
+        state.exclusive=false;state.allDisplays=false;
+    }
+}
 inline void Refresh() {
     if (!enabled) return;
     auto next=ReadContext();
-    balancedPolicyIdle=balancedPolicy && balancedPolicy(next);
-    // The shell disables blanket fullscreen hiding for capture overlays.
-    // An opaque game still needs to park its widgets. Keep that decision
-    // during the policy's short Alt+Tab grace period.
-    const bool opaqueApp = next.foreignForeground && !IsRectEmpty(&next.foregroundBounds);
-    balancedIdle = balancedPolicyIdle && (fullscreenProtection || balancedIdle || opaqueApp ||
-        (next.foreground && next.foreignForeground && next.exclusive));
-    // Parked widgets are already suppressed. No need to enumerate the desktop.
-    Update(next, !contextReader && !balancedIdle);
+    PreparePolicy(next,!contextReader);
+    const bool requested=balancedPolicy&&balancedPolicy(next);
+    balancedPolicyIdle=requested&&pauseFullscreen&&!next.captureOverlay;
+    const bool opaqueApp=next.foreignForeground&&!IsRectEmpty(&next.foregroundBounds);
+    balancedIdle=balancedPolicyIdle&&(fullscreenProtection||balancedIdle||opaqueApp||
+        (next.foreground&&next.foreignForeground&&next.exclusive));
+    Update(next,!contextReader&&!balancedIdle);
 }
 inline void WantVisible(HWND window) {
     const auto i=windows.find(window);if(i==windows.end())return;
@@ -401,6 +462,7 @@ inline void Start(bool protectFullscreen = true) {
 inline void Stop() {
     enabled = false;
     fullscreenProtection = true;
+    pauseFullscreen=true;
     balancedPolicy={}; balancedIdle=false; balancedPolicyIdle=false; Update({}); observer = {}; desktopForeground = {};
 }
 inline LRESULT CALLBACK Procedure(HWND window, UINT message, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR) {

@@ -80,7 +80,7 @@ const errors=[],external=[],requests=[];
  const row=i=>'.org-window:nth-child('+i+')';
  await page.waitForSelector(open);
  await page.evaluate(()=>reply('snapshot'));
- assert.equal(await page.locator('[data-open]').count(),10);
+ assert.equal(await page.locator('[data-open]').count(),11);
  assert.equal(await page.locator(open).count(),1);
  await shot('home');
  await page.click('[data-open="widgets"]');assert.equal(await page.locator(open).count(),0);

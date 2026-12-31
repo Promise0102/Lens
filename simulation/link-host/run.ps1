@@ -3,6 +3,7 @@
 $ErrorActionPreference='Stop'
 $root=(Resolve-Path -LiteralPath "$PSScriptRoot\..\..").Path
 if(Test-Path -LiteralPath "$root\toolchain\env.ps1"){. "$root\toolchain\env.ps1"}
+elseif(Test-Path -LiteralPath "$root\..\Lume-MiFi\toolchain\env.ps1"){. "$root\..\Lume-MiFi\toolchain\env.ps1"}
 $native=(Resolve-Path -LiteralPath "$root\Lumedesktop-1.1.7\native-rebuild").Path
 $build=Join-Path $PSScriptRoot ("mock-"+[guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path "$build\Link" | Out-Null
@@ -16,12 +17,15 @@ try {
     $digest=(Get-FileHash -LiteralPath "$build\mock.exe").Hash
     $art=[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes('test icon'))).Replace('-','')
     $src=[IO.File]::ReadAllText("$native\apps\shell\link_session.cpp")
+    foreach($port in 'apps/shell/link_receive.h','platform/windows/paste_history.h','platform/windows/paste_popup.h','platform/windows/local_settings_file_store.h'){
+        $src=$src.Replace(('#include "'+$port+'"'),'')
+    }
     $start=$src.IndexOf('bool StartupConflict()')
     $end=$src.IndexOf('bool LocalAddress(')
     if($start -lt 0 -or $end -le $start){throw 'unexpected host layout'}
     $src=$src.Substring(0,$start)+'bool StartupConflict(){return fixture::startup;} bool OtherInstance(){return fixture::original;} bool PortBusy(){return fixture::busy;}'+$src.Substring($end)
     $start=$src.IndexOf('Json Addresses()')
-    $end=$src.IndexOf('std::string Action(')
+    $end=$src.IndexOf('using PasteLook=')
     if($start -lt 0 -or $end -le $start){throw 'unexpected address function'}
     $fake=@'
 Json Addresses(){
@@ -40,7 +44,7 @@ bool OpenApk(){return fixture::folder;}
     $src=$src.Replace('#include "apps/shell/drop_hash.h"',('#define LUMA_DROP_SHA256 "'+$digest.ToLowerInvariant()+'"'))
     $src=$src -replace '(?<=ExecutableDigest\[\]=")[0-9A-F]{64}', $digest
     $src=$src -replace '(?<=IconDigest\[\]=")[0-9A-F]{64}', $art
-    if (!$src.Contains($digest) -or !$src.Contains($art) -or $src -match 'RegGetValue|GetAdaptersAddresses|GetExtendedTcpTable|ShellExecuteEx|Toolhelp32Snapshot'){throw 'Isolation failed'}
+    if (!$src.Contains($digest) -or !$src.Contains($art) -or $src -match 'RegGetValue|GetAdaptersAddresses|GetExtendedTcpTable|ShellExecute|Toolhelp32Snapshot|paste_history\.h|paste_popup\.h|local_settings_file_store\.h|link_receive\.h|OpenClipboard|GetClipboardData|RegisterHotKey|SetWindowsHookEx|SendInput|FindWindow'){throw 'Isolation failed'}
     [IO.File]::WriteAllText("$build\isolated.inl",$src,[Text.UTF8Encoding]::new($false))
     $progress=[IO.File]::ReadAllText("$native\apps\shell\link_progress.cpp")
     $start=$progress.IndexOf('struct DesktopSource {')
@@ -62,7 +66,7 @@ bool OpenApk(){return fixture::folder;}
        (Test-Path -LiteralPath "$build\fixture.marker") -and
        !((Get-Item -LiteralPath $build).Attributes -band [IO.FileAttributes]::ReparsePoint) -and
        !((Get-Item -LiteralPath "$build\Link").Attributes -band [IO.FileAttributes]::ReparsePoint)){
-        foreach($leaf in 'Link\mock.dat','Link\WindSend-S-Rust.exe','Link\LumaDrop.exe','Link\icon-192.png','Link\wind.started','Link\wind.exit','Link\drop.started','Link\drop.exit','Link\accepted','Link\quit.flag','Link\notify.once','Link\notify.twice','Link\choice.once','Link\codex.on','Link\codex.off','mock.exe','mock.obj','test.exe','test.obj','isolated.inl','isolated-progress.inl','fixture.marker','虚构测试.apk'){
+        foreach($leaf in 'Link\mock.dat','Link\WindSend-S-Rust.exe','Link\LumaDrop.exe','Link\icon-192.png','Link\wind.started','Link\wind.exit','Link\drop.started','Link\drop.exit','Link\accepted','Link\quit.flag','Link\notify.once','Link\notify.twice','Link\choice.once','Link\codex.on','Link\codex.off','mock.exe','mock.obj','test.exe','test.obj','isolated.inl','isolated-progress.inl','fixture.marker','虚构测试.apk','mock-settings.json','Link\config.yaml','Link\hold.waiting','Link\ready.now','Link\drop.waiting','Link\first.empty','Link\create.config','Link\started.again','Link\codex.again','Link\silent','Link\drop.duplicate','Link\drop.pause','Link\drop.resume'){
             $path=Join-Path $build $leaf
             if(Test-Path -LiteralPath $path -PathType Leaf){Remove-Item -LiteralPath $path}
         }

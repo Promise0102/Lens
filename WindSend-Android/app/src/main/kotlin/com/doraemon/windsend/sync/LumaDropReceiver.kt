@@ -11,7 +11,6 @@ import android.webkit.MimeTypeMap
 import androidx.annotation.RequiresApi
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import java.io.*
-import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.Socket
@@ -43,6 +42,8 @@ internal class LumaDropReceiver(
     private val onReceived: (String) -> Unit,
     private val onConnected: (Boolean) -> Unit,
     private val onNotice: (String, String, String, String, List<String>) -> Unit,
+    private val filesOnly: Boolean = false,
+    private val onRetry: () -> Unit = {},
 ) {
     private val app = context.applicationContext
     private val stopped = CompletableDeferred<Unit>()
@@ -62,7 +63,7 @@ internal class LumaDropReceiver(
                 var connectedAt = 0L
                 try {
                     val peer = profile()
-                    val addr = peer?.takeUnless { it.onlyUseRelay }?.let { privateAddress(it.ip) }
+                    val addr = peer?.takeUnless { it.onlyUseRelay }?.let { dropAddress(it.ip) }
                     if (peer != null && addr != null) {
                         val raw = Socket(Proxy.NO_PROXY)
                         active.set(raw)
@@ -91,12 +92,13 @@ internal class LumaDropReceiver(
                     runCatching { active.getAndSet(null)?.close() }
                     if (connectedAt != 0L) {
                         onConnected(false)
-                        if (SystemClock.elapsedRealtime() - connectedAt >= 15_000L) backoff = 1_000L
+                        backoff = 1_000L
                     }
                 }
                 if (stopped.isCompleted) break
+                onRetry()
                 withTimeoutOrNull(backoff + Random.nextLong(backoff / 5 + 1)) { stopped.await() }
-                backoff = minOf(60_000L, backoff * 2)
+                backoff = minOf(if (filesOnly) 8_000L else 20_000L, backoff * 2)
             }
         } finally {
             close()
@@ -155,7 +157,7 @@ internal class LumaDropReceiver(
         }
         val name = phoneName().toByteArray(Charsets.UTF_8)
         val size = byteArrayOf((name.size ushr 8).toByte(), name.size.toByte())
-        mac.update("LumaDrop/1".toByteArray(Charsets.US_ASCII))
+        mac.update(dropDomain(filesOnly).toByteArray(Charsets.US_ASCII))
         mac.update(challenge)
         mac.update(install)
         mac.update(size)
@@ -192,6 +194,7 @@ internal class LumaDropReceiver(
                     continue
                 }
                 2 -> {
+                    if (filesOnly) throw IOException()
                     val notice = JSONObject(readText(input, 8192))
                     val kind = notice.get("kind") as String
                     val source = notice.get("app") as String
@@ -318,21 +321,6 @@ internal class LumaDropReceiver(
             require(size in 1..limit)
             val body = ByteArray(size).also(input::readFully)
             return Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(body)).toString()
-        }
-
-        fun privateAddress(value: String): InetAddress? {
-            val parts = value.trim().split('.')
-            if (parts.size != 4) return null
-            val octets = IntArray(4)
-            for (index in 0..3) {
-                val n = parts[index].toIntOrNull() ?: return null
-                if (n !in 0..255 || n.toString() != parts[index]) return null
-                octets[index] = n
-            }
-            val a = octets[0]
-            val b = octets[1]
-            if (!(a == 10 || a == 172 && b in 16..31 || a == 192 && b == 168 || a == 100 && b in 64..127)) return null
-            return InetAddress.getByAddress(ByteArray(4) { octets[it].toByte() })
         }
 
         fun phoneName(): String {

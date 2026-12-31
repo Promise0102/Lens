@@ -46,7 +46,7 @@ const errors=[],external=[],requests=[];
  const top='[data-action="systemGlass-toggle"]',open='[data-open="systemGlass"]',refresh='[data-sg-command="snapshot"]';
  const settled=()=>page.waitForSelector('.sg-content[aria-busy="false"]');
  await page.waitForSelector(top+':enabled');
- assert.equal(await page.locator('[data-open]').count(),10);
+ assert.equal(await page.locator('[data-open]').count(),11);
  assert.equal(await page.getAttribute(top,'aria-checked'),'false');
  assert(!requests.some(it=>it.includes('system-glass')));
  await page.screenshot({path:path.join(__dirname,'home.png')});
@@ -230,6 +230,6 @@ const errors=[],external=[],requests=[];
  await page.evaluate(()=>{window.silent=false});await page.click(refresh);await settled();
  assert(await page.locator(top).isEnabled());
  assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
- console.log('PASS. Lazy panel, ten cards, master, all materials, four Explorer modes, single write on release, six independent switches, Zen preset preserves six selections, legacy flags, per-target status masks, save rollback, protocol validation, search, reset, refresh, timeout/recovery, three languages, two themes, narrow windows.',await page.evaluate(()=>calls.length),'messages. No external requests.');
+ console.log('PASS. Lazy panel, eleven cards, master, all materials, four Explorer modes, single write on release, six independent switches, Zen preset preserves six selections, legacy flags, per-target status masks, save rollback, protocol validation, search, reset, refresh, timeout/recovery, three languages, two themes, narrow windows.',await page.evaluate(()=>calls.length),'messages. No external requests.');
  }finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

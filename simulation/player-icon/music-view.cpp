@@ -139,6 +139,59 @@ WidgetBitmap Render(float width,unsigned dpi,bool timed,bool hasCover,bool engli
     Require(colorful>120,"synthetic cover or fallback player badge must actually render");
     return result;
 }
+
+void TintRegression(const std::filesystem::path& dir){
+    Frame p(GetModuleHandleW(nullptr),{});
+    p.canvas=std::make_unique<WidgetCanvas>();
+    p.sampleRendering=true;p.dpi=144;p.expanded=true;p.page=IslandPage::Music;
+    p.view.time=L"10:26";
+    auto& m=p.view.media;
+    m.id="palette";m.session=7;m.available=true;m.playing=true;m.app="LumaDesk:caption";
+    m.title=L"界面预览";m.artist=L"模拟数据";m.lyricFontSize=15;
+    m.positionKnown=true;m.position=26.1;m.duration=150;m.lyrics=Cues();
+    for(const bool mono:{true,false,true}){
+        auto art=std::make_shared<WidgetBitmap>(*Art());
+        for(std::size_t i=0;i<art->pixels.size();++i){
+            auto& pixel=art->pixels[i];
+            const auto detail=(pixel>>16)&255u;
+            if(mono)pixel=0xff000000u|static_cast<unsigned>(detail*.37)*0x010101u;
+            else pixel=i<art->pixels.size()/16?0xffff2712u:
+                0xff000000u | ((12+detail/3)<<16) | ((48+detail/2)<<8) | (72+detail/2);
+        }
+        p.cover=art;
+        p.accent=AlbumAccent(p.cover);
+        const auto red=p.accent>>16,green=(p.accent>>8)&255u,blue=p.accent&255u;
+        Require(mono?(red==green&&green==blue&&blue>=190):(blue>green&&green>red+30),
+                "the largest area wins even with a bright red label");
+        for(const bool card:{false,true}){
+            p.mediaAt=GetTickCount64();p.animationChecked=p.mediaAt;p.lyricMotion=false;
+            const float w=card?256.f:540.f,h=card?166.f:236.f;
+            p.width.Snap(w);p.height.Snap(h);
+            p.display.expandedWidgets={dynamic_island::ExpandedWidget::Music};
+            if(card)p.display.expandedWidgets.push_back(dynamic_island::ExpandedWidget::Clock);
+            Require(p.canvas->Begin(w,h,144),"dual layout canvas");
+            p.canvas->Rounded({0,0,w,h},22,0x000000);
+            if(card)p.CaptionCard({12,11,232,144},1);
+            else{p.DrawMusicPage(w,1);p.Navigation(w,1);}
+            WidgetBitmap frame;
+            Require(p.canvas->Finish(frame),"dual layout render");
+            auto count=[&](int x0,int x1,int y0,int y1){
+                int hits=0;
+                for(int y=y0;y<y1;++y)for(int x=x0;x<x1;++x){
+                    const auto c=frame.pixels[static_cast<std::size_t>(y)*frame.width+x];
+                    if(std::abs(static_cast<int>((c>>16)&255u)-static_cast<int>(red))<=4&&
+                       std::abs(static_cast<int>((c>>8)&255u)-static_cast<int>(green))<=4&&
+                       std::abs(static_cast<int>(c&255u)-static_cast<int>(blue))<=4)++hits;
+                }
+                return hits;
+            };
+            Require((card?count(12,371,88,128):count(365,775,123,159))>20,"current lyric uses cover tint");
+            if(!card)Require(count(26,175,241,251)>50,"seek bar uses cover tint");
+            const auto name=std::wstring(mono?L"neutral":L"ocean")+(card?L"-card.png":L"-music.png");
+            Save(frame,dir/name);
+        }
+    }
+}
 }
 int wmain(int argc,wchar_t** argv){
     if(argc!=2)return 1;
@@ -148,6 +201,7 @@ int wmain(int argc,wchar_t** argv){
     int code=0;
     try{
         const std::filesystem::path dir=argv[1];
+        TintRegression(dir);
         auto thumbnail=Render(256,160,true,true,false,true);
         auto fallback=Render(256,160,true,false,false,true);
         unsigned changed=0;

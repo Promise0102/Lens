@@ -122,7 +122,7 @@ struct WeatherProvider::State {
         // MET Norway asks clients to identify themselves with a contactable
         // User-Agent. Keep the project URL in the shipped client so operators
         // can reach us without relying on a paid provider's page scraping.
-        request.headers = {{"User-Agent", "Lens/1.1.7.20 (Windows desktop weather; https://github.com/Promise0102/Lens)"},
+        request.headers = {{"User-Agent", "Lens/1.1.7.24 (Windows desktop weather; https://github.com/Promise0102/Lens)"},
             {"Accept", met ? "application/json" : "text/html, application/json"},
             {"Accept-Encoding", "gzip, deflate"}};
         if (!modified.empty() && SafeHeader(modified))

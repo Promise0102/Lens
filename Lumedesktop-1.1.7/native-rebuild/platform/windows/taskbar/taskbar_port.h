@@ -23,6 +23,7 @@ public:
     void ResetCoreFailure() override;
     bool CoreAlive() const override;
     taskbar::TransparencyStatus Transparency() const override;
+    void RefreshTransparentBacking(bool shellEvent) override;
     bool CoreReloadResolved() const override;
     taskbar::Error StopCore(bool recoverPreviousProcess) override;
     std::uintptr_t ExitSignal() const override;

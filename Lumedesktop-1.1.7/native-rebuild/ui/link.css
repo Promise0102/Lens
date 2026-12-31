@@ -49,6 +49,14 @@
 .ln-service[data-live="true"] .ln-status{color:var(--ln-green)}
 .ln-service p{margin-top:6px}
 .ln-service>.ln-body>.ln-flex{flex-wrap:wrap;gap:8px 12px}
+.ln-phones{margin:9px 0 0;padding:0;list-style:none;display:flex;flex-wrap:wrap;gap:6px}
+.ln-phone-chip{display:inline-flex;align-items:center;min-width:0;max-width:100%;gap:6px;font-size:12.5px;line-height:1.4;
+  padding:5px 10px 5px 7px;border-radius:9px;color:var(--ln-muted);background:color-mix(in srgb,currentColor 9%,transparent)}
+.ln-phone-chip[data-online=true],.ln-channel [data-level=live]{color:var(--ln-green)}
+.ln-phone-chip bdi{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:32ch;color:#ecf1fb;font-weight:550}
+.ln-phone-chip span,.ln-phone-chip svg{flex:none}
+.ln-phone-chip span{font-size:11.5px}
+:root[data-ui-theme="light-blue"] .ln-phone-chip bdi{color:#20293a}
 .ln-switch{margin-left:auto;gap:15px}
 .ln-switch .switch{width:36px;height:20px;background:#6f778a80;flex-shrink:0}
 .ln-switch .switch.checked{background:var(--beauty-accent)}
@@ -61,6 +69,42 @@
 :root[data-ui-theme="light-blue"] .ln-file{color:#925e0b}
 :root[data-ui-theme="light-blue"] .ln-clip{color:#7846bd}
 .ln-columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;margin-top:18px}
+.ln-receive{display:flex;flex-direction:column}
+.ln-receive .ln-folder{color:#f5c979}
+:root[data-ui-theme="light-blue"] .ln-receive .ln-folder{color:#986016}
+.ln-receive .ln-receive-note{margin-top:10px}
+.ln-path{
+  margin:9px 0 15px;padding:11px 14px;border-radius:12px;background:var(--ln-addr);
+  font:500 13px/1.55 "Segoe UI",sans-serif;overflow-wrap:anywhere;white-space:pre-wrap;user-select:text;
+  min-height:43px;max-height:84px;overflow:auto;cursor:text;unicode-bidi:isolate;
+}
+.ln-path[data-empty=true]{color:var(--ln-muted)}
+.ln-folder-actions{flex-wrap:wrap;margin-top:auto;gap:8px}
+.ln-folder-actions .ln-primary{background:var(--beauty-accent,#5779e1);color:white}
+.ln-folder-actions .ln-primary:hover:not(:disabled){background:color-mix(in srgb,var(--beauty-accent,#5779e1) 88%,white)}
+.ln-folder-status{margin-top:9px;color:var(--ln-muted);font-size:12.5px}
+.ln-folder-status.ln-warning,.ln-channel [data-level=warn]{color:var(--ln-warn)}
+.ln-pending{border-top:1px solid var(--ln-border);margin-top:15px;padding-top:13px;flex-wrap:wrap}
+.ln-pending .ln-body{font-size:12.5px;color:var(--ln-warn);flex-basis:150px}
+.ln-pending button{color:var(--ln-pale)}
+.ln-channel{margin-top:auto;padding:12px 4px 1px;font-size:12.5px;border-top:1px solid var(--ln-border)}
+.ln-channel span{color:var(--ln-muted)}
+.ln-guide{margin-top:18px;background:var(--ln-bg);border:1px solid var(--ln-border);border-radius:20px}
+.ln-guide summary{padding:14px 22px;cursor:pointer;list-style:none;font-size:15px;font-weight:620;border-radius:inherit}
+.ln-guide summary::-webkit-details-marker{display:none}
+.ln-guide summary>.ln-icon{height:32px;width:32px;border-radius:10px}
+.ln-guide summary>svg{margin-left:auto;flex:none;color:var(--ln-muted)}
+.ln-guide[open] summary>svg{transform:rotate(180deg)}
+.ln-guide summary:hover{background:color-mix(in srgb,currentColor 4%,transparent)}
+.ln-guide summary:focus-visible,.ln-path:focus-visible{outline:2px solid var(--ln-pale);outline-offset:2px}
+.ln-guide-label{font-size:12px;font-weight:400;color:var(--ln-muted)}
+.ln-guide .ln-guide-content{margin:0 22px;border-top:1px solid var(--ln-border);padding-block:20px;gap:32px}
+.ln-guide .ln-card{border:none;border-radius:0;padding:0;background:transparent}
+.ln-guide .ln-card h2{font-size:15px}
+.ln-guide .ln-card .ln-icon{width:28px;height:28px;background:none}
+.ln-guide-stack{min-width:0}
+.ln-guide-stack>.ln-card+.ln-card{margin-top:16px;border-top:1px solid var(--ln-border);padding-top:16px}
+.ln-guide>.ln-remote{margin:0 22px 18px}
 .ln-pair ol{padding:0;list-style:none;counter-reset:steps;margin-top:16px}
 .ln-pair li{position:relative;padding-inline-start:38px;counter-increment:steps}
 .ln-pair li+li{margin-top:15px}
@@ -119,6 +163,10 @@
 .ln-confirm .ln-danger{background:#c93b49;color:#fff}
 .ln-confirm .ln-danger:hover:not(:disabled){background:#d84957}
 @container (max-width:810px){
+  .ln-guide{margin-top:12px;border-radius:16px}
+  .ln-guide summary{padding:12px 18px}
+  .ln-guide .ln-guide-content{margin:0 18px;gap:20px}
+  .ln-guide>.ln-remote{margin-inline:18px}
   .ln-alerts{margin-top:12px}
   .ln-alert-grid{gap:30px}
   .ln-codex-panel:before{left:-15px}
@@ -132,6 +180,7 @@
   .ln-switch{align-self:center}
 }
 @container (max-width:684px){
+  .ln-guide-stack{border-top:1px solid var(--ln-border);padding-top:16px}
   .ln-alert-grid{grid-template-columns:minmax(0,1fr);gap:14px;margin-top:14px;padding-top:14px}
   .ln-codex-panel{padding-top:12px;border-top:1px solid var(--ln-border)}
   .ln-codex-panel:before{display:none}
@@ -139,9 +188,10 @@
   .ln-alert-label{flex-wrap:wrap}
   .ln-alert-label strong{flex-basis:144px}
   .ln-columns{grid-template-columns:minmax(0,1fr)}
-  .ln-service{display:grid;grid-template-columns:minmax(98px,34%) 1fr;gap:14px}
+  .ln-service{display:grid;grid-template-columns:minmax(80px,31%) minmax(0,1fr);gap:14px}
   .ln-diagram{width:100%}
-  .ln-switch{grid-column:1/-1;width:100%;justify-content:space-between;border-top:1px solid var(--ln-border);padding-top:14px}
+  .ln-service>.ln-switch{grid-column:1/-1;width:100%;justify-content:space-between;border-top:1px solid var(--ln-border);padding-top:14px}
+  .ln-service .ln-phones{gap:4px}
   .ln-heading{margin-bottom:12px}
   .ln-heading h1{font-size:22px}
   .ln-btn{font-size:12px;padding:9px 11px}
@@ -149,6 +199,9 @@
   .ln-address>.ln-body{flex-basis:auto}
 }
 @container (max-width:470px){
+  .ln-guide-label{display:none}
+  .ln-guide summary>svg{margin-left:auto}
+  .ln-folder-actions>.ln-btn{flex:1 1 106px}
   .ln-address>.ln-body{flex-basis:100%}
   .ln-heading{gap:7px}
   .ln-diagram{max-width:132px}
@@ -157,6 +210,8 @@
 @keyframes ldLinkIn{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:none}}
 @keyframes ldLinkCheck{to{transform:rotate(360deg)}}
 @media (prefers-reduced-motion:no-preference){
+  .ln-guide summary>svg{transition:transform 180ms ease}
+  .ln-guide[open]>.ln-guide-content,.ln-pending:not([hidden]){animation:ldLinkIn 170ms ease-out}
   .ln-task{animation:ldLinkIn 200ms ease-out backwards}
   .ln-task progress::-webkit-progress-value{transition:width 190ms ease-out}
   .ln-alerts[data-mode="scanning"] .ln-progress-status::before{animation:ldLinkCheck 900ms linear infinite}

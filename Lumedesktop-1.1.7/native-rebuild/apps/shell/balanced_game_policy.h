@@ -10,11 +10,19 @@ class BalancedGamePolicy {
 public:
     void Configure(bool enabled,const std::vector<std::string>& paths) {
         balancedEnabled=enabled;
+        if(!enabled){inFront=idle=false;resumeDesktopAt=0;}
         gamePrograms.clear();
         for(const auto& path:paths) gamePrograms.push_back(std::filesystem::u8path(path).wstring());
         gameForeground=nullptr;
     }
     bool Observe(const platform::windows::window_layer::Context& state,ULONGLONG now) {
+        // Cancel even a pending Alt+Tab delay: a capture selects the desktop
+        // immediately. A real game regains its regular policy on the next event.
+        if(!balancedEnabled||state.captureOverlay) {
+            resumeDesktopAt=0;
+            inFront=idle=false;
+            return false;
+        }
         inFront=balancedEnabled && state.foreignForeground &&
             (state.exclusive || !state.fullscreen.empty() || SelectedGame(state.foreground));
         if(inFront) resumeDesktopAt=now+2000;

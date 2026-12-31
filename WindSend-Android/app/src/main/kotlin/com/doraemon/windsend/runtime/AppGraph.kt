@@ -181,6 +181,9 @@ class AppGraph internal constructor(
         diagnostics = diagnostics,
     )
     val deviceStoreState: StateFlow<DeviceStoreState> = deviceRepository.state
+    internal val islandInbox = com.doraemon.windsend.sync.IslandFileInbox(
+        applicationContext, backgroundScope, deviceRepository::findById,
+    )
 
     internal val transferRegistry = ActiveTransferRegistry()
     val activeTransfers = transferRegistry.activeTransfers

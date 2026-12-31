@@ -592,6 +592,9 @@ public:
     // Called for every foreground change; public for tests.
     static void ForegroundChanged(HWND window) {
         window_layer::Refresh();
+        // A screenshot does not transfer the desktop interaction to a new
+        // application. In particular, don't move a Win+D layout under WorkerW.
+        if(window_layer::context.captureOverlay)return;
         const bool wasDesktop = foregroundDesktop != nullptr;
         const HWND host = Host();
         foregroundDesktop = IsDesktopInteractionForeground(window, host) ? host : nullptr;
@@ -638,6 +641,7 @@ private:
             self->Hook(); self->Sweep(); return 0;
         }
         if (message == WM_TIMER && w == DesktopTimer) {
+            if(window_layer::context.captureOverlay)return 0;
             // Stop if the foreground left the desktop without an event reaching us.
             if (IsDesktopInteractionForeground(GetForegroundWindow(), Host())) RequestAll();
             else { foregroundDesktop = nullptr; KillTimer(window, DesktopTimer); RequestAll(); }

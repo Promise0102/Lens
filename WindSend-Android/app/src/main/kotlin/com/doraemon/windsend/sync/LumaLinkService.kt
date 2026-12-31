@@ -98,6 +98,7 @@ internal class LumaLinkService : Service() {
             active.beginBackground { lock != null && !lock.isDeviceLocked }
         }.getOrDefault(false)
         if (!started) { stopSelf(); return START_NOT_STICKY }
+        graph.islandInbox.background(id)
         scope.launch {
             active.background.collectLatest { if (!it) stopSelf() }
         }
@@ -120,6 +121,7 @@ internal class LumaLinkService : Service() {
 
         scope.launch {
             combine(active.uiState.map { it.phase }.distinctUntilChanged(),active.islandConnected) { phase, ready ->
+                graph.islandInbox.background(id, ready)
                 when {
                     phase == ClipboardSyncUiPhase.ACTIVE && ready -> "剪贴板已连接 · 可接收灵动岛文件和提醒"
                     phase == ClipboardSyncUiPhase.ACTIVE -> "剪贴板已连接 · 正在等待灵动岛"
@@ -141,6 +143,7 @@ internal class LumaLinkService : Service() {
     override fun onDestroy() {
         scope.cancel()
         receiver?.close()
+        if (receiver != null) graph.islandInbox.background(null)
         receiver = null
         owner?.let { graph.clipboardSyncStore.releaseLink(it) }
         owner = null

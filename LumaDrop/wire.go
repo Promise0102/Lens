@@ -31,40 +31,46 @@ func nameValid(name string) bool {
 	}
 	return true
 }
-func auth(ctx context.Context, c *tls.Conn, key [32]byte) (Identity, bool) {
+func auth(ctx context.Context, c *tls.Conn, key [32]byte) (Identity, bool, bool) {
 	var id Identity
 	if c.SetDeadline(time.Now().Add(10*time.Second)) != nil || c.HandshakeContext(ctx) != nil {
-		return id, false
+		return id, false, false
 	}
 	nonce := make([]byte, 32)
 	if _, e := rand.Read(nonce); e != nil {
-		return id, false
+		return id, false, false
 	}
 	if _, e := c.Write(nonce); e != nil {
-		return id, false
+		return id, false, false
 	}
 	var header [34]byte
 	if _, e := io.ReadFull(c, header[:]); e != nil {
-		return id, false
+		return id, false, false
 	}
 	length := binary.BigEndian.Uint16(header[32:])
 	if length == 0 || length > 120 {
-		return id, false
+		return id, false, false
 	}
 	payload := make([]byte, int(length)+sha256.Size)
 	if _, e := io.ReadFull(c, payload); e != nil {
-		return id, false
+		return id, false, false
 	}
-	mac := hmac.New(sha256.New, key[:])
-	mac.Write([]byte("LumaDrop/1"))
-	mac.Write(nonce)
-	mac.Write(header[:])
-	mac.Write(payload[:length])
-	if !hmac.Equal(payload[length:], mac.Sum(nil)) || !nameValid(string(payload[:length])) {
-		return id, false
+	// Both modes require the original WindSend key and TLS. The MAC binds
+	// the session scope, so an untrusted name can never grant notice access.
+	matches := func(domain string) bool {
+		mac := hmac.New(sha256.New, key[:])
+		mac.Write([]byte(domain))
+		mac.Write(nonce)
+		mac.Write(header[:])
+		mac.Write(payload[:length])
+		return hmac.Equal(payload[length:], mac.Sum(nil))
+	}
+	filesOnly := !matches("LumaDrop/1")
+	if (filesOnly && !matches("LumaDrop/1-files")) || !nameValid(string(payload[:length])) {
+		return id, false, false
 	}
 	hash := sha256.Sum256(header[:32])
-	return Identity{hex.EncodeToString(hash[:16]), string(payload[:length])}, true
+	return Identity{hex.EncodeToString(hash[:16]), string(payload[:length])}, filesOnly, true
 }
 func ack(c net.Conn, want byte, limit time.Duration) bool {
 	var b [1]byte

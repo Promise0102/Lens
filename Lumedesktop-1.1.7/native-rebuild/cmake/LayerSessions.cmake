@@ -226,6 +226,8 @@ target_link_libraries(lume-desktop-application PRIVATE lume-material-permission-
 # Keep resource monitoring without the feedback-report and wallpaper workers.
 target_sources(lume-desktop-application PRIVATE apps/shell/resource_snapshot.cpp
   apps/shell/link_session.cpp
+  platform/windows/paste_history.cpp
+  platform/windows/paste_popup.cpp
   apps/shell/link_progress.cpp
   apps/shell/system_backdrop.cpp
   apps/shell/explorer_glass.cpp
@@ -235,7 +237,7 @@ target_sources(lume-desktop-application PRIVATE apps/shell/resource_snapshot.cpp
   apps/shell/netease_visible_lyrics.cpp
   apps/shell/netease_local_playback.cpp
   apps/shell/netease_local_lyrics.cpp)
-target_link_libraries(lume-desktop-application PRIVATE ws2_32 iphlpapi shcore dwmapi comctl32 uiautomationcore oleaut32)
+target_link_libraries(lume-desktop-application PRIVATE ws2_32 iphlpapi shcore dwmapi comctl32 uiautomationcore oleaut32 wtsapi32 oleacc gdi32 gdiplus)
 target_link_libraries(lume-desktop-application PRIVATE lume-island-media-adapter psapi)
 target_link_libraries(lume-desktop-application PRIVATE lume-desktop-service-lifecycle)
 target_link_libraries(lume-desktop-application PRIVATE lume-music-library-coordinator)

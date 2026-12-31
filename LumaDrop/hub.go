@@ -31,10 +31,11 @@ type device struct {
 }
 type phone struct {
 	Identity
-	conn   *tls.Conn
-	closed chan struct{}
-	files  chan []string
-	notes  chan pendingNotice
+	filesOnly bool
+	conn      *tls.Conn
+	closed    chan struct{}
+	files     chan []string
+	notes     chan pendingNotice
 }
 type pendingNotice struct {
 	data []byte
@@ -47,6 +48,7 @@ type hub struct {
 	live       map[string]*phone
 	history    []Identity
 	changed    chan struct{}
+	waiting    atomic.Bool
 	authSlots  chan struct{}
 	heartbeat  time.Duration
 	codex      bool
@@ -125,12 +127,12 @@ func (h *hub) handle(ctx context.Context, raw net.Conn, config *tls.Config, key 
 	stop := context.AfterFunc(ctx, func() { raw.Close() })
 	defer stop()
 	c := tls.Server(raw, config)
-	d, ok := auth(ctx, c, key)
+	d, filesOnly, ok := auth(ctx, c, key)
 	<-h.authSlots
 	if !ok || ctx.Err() != nil {
 		return
 	}
-	p := &phone{Identity: d, conn: c, closed: make(chan struct{}), files: make(chan []string, 4), notes: make(chan pendingNotice, 24)}
+	p := &phone{Identity: d, filesOnly: filesOnly, conn: c, closed: make(chan struct{}), files: make(chan []string, 4), notes: make(chan pendingNotice, 24)}
 	if !h.register(p) {
 		return
 	}
@@ -173,7 +175,17 @@ func (h *hub) state() ([]Identity, []device, bool) {
 	for _, d := range history {
 		rows = append(rows, device{d, h.live[d.ID] != nil})
 	}
-	return history, rows, h.codex && len(h.live) > 0
+	return history, rows, h.codex && h.hasNoticePeer()
+}
+
+// Caller holds mu.
+func (h *hub) hasNoticePeer() bool {
+	for _, p := range h.live {
+		if !p.filesOnly {
+			return true
+		}
+	}
+	return false
 }
 
 type cmd struct {
@@ -303,7 +315,7 @@ func (h *hub) notify(kind, app, title, question string, options []string, intern
 	copy(frame[3:], b)
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if len(h.live) == 0 || (internal && !h.codex) {
+	if !h.hasNoticePeer() || (internal && !h.codex) {
 		return
 	}
 	now := time.Now()
@@ -340,6 +352,9 @@ func (h *hub) notify(kind, app, title, question string, options []string, intern
 		item.generation = h.epoch.Load()
 	}
 	for _, p := range h.live {
+		if p.filesOnly {
+			continue
+		}
 		select {
 		case p.notes <- item:
 		default:

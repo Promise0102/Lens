@@ -4,6 +4,11 @@
 #include <ws2tcpip.h>
 #include <windows.h>
 #include "apps/shell/drop_hash.h"
+#include "apps/shell/link_receive.h"
+#include "platform/windows/paste_history.h"
+#include "core/paste_selection.h"
+#include <atomic>
+#include "platform/windows/local_settings_file_store.h"
 #include <thread>
 #include <condition_variable>
 #include <mutex>
@@ -215,12 +220,37 @@ bool OpenApk(){
     request.lpVerb=L"open";request.lpFile=android.c_str();request.nShow=SW_SHOWNORMAL;
     return ShellExecuteExW(&request)!=FALSE;
 }
-std::string Action(std::wstring_view raw,std::string& id,bool& flag){
-    if(raw.size()>256||raw.find(L"\"link\"")==raw.npos)return {};
+using PasteLook=platform::windows::PasteAppearance;
+Json EncodeLook(const PasteLook& look){
+    return Json{{"position",look.position},{"material",look.material},{"offsetX",look.offsetX},{"offsetY",look.offsetY},
+        {"radius",look.radius},{"fontSize",look.fontSize},{"width",look.width},{"opacity",look.opacity},{"accent",look.accent}};
+}
+bool InRange(const Json& value,int minimum,int maximum){
+    return value.is_number_integer()&&value>=minimum&&value<=maximum;
+}
+bool DecodeLook(const Json& j,PasteLook& next,bool legacy=false){
+    if(!j.is_object()||(j.size()!=9&&!(legacy&&j.size()==4)))return false;
+    const auto range=[&](const char* key,int low,int high){
+        return j.contains(key)&&InRange(j[key],low,high);
+    };
+    if(!range("position",0,4)||!range("material",0,3)||!range("offsetX",-400,400)||!range("offsetY",-400,400))return false;
+    PasteLook look{};
+    look.position=j["position"].get<int>();look.material=j["material"].get<int>();
+    look.offsetX=j["offsetX"].get<int>();look.offsetY=j["offsetY"].get<int>();
+    if(j.size()==9){
+        if(!range("radius",0,28)||!range("fontSize",11,18)||!range("width",260,480)||
+           !range("opacity",20,100)||!range("accent",0,0xffffff))return false;
+        look.radius=j["radius"].get<int>();look.fontSize=j["fontSize"].get<int>();
+        look.width=j["width"].get<int>();look.opacity=j["opacity"].get<int>();look.accent=j["accent"].get<int>();
+    }
+    next=look;return true;
+}
+std::string Action(std::wstring_view raw,std::string& id,bool& flag,PasteLook& look,int& limit){
+    if(raw.size()>512||raw.find(L"\"link\"")==raw.npos)return {};
     std::set<std::string> keys;
     bool valid=true;
     const auto j=Json::parse(raw.begin(),raw.end(),[&](int depth,Json::parse_event_t e,Json& v){
-        if(depth>1||e==Json::parse_event_t::array_start||(depth&&e==Json::parse_event_t::object_start)||
+        if(depth>2||e==Json::parse_event_t::array_start||(depth>1&&e==Json::parse_event_t::object_start)||
            (e==Json::parse_event_t::key&&!keys.insert(v.get<std::string>()).second))valid=false;
         return valid;
     },false);
@@ -230,8 +260,12 @@ std::string Action(std::wstring_view raw,std::string& id,bool& flag){
     const auto& action=j["action"].get_ref<const std::string&>();
     if(j.size()==4){
         if(!j.contains("value"))return {};
-        if(action=="codex"&&j["value"].is_boolean()){
+        if((action=="codex"||action=="pasteHistory")&&j["value"].is_boolean()){
             flag=j["value"].get<bool>();return action;
+        }
+        if(action=="pasteAppearance"&&DecodeLook(j["value"],look))return action;
+        if(action=="pasteLimit"&&InRange(j["value"],paste::MinLimit,paste::MaxLimit)){
+            limit=j["value"].get<int>();return action;
         }
         if(action=="watchProgress"&&j["value"].is_string()){
             id=j["value"].get<std::string>();
@@ -239,7 +273,8 @@ std::string Action(std::wstring_view raw,std::string& id,bool& flag){
         }
         return {};
     }
-    if(action=="snapshot"||action=="enable"||action=="disable"||
+    if(action=="clearPasteHistory"||action=="chooseReceiveFolder"||action=="openReceiveFolder"||action=="restartLink"||
+       action=="snapshot"||action=="enable"||action=="disable"||
        action=="refresh"||action=="openApk"||action=="scanProgress"||action=="stopProgress")return action;
     return {};
 }
@@ -262,6 +297,9 @@ bool Phones(const std::string& raw,std::vector<LinkPhone>& rows){
         auto id=m["id"].get<std::string>();
         auto name=text::Wide(m["name"].get<std::string>());
         if(!ValidId(id)||name.empty()||name.size()>512||(!rows.empty()&&rows.front().id==id))return false;
+        for(auto& c:name)if(c<32||(c>=127&&c<=159)||(c>=0x2028&&c<=0x202e)||(c>=0x2066&&c<=0x2069))c=L' ';
+        if(std::all_of(name.begin(),name.end(),[](wchar_t c){return iswspace(c)||c==0x3000||c==0xfeff||c==0xa0;}))
+            name=L"Android";
         rows.push_back({std::move(id),std::move(name),m["online"].get<bool>()});
     }
     return true;
@@ -340,7 +378,7 @@ struct Channel final {
     std::deque<std::string> commands;
     std::thread reader,writer;
     std::vector<LinkPhone> latest;
-    bool dirty=false;
+    bool dirty=false,waiting=false;
     bool stopping=false, failed=false, first=false;
 
     bool Start(){
@@ -439,14 +477,15 @@ struct Channel final {
                 if(!line.empty()&&line.back()=='\r')line.pop_back();
                 if(line.compare(0,3,"\xef\xbb\xbf")==0)line.erase(0,3);
                 std::vector<LinkPhone> value;
-                if(!Phones(line,value))return;
+                const bool paused=line==R"({"type":"waiting"})";
+                if(!paused&&!Phones(line,value))return;
                 line.clear();
                 bool notify=false;
                 {
                     std::lock_guard lock(mutex);
                     if(stopping||failed)return;
                     notify=!dirty;dirty=true;
-                    latest=std::move(value);
+                    waiting=paused;latest=std::move(value);
                     first=true;
                 }
                 changed.notify_one();
@@ -459,7 +498,11 @@ struct Channel final {
 
 
 struct LinkSession::Impl final {
-    explicit Impl(std::function<void()> callback,bool check):wake(std::move(callback)),verification(check),progress(wake){}
+    explicit Impl(std::function<void()> callback,bool check):wake(std::move(callback)),verification(check),progress(wake){
+        paste.SetChanged([this]{
+            if(!countChanged.exchange(true)&&wake)wake();
+        });
+    }
     ~Impl(){Stop();}
     std::function<void()> wake;
     const bool verification;
@@ -472,6 +515,106 @@ struct LinkSession::Impl final {
     const char* error="";
     std::unique_ptr<Channel> drop;
     std::vector<LinkPhone> phones;
+    std::string settingsFile;
+    std::wstring folder,pendingFolder;
+    std::atomic<bool> countChanged{false};
+    int pasteLimit=lume::paste::DefaultLimit;
+    platform::windows::PasteHistory paste;
+    PasteLook look{};
+    bool channelReady=false,waiting=false,firstConfig=false,picking=false;
+    // Persist preferences only. Never send
+    // transfer credentials, device identifiers or clipboard text to WebView.
+    bool SaveOptions(bool enabled,const std::wstring& pending)const{
+        if(settingsFile.empty())return false;
+        const auto path=fs::u8path(settingsFile);
+        const auto temp=fs::u8path(settingsFile+".new");
+        if((!Absent(path)&&!Ordinary(path,false))||(!Absent(temp)&&!Ordinary(temp,false)))return false;
+        platform::windows::LocalSettingsFileStore files;
+        const auto value=Json{{"version",1},{"pasteHistory",enabled},{"pasteLimit",pasteLimit},{"pendingFolder",text::Utf8(pending)},{"pasteAppearance",EncodeLook(look)}}.dump();
+        if(files.Write(temp.u8string(),value)&&files.Rename(temp.u8string(),settingsFile))return true;
+        files.Remove(temp.u8string());return false;
+    }
+    void Restore(const std::string& path){
+        if(verification||closed||path.empty()||!settingsFile.empty())return;
+        settingsFile=path;
+        platform::windows::LocalSettingsFileStore files;
+        std::string data;
+        if(!Ordinary(fs::u8path(path),false)||!files.ReadBounded(path,160*1024,data))return;
+        const auto j=Json::parse(data,nullptr,false);
+        const auto fields=3u+(j.contains("pasteAppearance")?1u:0u)+(j.contains("pasteLimit")?1u:0u);
+        if(!j.is_object()||j.size()!=fields||!j.contains("version")||j["version"]!=1||
+            !j.contains("pasteHistory")||!j["pasteHistory"].is_boolean()||
+            !j.contains("pendingFolder")||!j["pendingFolder"].is_string())return;
+        if(j.contains("pasteAppearance")&&DecodeLook(j["pasteAppearance"],look,true))paste.Configure(look);
+        if(j.contains("pasteLimit")&&InRange(j["pasteLimit"],lume::paste::MinLimit,lume::paste::MaxLimit)){
+            pasteLimit=j["pasteLimit"].get<int>();
+        }
+        paste.SetLimit(pasteLimit);
+        auto next=text::Wide(j["pendingFolder"].get<std::string>());
+        if(next.size()<=32767&&std::none_of(next.begin(),next.end(),[](wchar_t c){return c<32||c==127;}))
+            pendingFolder=std::move(next);
+        if(j["pasteHistory"].get<bool>()&&!paste.Enable())error="pasteUnavailable";
+    }
+    bool SetPaste(bool enable){
+        if(verification)return false;
+        if(enable==paste.Enabled())return SaveOptions(enable,pendingFolder);
+        if(enable&&!paste.Enable())return false;
+        if(!SaveOptions(enable,pendingFolder)){
+            if(enable)paste.Disable();
+            return false;
+        }
+        if(!enable)paste.Disable();
+        return true;
+    }
+    bool SetPending(const std::wstring& next){
+        if(pendingFolder==next)return true;
+        if(!SaveOptions(paste.Enabled(),next))return false;
+        pendingFolder=next;return true;
+    }
+    bool CommitFolder(){
+        if(pendingFolder.empty())return true;
+        const auto dir=LinkDirectory();
+        if(dir.empty()||!Ordinary(dir,true)||!link_receive::Valid(pendingFolder))return false;
+        if(Absent(dir/L"config.yaml"))return true; // Rust creates its own config and credentials.
+        if(Active()||OtherInstance())return false;
+        if(!link_receive::Set(dir,pendingFolder))return false;
+        folder=link_receive::Read(dir);
+        return folder==pendingFolder&&SetPending({});
+    }
+    void ChooseFolder(HWND parent){
+        if(verification||picking||settingsFile.empty()){error="receiveConfig";return;}
+        picking=true;
+        const auto pick=link_receive::Pick(parent,pendingFolder.empty()?folder:pendingFolder);
+        picking=false;
+        if(!pick||closed)return;
+        if(!link_receive::Valid(*pick)){error="receiveConfig";return;}
+        const auto current=link_receive::Read(LinkDirectory());
+        const auto previous=pendingFolder;
+        if(!SetPending(*pick==current?std::wstring{}:*pick)){error="receiveConfig";return;}
+        folder=current;
+        firstConfig=false;
+        if(!Active()&&!CommitFolder()){
+            SetPending(previous);
+            error="receiveConfig";return;
+        }
+        error="";
+    }
+    void Begin(bool resumeCodex=false){
+        if(Active())return;
+        try{
+            const bool folderError=!verification&&!CommitFolder();
+            firstConfig=!folderError&&!pendingFolder.empty()&&Absent(LinkDirectory()/L"config.yaml");
+            error=Start();
+            if(!*error&&folderError)error="receiveConfig";
+        }catch(...){error="start";}
+        if(*error&&std::string_view(error)!="receiveConfig"){Stop();return;}
+        if(!Active())return;
+        StartDrop();
+        addresses=Addresses();
+        if(resumeCodex&&drop)codex=drop->Enqueue(Json{{"action","codex"},{"enabled",true}}.dump());
+        folder=link_receive::Read(LinkDirectory());
+    }
+
     static VOID CALLBACK Finished(PVOID context,BOOLEAN) noexcept {
         const auto* self=static_cast<const Impl*>(context);
         try{if(self->wake)self->wake();}catch(...){}
@@ -482,7 +625,7 @@ struct LinkSession::Impl final {
     void Stop(){
         progress.Stop();codex=false;
         if(waiter)UnregisterWaitEx(std::exchange(waiter,nullptr),INVALID_HANDLE_VALUE);
-        drop.reset();phones.clear();
+        drop.reset();phones.clear();channelReady=waiting=firstConfig=false;
         if(Active()){
             // Ask the tray event loop to finish before retiring the private job.
             if(primary&&WaitForSingleObject(primary.value,0)==WAIT_TIMEOUT){
@@ -551,7 +694,7 @@ struct LinkSession::Impl final {
         if(!Active()||drop)return;
         try{
             auto channel=std::make_unique<Channel>(wake);
-            if(channel->Start())drop=std::move(channel);
+            if(channel->Start()){drop=std::move(channel);channelReady=waiting=false;}
         }catch(...){/* The independent WindSend tray still works. */}
     }
     std::wstring State()const {
@@ -559,22 +702,57 @@ struct LinkSession::Impl final {
         auto rows=Json::array();
         for(const auto& row:view.items)
             rows.push_back({{"id",row.id},{"name",row.name},{"percent",row.percent}});
-        return text::Wide(Json{{"version",1},{"type","link-state"},{"enabled",Active()},
+        const bool active=Active();
+        auto peers=Json::array();
+        if(active)for(const auto& phone:phones)
+            peers.push_back({{"name",text::Utf8(phone.name)},{"online",channelReady&&phone.online}});
+        auto path=text::Utf8(pendingFolder.empty()?folder:pendingFolder);
+        const char* channel=!active?"off":!drop||waiting?"unavailable":channelReady?"ready":"starting";
+        return text::Wide(Json{{"version",1},{"type","link-state"},{"enabled",active},
+            {"receiveFolder",path},{"receivePending",!pendingFolder.empty()},
+            {"phones",std::move(peers)},{"channel",channel},{"pasteHistory",paste.Enabled()},{"pasteAppearance",EncodeLook(look)},
+            {"pasteLimit",pasteLimit},{"pasteCount",paste.Count()},
             {"codex",codex},{"progress",std::move(rows)},{"watching",view.watching},{"progressStatus",view.status},
             {"error",error},{"addresses",addresses},{"port",Port}}.dump());
     }
-    std::optional<std::wstring> Receive(std::wstring_view raw) {
+    std::optional<std::wstring> Receive(std::wstring_view raw,HWND parent) {
         if(closed)return {};
         std::string id;
         bool flag=false;
-        const auto action=Action(raw,id,flag);
+        PasteLook selected{};
+        int limit=pasteLimit;
+        const auto action=Action(raw,id,flag,selected,limit);
         if(action.empty())return {};
         Reap();
         if(action=="disable"){Stop();addresses.clear();error="";}
-        else if(action=="enable"){
-            try{error=Start();}catch(...){error="start";}
-            if(*error)Stop();
-            if(Active()){StartDrop();addresses=Addresses();}
+        else if(action=="pasteHistory"){error=SetPaste(flag)?"":"pasteUnavailable";}
+        else if(action=="clearPasteHistory"){
+            paste.Clear();error="";
+        }
+        else if(action=="pasteLimit"){
+            // Save before trimming: a failed preference write must not discard clips.
+            const auto before=pasteLimit;pasteLimit=limit;
+            if(!verification&&SaveOptions(paste.Enabled(),pendingFolder)){
+                paste.SetLimit(pasteLimit);error="";
+            }else{pasteLimit=before;error="pasteSettings";}
+        }
+        else if(action=="pasteAppearance"){
+            auto prior=look;look=selected;
+            if(!verification&&SaveOptions(paste.Enabled(),pendingFolder)){paste.Configure(look);error="";}
+            else {look=prior;error="pasteSettings";}
+        }
+        else if(action=="chooseReceiveFolder"){ChooseFolder(parent);}
+        else if(action=="openReceiveFolder"){
+            error=!verification&&link_receive::Open(pendingFolder.empty()?folder:pendingFolder)?"":"receiveConfig";
+        }else if(action=="restartLink"){
+            if(!verification&&Active()&&!pendingFolder.empty()){
+                if(link_receive::Valid(pendingFolder)){
+                    const bool resume=codex;Stop();Begin(resume);
+                }else error="receiveConfig";
+            }
+        }else if(action=="enable"){
+            if(!Active())Begin();
+            else {StartDrop();addresses=Addresses();}
         }else if(action=="openApk"){
             error=!verification&&OpenApk()?"":"folder";
         }else if(action=="stopProgress"){
@@ -590,8 +768,9 @@ struct LinkSession::Impl final {
                 if(action=="scanProgress")progress.Scan();
                 else progress.Watch(id);
             }
-        }else if(!verification&&(action=="refresh"||Active())){
+        }else if(!verification&&(action=="refresh"||action=="snapshot")){
             if(action=="refresh")StartDrop();
+            folder=link_receive::Read(LinkDirectory());
             addresses=Addresses();
             error="";
         }
@@ -600,16 +779,34 @@ struct LinkSession::Impl final {
     bool Drain(){
         if(Reap())return true;
         if(!drop)return false;
+        bool failed=false;
         {
             std::lock_guard lock(drop->mutex);
-            if(!drop->failed){
+            failed=drop->failed;
+            if(!failed){
                 if(!drop->dirty)return false;
-                phones=std::move(drop->latest);
+                waiting=drop->waiting;channelReady=!waiting;
+                if(waiting){for(auto& phone:phones)phone.online=false;}
+                else phones=std::move(drop->latest);
                 drop->dirty=false;
-                return true;
             }
         }
-        drop.reset();phones.clear();progress.Stop();codex=false;
+        if(failed){
+            drop.reset();channelReady=waiting=false;
+            for(auto& phone:phones)phone.online=false;
+            progress.Stop();codex=false;
+            return true;
+        }
+        if(channelReady){
+            folder=link_receive::Read(LinkDirectory());
+            if(firstConfig){
+                // No peer has used this freshly created configuration yet.
+                firstConfig=false;
+                if(!pendingFolder.empty()&&phones.empty()){
+                    const bool resume=codex;Stop();Begin(resume);
+                }
+            }
+        }
         return true;
     }
 };
@@ -618,6 +815,12 @@ struct LinkSession::Impl final {
 LinkSession::LinkSession(std::function<void()> wake,bool verification)
     :impl_(std::make_unique<Impl>(std::move(wake),verification)){}
 LinkSession::~LinkSession()=default;
+void LinkSession::Restore(const std::string& path){impl_->Restore(path);}
+bool LinkSession::PasteEnabled()const{return impl_->paste.Enabled();}
+std::optional<int> LinkSession::TakePasteCount(){
+    if(impl_->closed||!impl_->countChanged.exchange(false))return {};
+    return impl_->paste.Count();
+}
 bool LinkSession::Enabled()const{return static_cast<bool>(impl_->process);}
 bool LinkSession::DropReady()const{return impl_->Active()&&impl_->drop;}
 bool LinkSession::Notify(const std::string& kind,const std::string& app){
@@ -653,7 +856,7 @@ bool LinkSession::Send(const std::string& id,const std::vector<std::wstring>& pa
     return line.size()<MaxLine&&impl_->drop->Enqueue(std::move(line));
 }
 std::wstring LinkSession::State()const{return impl_->State();}
-std::optional<std::wstring> LinkSession::HandleMessage(std::wstring_view raw){return impl_->Receive(raw);}
+std::optional<std::wstring> LinkSession::HandleMessage(std::wstring_view raw,HWND parent){return impl_->Receive(raw,parent);}
 std::optional<std::wstring> LinkSession::Drain(){
     bool updated=impl_->Drain();
     std::string app;
@@ -664,6 +867,6 @@ std::optional<std::wstring> LinkSession::Drain(){
     return updated?std::optional<std::wstring>(impl_->State()):std::nullopt;
 }
 void LinkSession::Shutdown(){
-    impl_->closed=true;impl_->Stop();impl_->addresses.clear();
+    impl_->closed=true;impl_->paste.Disable();impl_->Stop();impl_->addresses.clear();
 }
 } // namespace lume::shell

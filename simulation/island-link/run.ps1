@@ -14,7 +14,7 @@ function Read-IslandSection([string]$Text,[string]$Start,[string]$End){
 $build=Join-Path $PSScriptRoot ('mock-'+[guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $build |Out-Null
 try{
-    $code=(Read-IslandSection $window '    void ResetLink()' '    void OpenLink()')+(Read-IslandSection $window '    bool DropFiles(' '    void SyncFileIcons(')
+    $code=(Read-IslandSection $window '    void ResetLink()' '    void OpenLink(')+(Read-IslandSection $window '    island_link::Sheet::Zone LinkZone(' '    void SyncFileIcons(')
     $wic=Read-IslandSection $helpers 'void Check(' 'struct Sample {'
     [IO.File]::WriteAllText("$build\actions.inl",$code,[Text.UTF8Encoding]::new($false))
     [IO.File]::WriteAllText("$build\wic.inl",$wic,[Text.UTF8Encoding]::new($false))

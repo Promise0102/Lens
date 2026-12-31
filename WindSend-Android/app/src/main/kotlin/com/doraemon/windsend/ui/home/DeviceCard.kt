@@ -29,6 +29,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import com.doraemon.windsend.sync.IslandFileStatus
+import com.doraemon.windsend.sync.canReceiveIslandFiles
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -65,7 +68,7 @@ import kotlinx.coroutines.delay
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun DeviceCard(
+internal fun DeviceCard(
     device: DeviceProfile,
     isBusy: Boolean,
     showBusyIndicator: Boolean = isBusy,
@@ -84,6 +87,8 @@ fun DeviceCard(
     onOpenClipboardSync: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
+    islandStatus: IslandFileStatus? = null,
+    onIslandSelect: (String?) -> Unit = {},
 ) {
     var showContextMenu by remember { mutableStateOf(false) }
     val haptic = LocalHapticFeedback.current
@@ -169,6 +174,47 @@ fun DeviceCard(
                         .align(Alignment.BottomCenter),
                 ) {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+            }
+
+            if (islandStatus != null && device.canReceiveIslandFiles()) {
+                val selected = islandStatus.id == device.id
+                val connected = selected && islandStatus.connected
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            when {
+                                connected -> "灵动岛已连接"
+                                selected && islandStatus.retrying -> "等待电脑互联 · 正在重试"
+                                selected -> "正在连接灵动岛"
+                                islandStatus.background -> "其他电脑正在后台互联"
+                                else -> "接收灵动岛文件"
+                            },
+                            color = if (connected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                        Text(
+                            when {
+                                islandStatus.background -> "后台互联可在连续剪贴板同步页管理"
+                                selected && islandStatus.retrying -> "请确认电脑已开启互联，端口 6780 可用"
+                                selected -> "仅在应用前台接收文件，不同步剪贴板"
+                                else -> "点连接以选择这台电脑"
+                            },
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    if (!islandStatus.background) {
+                        if (selected && islandStatus.retrying) {
+                            TextButton(onClick = { onIslandSelect(device.id) }) { Text("重试") }
+                        }
+                        TextButton(onClick = { onIslandSelect(if (selected) null else device.id) }) {
+                            Text(if (selected) "暂停" else "连接")
+                        }
+                    }
                 }
             }
 

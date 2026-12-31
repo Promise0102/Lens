@@ -10,19 +10,42 @@ namespace lume::platform::windows::island_link {
 struct Sheet final {
     static constexpr int FirstPhone=8100, Local=8102, Cancel=8103, Blank=299;
     enum class Mode { Hidden, Drag, Pick, Queued };
+    enum class Zone { None, Tray, Phones };
     enum class Problem { None, Send, Stash, File, Count };
     Mode mode=Mode::Hidden;
     Problem problem=Problem::None;
     bool stash=false,paired=false;
+    Zone zone=Zone::None;
+    float fromTray=0,fromPhones=0;
+    ULONGLONG zoneTick=0;
     unsigned count=0;
     std::vector<std::wstring> paths;
     std::vector<LinkPhone> devices;
     std::wstring filename,extension,recipient;
     bool TracksDevices() const {return mode==Mode::Drag||mode==Mode::Pick;}
-    float Width() const { return TracksDevices()?360.f:296.f; }
+    float Width() const { return TracksDevices()?392.f:296.f; }
     float Height() const {
-        if(!TracksDevices())return 76;
-        return (mode==Mode::Drag?112.f:157.f)+(devices.size()>1?49.f:0.f);
+        return TracksDevices()?202.f:76.f;
+    }
+    // A shared neutral gutter avoids accidental staging over the divider.
+    // The target dimensions do not move when a phone connects mid-drag.
+    Zone ZoneAt(float x,float y,float w,float h)const{
+        if(mode!=Mode::Drag||problem==Problem::Count||w<260||h<135||
+           x<0||x>=w||y<0||y>=h||std::abs(x-w*.5f)<6)return Zone::None;
+        if(x<w*.5f)return stash?Zone::Tray:Zone::None;
+        return Zone::Phones;
+    }
+    float Highlight(Zone target,ULONGLONG now)const{
+        float t=zoneTick&&now>=zoneTick?std::min(1.f,static_cast<float>(now-zoneTick)/145.f):1.f;
+        t=t*t*(3-2*t);
+        const float from=target==Zone::Tray?fromTray:fromPhones;
+        return from+(float(zone==target)-from)*t;
+    }
+    bool Transition(ULONGLONG now)const{return mode==Mode::Drag&&zoneTick&&now-zoneTick<145;}
+    bool Aim(Zone next,ULONGLONG now) {
+        if(mode!=Mode::Drag||zone==next)return false;
+        fromTray=Highlight(Zone::Tray,now);fromPhones=Highlight(Zone::Phones,now);
+        zone=next;zoneTick=now;return true;
     }
     bool Active() const { return mode!=Mode::Hidden; }
     bool CanSend() const {return mode==Mode::Pick&&!paths.empty()&&problem!=Problem::File&&problem!=Problem::Count;}
@@ -66,9 +89,8 @@ struct Sheet final {
         if(!TracksDevices())return false;
         auto next=LinkTargets();
         const bool hasPair=!next.empty();
-        next.erase(std::remove_if(next.begin(),next.end(),[](const LinkPhone& d){return !d.online;}),next.end());
         if(paired==hasPair&&next.size()==devices.size()&&std::equal(devices.begin(),devices.end(),next.begin(),
-            [](const LinkPhone& a,const LinkPhone& b){return a.id==b.id&&a.name==b.name;}))return false;
+            [](const LinkPhone& a,const LinkPhone& b){return a.id==b.id&&a.name==b.name&&a.online==b.online;}))return false;
         paired=hasPair;devices=std::move(next);return true;
     }
     std::string DeviceAt(int action) const {
@@ -80,16 +102,18 @@ struct Sheet final {
     void Queued(std::wstring name) {
         const auto sent=count;Clear();count=sent;recipient=std::move(name);mode=Mode::Queued;
     }
-    static WidgetRect PhoneRect(float w,int i){return {14,57+49.f*i,w-28,43};}
-    static WidgetRect LocalRect(float w,float h){return {16,h-42,(w-42)*.5f,30};}
-    static WidgetRect CancelRect(float w,float h,bool local){
-        return local?WidgetRect{w*.5f+5,h-42,(w-42)*.5f,30}:WidgetRect{16,h-42,w-32,30};
+    static WidgetRect LocalRect(float w){return {14,55,w*.5f-23,105};}
+    static WidgetRect PhonesRect(float w){return {w*.5f+9,55,w*.5f-23,105};}
+    WidgetRect PhoneRect(float w,int i)const {
+        const auto box=PhonesRect(w);
+        return {box.x+5,devices.size()==1?91.f:82+37.f*i,box.width-10,devices.size()==1?53.f:33.f};
     }
+    static WidgetRect CancelRect(float w,float h){return {w*.5f-46,h-35,92,26};}
     int Hit(float x,float y,float w,float h)const{
         if(mode!=Mode::Pick)return Blank;
         const auto inside=[&](WidgetRect r){return x>=r.x&&y>=r.y&&x<r.x+r.width&&y<r.y+r.height;};
-        if(inside(CancelRect(w,h,CanStage())))return Cancel;
-        if(CanStage()&&inside(LocalRect(w,h)))return Local;
+        if(inside(CancelRect(w,h)))return Cancel;
+        if(CanStage()&&inside(LocalRect(w)))return Local;
         for(int i=0;i<static_cast<int>(devices.size());++i)
             if(CanSend()&&devices[static_cast<std::size_t>(i)].online&&inside(PhoneRect(w,i)))return FirstPhone+i;
         return Blank;
@@ -125,54 +149,91 @@ struct Sheet final {
             c.Rounded({29,21,12,15},2,tint,.60f*fade);c.Rounded({32,24,12,15},2,tint,fade);
             c.Line(35,29,41,29,0x0d172a,fade,1.1f);c.Line(35,33,40,33,0x0d172a,fade,1.1f);
         }
-        label(dragging?tr(L"在线设备",L"Online devices"):tr(L"发送到手机",L"Send to phone"),
+        label(dragging?tr(L"选择放置位置",L"Choose a destination"):tr(L"文件去向",L"Choose a destination"),
             {65,9,w-85,21},14.5f,light,1,bold);
         const bool err=problem!=Problem::None;
         const auto sub=problem==Problem::Send?tr(L"未能加入队列，请检查设备后重试",L"Could not queue. Check the phone and retry."):
             problem==Problem::Stash?tr(L"暂存空间不足，请清理后重试",L"File tray full. Clear some items first."):
             problem==Problem::File?tr(L"仅支持普通文件，文件夹请先压缩",L"Send files only. Zip folders first."):
             problem==Problem::Count?tr(L"请每次拖入 1 至 32 个文件",L"Drop 1 to 32 files at a time."):
-            dragging?fileCount+(!devices.empty()?tr(L"  ·  松开后选择接收设备",L"  ·  Drop to choose a device"):
-                stash?tr(L"  ·  松开可暂存到本机",L"  ·  Drop to keep in tray"):L""):
-            count==1?filename:fileCount+L"  ·  "+filename;
+            dragging?fileCount:count==1?filename:fileCount+L"  ·  "+filename;
         label(sub,{65,29,w-83,18},11,err?0xffb86b:light,err?1.f:.66f);
+        if(w<228||h<100)return;
+        const auto tick=GetTickCount64();
+        const bool localAllowed=dragging?stash&&!err:CanStage();
+        const bool phoneAllowed=dragging?!err:CanSend();
+        const float trayInk=localAllowed?(dragging?Highlight(Zone::Tray,tick):
+            hover==Local?(pressed==Local?1.f:.72f):0.f):0.f;
+        const float phoneInk=phoneAllowed?(dragging?Highlight(Zone::Phones,tick):
+            hover>=FirstPhone&&hover<Local?.77f:.20f):0.f;
+        const auto panel=[&](WidgetRect r,unsigned rgb,float amount){
+            c.Rounded(r,14,0xffffff,.054f*fade);
+            if(amount<.004f)return;
+            c.Rounded(r,14,rgb,.48f*amount*fade);
+            c.Rounded({r.x+1,r.y+1,r.width-2,r.height-2},13,0x101317,.80f*amount*fade);
+        };
+        const auto tray=LocalRect(w),phones=PhonesRect(w);
+        const float split=w*.5f,cx=tray.x+tray.width*.5f,cy=94-2.5f*trayInk;
+        c.Line(split,62,split,153,0xffffff,.20f*fade,1);
+        panel(tray,mint,trayInk);panel(phones,blue,phoneInk);
+        const unsigned trayColor=localAllowed?mint:0xa8aeba;
+        const float ink=fade*(localAllowed?1.f:.48f);
+        // Native tray / arrow glyph, with a slight lift as it becomes active.
+        c.Line(cx,cy-15,cx,cy-2,trayColor,ink,1.9f);
+        c.Line(cx-5,cy-7,cx,cy-2,trayColor,ink,1.9f);
+        c.Line(cx+5,cy-7,cx,cy-2,trayColor,ink,1.9f);
+        c.Line(cx-12,cy-1,cx-12,cy+7,trayColor,ink,1.8f);
+        c.Line(cx-12,cy+7,cx+12,cy+7,trayColor,ink,1.8f);
+        c.Line(cx+12,cy+7,cx+12,cy-1,trayColor,ink,1.8f);
+        label(tr(L"本机暂存",L"File tray"),{tray.x,108,tray.width,22},14,
+              trayInk>.5f?mint:light,localAllowed?1.f:.54f,bold,center);
+        const auto localHint=!stash?tr(L"暂存未开启",L"Tray disabled"):
+            dragging?tr(L"松开即可暂存",L"Drop to keep"):tr(L"点击暂存到本机",L"Keep on this PC");
+        label(localHint,{tray.x+3,132,tray.width-6,16},10.6f,light,localAllowed?.67f:.44f,medium,center);
+        const float titleX=phones.x+14,ty=69;
+        c.Rounded({titleX,ty-6,8,13},2,blue,.97f*fade);
+        c.Rounded({titleX+1.2f,ty-4.8f,5.6f,10.6f},1,0x14161a,fade);
+        c.Line(titleX+3,ty+4.2f,titleX+5,ty+4.2f,blue,fade,1.f);
+        label(tr(L"配对设备",L"Devices"),{titleX+15,59,phones.width-30,20},12,
+            phoneInk>.5f?blue:light,.96f,bold);
         if(devices.empty()){
-            c.Rounded(PhoneRect(w,0),12,0xffffff,.065f*fade);
-            const auto hint=paired?tr(L"暂无在线设备，请在手机上开启互联",L"No phones online. Open Link on your phone."):
-                tr(L"请在「互联」中配对手机",L"Pair a phone in Link first.");
-            label(hint,PhoneRect(w,0),12,light,.74f,medium,center);
+            const auto hint=tr(L"请在手机打开棱光互联",L"Open LumaLink on your phone");
+            const float textWidth=phones.width-14;
+            const float y=english||textWidth<115?96.f:104.f;
+            c.WrappedText(hint,{phones.x+7,y,textWidth,43},11.1f,light,.76f*fade,medium,center);
         }
         for(int i=0;i<static_cast<int>(devices.size());++i){
             const auto& d=devices[static_cast<std::size_t>(i)];
             auto r=PhoneRect(w,i);
             const int hit=FirstPhone+i;
-            const bool enabled=dragging?problem==Problem::None:CanSend();
+            const bool enabled=phoneAllowed&&d.online;
             const bool active=!dragging&&enabled&&hover==hit;
             const float reveal=std::clamp((fade-i*.14f)/(1.f-i*.14f),0.f,1.f);
-            r.y+=9.f*(1-reveal);
-            const auto color=enabled?(i?0xb8a4ff:blue):0xb7bdca;
-            c.Rounded(r,12,active?color:0xffffff,(active?(pressed==hit?.32f:.19f):enabled?.095f:.055f)*reveal);
-            const float x=27,cy=r.y+21.5f;
-            c.Rounded({x,cy-10,13,20},3.5f,color,(enabled?1.f:.55f)*reveal);
-            c.Rounded({x+1.5f,cy-8.5f,10,17},2.5f,0x16181e,reveal);
-            c.Line(x+5,cy+6,x+8,cy+6,color,reveal,1.15f);
+            r.y+=5.f*(1-reveal);
+            const auto color=enabled?blue:0xb7bdca;
+            c.Rounded(r,10,active?color:0xffffff,(active?(pressed==hit?.31f:.19f):enabled?.088f:.036f)*reveal);
             const auto phone=d.name.empty()?tr(L"安卓手机",L"Android phone"):d.name;
-            label(phone,{53,r.y,w-161,r.height},13,light,enabled?.98f:.49f,medium);
-            c.Ellipse({w-88,cy-2.5f,5,5},mint,reveal);
-            label(tr(L"在线",L"Online"),{w-77,r.y,49,r.height},10.5f,mint,.97f);
-            if(!dragging&&enabled){
-                const float arrow=w-33+(active?2.f:0.f);
-                c.Line(arrow-3,cy-4,arrow+1,cy,light,.68f*reveal,1.4f);
-                c.Line(arrow+1,cy,arrow-3,cy+4,light,.68f*reveal,1.4f);
-            }
+            const auto status=d.online?tr(L"在线",L"Online"):tr(L"离线",L"Offline");
+            const float statusWidth=english?34.f:22.f;
+            const float mid=r.y+r.height*.5f;
+            const auto stateColor=d.online?mint:0x9ea2ac;
+            c.Ellipse({r.x+8,mid-2.5f,5,5},stateColor,.9f*reveal);
+            label(phone,{r.x+18,r.y,r.width-27-statusWidth,r.height},r.width<135?11.2f:12.1f,
+                light,enabled?.98f:.56f,medium);
+            label(status,{r.x+r.width-statusWidth-8,r.y,statusWidth+1,r.height},10,stateColor,d.online?.98f:.78f,
+                  medium,WidgetTextAlign::Right);
         }
-        if(dragging)return;
-        const auto button=[&](WidgetRect r,int action,const std::wstring& title){
-            c.Rounded(r,14,0xffffff,(hover==action?(pressed==action?.22f:.16f):.075f)*fade);
-            label(title,r,11.8f,light,hover==action?1.f:.78f,medium,center);
-        };
-        if(CanStage())button(LocalRect(w,h),Local,tr(L"本机暂存",L"Keep in tray"));
-        button(CancelRect(w,h,CanStage()),Cancel,tr(L"取消",L"Cancel"));
+        if(h<192)return;
+        if(dragging){
+            const auto hint=zone==Zone::Tray&&localAllowed?tr(L"松开暂存到本机",L"Release to keep on this PC"):
+                zone==Zone::Phones?tr(L"松开后选择接收设备",L"Release to choose a phone"):
+                tr(L"移出灵动岛取消",L"Drag away to cancel");
+            label(hint,{12,h-35,w-24,26},11,light,.73f,medium,center);
+        }else{
+            const auto r=CancelRect(w,h);
+            c.Rounded(r,13,0xffffff,(hover==Cancel?(pressed==Cancel?.22f:.16f):.078f)*fade);
+            label(tr(L"取消",L"Cancel"),r,11.8f,light,hover==Cancel?1.f:.82f,medium,center);
+        }
     }
 };
 } // namespace lume::platform::windows::island_link

@@ -26,7 +26,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.FileProvider
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.doraemon.windsend.data.DeviceStoreState
 import com.doraemon.windsend.diagnostics.DiagnosticEvent
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
@@ -58,6 +60,16 @@ class MainActivity : ComponentActivity() {
 
         val graph = (application as WindSendApplication).appGraph
         appGraph = graph
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                val token = Any()
+                try {
+                    graph.deviceStoreState.collect { graph.islandInbox.visible(token, it) }
+                } finally {
+                    graph.islandInbox.hidden(token)
+                }
+            }
+        }
         val savedRoute = savedInstanceState?.getStringArrayList(SAVED_ROUTE)
         if (savedRoute != null) {
             route = AppRoute.restore(savedRoute)

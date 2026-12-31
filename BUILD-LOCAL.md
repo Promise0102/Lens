@@ -1,6 +1,12 @@
 # Lens构建说明
 
-## 1.1.7.20 构建前检查
+## 1.1.7.24 构建前检查
+
+本版更新了剪贴板浮窗、独立设置页和灵动岛重置预告。Android 版本名称仍为 1.8.1，版本代码为 1080200。请用原应用签名构建手机端以保留配对。桌面端和手机端使用同一版本的定向投送协议。风传本身保持上游版本。
+
+模拟验证可用 simulation/link-host/run.ps1、simulation/link-host/receive.ps1、simulation/island-link/run.ps1、simulation/paste-popup/preview.ps1 和 simulation/drop-interop/run.ps1。另有纯 C++ 的 simulation/paste-popup/keys.cpp，用 MSVC C++17 编译并加入 native-rebuild 头文件目录即可运行，不访问系统剪贴板。
+
+桌面端编译完成后，用 Node 运行 `node simulation/link-ui/test.cjs --built`，检查内置页面的剪贴板卡片、记录上限、外观设置与滚轮预览。重置雷达可用 `simulation/reset-radar` 中的 parse.ps1、schedule.ps1、forecast.ps1 和 island.ps1 分别核对预告解析、旧缓存升级、离屏排版和灵动岛交互。测试默认使用模拟输入。
 
 以下命令均以源码根目录为起点。先准备手机互联组件并核验系统玻璃便携目录，再执行桌面端的 CMake 配置和编译。最终整理发行目录时使用全新的输出文件夹，不能使用已经运行过的便携副本，以免混入个人配置、日志或缓存。
 
@@ -40,7 +46,7 @@ simulation/link-host/run.ps1、simulation/island-link/run.ps1、simulation/drop-
 
 ## 外接屏识别和主页背景
 
-主程序和离线安装器版本为 1.1.7.20，随包的 WiFi.exe 沿用 1.1.7.14。DXVA2 成功枚举的首个物理显示器句柄可能为零。本版通过实际读取到的亮度和量程判断设备可用性，并保留亮度为 0% 的有效屏幕。新增的模拟用例覆盖零句柄、两种亮度接口和断开后的写入保护。内置屏和外接屏各自显示滑块。仅在检测到至少两台可调外接屏时提供外屏联动。主页背景透明度由通用设置调整，范围 0% 至 100%。默认值 0% 保留原有压暗，100% 仅显示主题底色。
+主程序和离线安装器版本为 1.1.7.24，随包的 WiFi.exe 沿用 1.1.7.14。DXVA2 成功枚举的首个物理显示器句柄可能为零。本版通过实际读取到的亮度和量程判断设备可用性，并保留亮度为 0% 的有效屏幕。新增的模拟用例覆盖零句柄、两种亮度接口和断开后的写入保护。内置屏和外接屏各自显示滑块。仅在检测到至少两台可调外接屏时提供外屏联动。主页背景透明度由通用设置调整，范围 0% 至 100%。默认值 0% 保留原有压暗，100% 仅显示主题底色。
 
 构建桌面端后，在源码根目录的 Visual Studio x64 开发者 PowerShell 中运行以下模拟检查。主页设置测试需安装 Node.js、Playwright 和 Microsoft Edge。
 
@@ -72,13 +78,13 @@ simulation/manager-memory/build.ps1 和 run.py 在离屏测试窗口使用独立
 ```powershell
 $out = (Get-Location).Path
 $widget = "$out\Lumedesktop-1.1.7\native-rebuild\platform\windows\widget_ui"
-$notices = "$out\export-1.1.7.20\notices"
+$notices = "$out\export-1.1.7.24\notices"
 New-Item -ItemType Directory -Path $notices -Force | Out-Null
 Copy-Item -LiteralPath "$widget\LICENSE" -Destination "$notices\WidgetUI-LICENSE.txt"
 Copy-Item -LiteralPath "$widget\SOURCES.md" -Destination "$notices\WidgetUI-SOURCES.md"
-.\package-local.ps1 -ExistingLume $notices -OutputRoot "$out\export-1.1.7.20"
+.\package-local.ps1 -ExistingLume $notices -OutputRoot "$out\export-1.1.7.24"
 py -3.12 .\make-release.py app --out "$out\release"
-.\installer\build.ps1 -Package "$out\release\Lens-1.1.7.20-Windows-x64.zip" -Output "$out\release\Lens-1.1.7.20-Setup-x64.exe"
+.\installer\build.ps1 -Package "$out\release\Lens-1.1.7.24-Windows-x64.zip" -Output "$out\release\Lens-1.1.7.24-Setup-x64.exe"
 py -3.12 .\make-release.py source --out "$out\release"
 ```
 
@@ -131,3 +137,12 @@ Brim 模块运行需 .NET 10 Desktop Runtime x64。CMake 在构建 LumeShell 时
 消息接入由 `platform/windows/dynamic_island/notification_receiver.cpp` 负责。Windows 通知监听已获授权时，`brim/Notices/ToastEvents.cs` 可通过 BrimDeck 的推送事件订阅补充常规通知回调。按事件定位单条通知时，需同时核对通知 ID 和应用标识，再读取已开启来源的正文。该路径不读取 Windows 通知数据库，不修改客户端。微信公开会话列表使用单独授权。Codex 本机任务由 `apps/shell/codex_notices.cpp` 处理，不依赖事件订阅和手机互联。
 
 `dynamic_island_session.cpp` 按实际消息条数限制微信、QQ 和 AI 的内存列表。默认各 5 条，取值 1–15。「全部」只做汇总。写入提醒历史时跳过聊天通知，加载时移除旧版遗留的聊天占位记录。验证时可用 `simulation/message-popup/history.ps1` 和 `columns.ps1` 检查留存、分组及显示。
+
+## 1.1.7.24 全屏与透明任务栏验证
+
+从 native-rebuild 的测试构建运行 lume-capture-overlay-test、lume-window-layer-policy-test 和 lume-desktop-occlusion-test。分别覆盖前台未切换的截图工具、游戏状态切换与普通窗口遮挡。设置页测试为 ui/tests/application-settings-fullscreen.test.js。simulation/taskbar-middle/backing.cpp 使用内存画布模拟隐藏的 XAML 桥、任务栏展开、中央兼容图标带和托盘。运行日志中的 taskbar-backing 只记录数量及处理结果，不采集屏幕内容。处理成功只能表明绘制请求已生效，视觉效果需要在目标 Windows 桌面复核。
+
+
+## 1.1.7.24 取色与长按粘贴验证
+
+在源码根目录使用 MSVC x64 环境运行 simulation/player-icon/run.ps1 和 music-view.ps1，验证中性色、低饱和封面和独立、组合音乐布局。simulation/paste-popup/worker.ps1 使用模拟消息、键盘及剪贴板，覆盖真实选择逻辑。该目录的 window.ps1 会在隔离的非输入桌面验证置顶、非激活和空态，preview.ps1 单独验证各种显示位置及材质。以上测试不读取用户剪贴板。

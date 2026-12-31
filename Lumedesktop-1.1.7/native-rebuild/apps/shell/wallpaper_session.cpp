@@ -245,6 +245,7 @@ bool detail::WallpaperFullscreenWindowNative(const RECT& display,bool foreground
 }
 bool detail::WallpaperExternalApplicationForegroundNative(HWND active) {
     HWND window=active?GetAncestor(active,GA_ROOTOWNER):nullptr;
+    if(active&&active!=window&&platform::windows::capture_overlay::IsSelection(active))return false;
     if(!window)window=active;
     if(!window||!IsWindowVisible(window)||IsIconic(window))return false;
     DWORD pid=0,shellPid=0;

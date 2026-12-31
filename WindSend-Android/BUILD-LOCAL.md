@@ -19,3 +19,9 @@ Windows x64、PowerShell 7、带 javac 和 keytool 的 JDK 22、Android SDK Plat
 ## 签名与升级
 
 首次签名在当前 Windows 用户的 %LOCALAPPDATA%\LumaDeskSigning\WindSend-Android 下创建独立的 release.p12 与 release.dpapi。后者通过 Windows 当前用户数据保护服务保存口令。升级既有安装时须继续使用同一签名身份。请勿把上述文件放入源码包或公开发布。换电脑或重装系统之前，应单独备份签名身份并按需要妥善迁移密钥，单独复制 DPAPI 文件通常无法跨账号恢复。
+
+## 灵动岛接收
+
+此版手机端保留 1.8.1 名称，versionCode 调至 1080200。升级需使用相同的签名。新版 Lens 与手机端均升级后，打开棱光互联即可让已配对电脑显示这台手机。只保存一台电脑时自动连接，多台电脑时在相应设备卡点「连接」。前台连接仅传文件，支持暂停和重试，不会读取剪贴板或接收电脑提醒。离开 App 会结束前台连接，请在传输完成前保持应用可见。若需要保持后台接收文件和任务提醒，仍须主动开启「后台互联」。手机和电脑需要通过可信 IPv4 私网直连，允许 TCP 6780。风传原有的快速配对与手机向电脑传输仍使用其设备设置中的端口。
+
+只编译可用 -Unsigned，可用 -GradleHome 指定已有 Gradle 缓存的绝对目录。用 :app:testDebugUnitTest --tests com.doraemon.windsend.sync.IslandTargetTest 可运行配对选择与连接范围的合成单元测试。

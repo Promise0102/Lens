@@ -86,11 +86,14 @@ func TestJVMPhone(t *testing.T) {
 	on := true
 	send(cmd{Action: "codex", Enabled: &on})
 	h.notify("choice", "Codex", "测试任务", "请选择导出格式", []string{"表格", "图像"}, true)
+	privateFile := filepath.Join(root, "仅文件.txt")
+	check(t, os.WriteFile(privateFile, data, 0600))
+	send(cmd{Action: "send", Paths: []string{privateFile}, ID: ids["模拟手机11"]})
 	expect("notified")
 	check(t, j.Wait())
 	until(t, func() bool {
 		_, rows, watch := h.state()
 		return len(rows) == 2 && !rows[0].Online && !rows[1].Online && !watch
 	})
-	fmt.Println("PASS real Go + JVM loopback: CA/SAN localhost, two authenticated peers, UTF-8, directed 0 + 180001 byte files, Codex title/question/options, ACKs 0/1/2 and disconnect")
+	fmt.Println("PASS real Go + JVM loopback: CA/SAN localhost, foreground files-only + explicitly enabled background peer, UTF-8, directed 0 + 180001 byte files, Codex title/question/options, ACKs 0/1/2 and disconnect")
 }

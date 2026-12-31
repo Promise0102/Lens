@@ -11,7 +11,7 @@ namespace LumaSetup
 {
     internal static class Files
     {
-        internal const string Product = "Lens", Executable = "Lens.exe", Icon = "Lens.ico", Version = "1.1.7.20";
+        internal const string Product = "Lens", Executable = "Lens.exe", Icon = "Lens.ico", Version = "1.1.7.24";
         internal const string LegacyProduct = "棱光桌面", LegacyExecutable = "LumaDesk.exe";
         static readonly StringComparer CI = StringComparer.OrdinalIgnoreCase;
         static readonly string[] Reserved = {"Data","Wallpapers","Lyrics","安装备份"};

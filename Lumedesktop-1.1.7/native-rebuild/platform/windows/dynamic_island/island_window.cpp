@@ -245,7 +245,7 @@ struct IslandWindow::Impl {
     std::shared_ptr<const WidgetBitmap> cover;
     player_icon::Cache playerIcon;
     std::string coverKey;
-    std::uint32_t accent = 0xb8b1ff;
+    std::uint32_t accent = NoCoverAccent;
     bool expanded = false, hoverExpanded = false, hovered = false, suppressed = false, visible = false;
     int pressed = -1, hoverHit = -1;
     POINT pressPoint{};
@@ -619,6 +619,7 @@ struct IslandWindow::Impl {
         presence.Snap(presence.target);
         tuck.Snap(tuck.target);
         pageFade.Snap(1);
+        linkSheet.zoneTick=0;
         shape.Snap(shape.target);
         StopClock();
         if (presence.x <= 0) { Show(false); return; }
@@ -740,7 +741,8 @@ struct IslandWindow::Impl {
         bool retarget = !untouched || trajectorySpeed!=display.animationSpeed || trajectoryBounce!=display.bounce;
         for (int i = 0; i < 6; ++i) retarget |= s[i]->target != trajectoryTargets[i];
         if (retarget) BuildTrajectory(shownAt);
-        const bool done = TrajectoryIndex(shownAt) >= static_cast<double>(trajectory.size() - 1);
+        const bool done = TrajectoryIndex(shownAt) >= static_cast<double>(trajectory.size() - 1) &&
+            !linkSheet.Transition(GetTickCount64());
         if (done) {
             StopClock();
             pageFade.Snap(1);
@@ -3082,23 +3084,27 @@ struct IslandWindow::Impl {
                     if(linkSheet.Active()){fileDragOver=false;fileDragCount=0;return;}
                     fileDragOver=false;fileDragCount=0;Hover(false);if(hwnd&&!animating)Place();return;
                 }
-                if(!feedback.supported||draggingFile||suppressed||window_layer::Suppressed(hwnd))return;
+                if(!feedback.supported||draggingFile||suppressed||window_layer::Suppressed(hwnd)){
+                    if(linkSheet.mode==island_link::Sheet::Mode::Drag)CloseLink(linkWasExpanded);
+                    return;
+                }
                 if(linkEnabled){
                     if(!linkSheet.Active()){
                         linkWasExpanded=expanded;
                         linkSheet.Drag(static_cast<unsigned>(feedback.count),tools->stashEnabled);
                         OpenLink();
                     }
+                    if(linkSheet.Aim(LinkZone(feedback.point),GetTickCount64()))Animate();
                     return;
                 }
                 if(!tools->stashEnabled)return;
                 Hover(true);const bool changed=!fileDragOver;
                 fileDragOver=true;fileDragCount=static_cast<unsigned>(feedback.count);OpenFileTray();
                 if(changed)Animate();
-            },[this](const std::vector<std::string>& paths,POINT){
+            },[this](const std::vector<std::string>& paths,POINT point){
                 std::vector<std::wstring> wide;wide.reserve(std::min<std::size_t>(paths.size(),64));
                 for(std::size_t i=0;i<paths.size()&&i<64;++i)wide.push_back(text::Wide(paths[i]));
-                return DropFiles(wide);
+                return DropFiles(wide,LinkZone(point));
             });
         }
         SyncFileIcons();
@@ -3125,7 +3131,7 @@ struct IslandWindow::Impl {
             pressed=hoverHit=-1;pressedPhone.clear();Animate();
         }
     }
-    void OpenLink(){
+    void OpenLink(bool fromDrag=false){
         CancelToolDrag();StopClockFlip();fileDragOver=false;fileDragCount=0;
         if(copyFeedback){copyFeedback=false;KillTimer(hwnd,CopyFeedbackTimer);}
         if(notice&&notice->transient)ClearNotifications();
@@ -3135,15 +3141,32 @@ struct IslandWindow::Impl {
         KillTimer(hwnd,ToolReorderTimer);KillTimer(hwnd,LinkExpiryTimer);
         if(linkSheet.mode==island_link::Sheet::Mode::Pick)SetTimer(hwnd,LinkExpiryTimer,45000,nullptr);
         pressed=hoverHit=-1;pressedPhone.clear();hoverExpanded=false;
-        pageFade.Snap(0);pageFade.target=1;SyncNoticeLayer();Activity(IdleDelay,false);Animate();
+        pageFade.Snap(fromDrag?.8f:0.f);pageFade.target=1;SyncNoticeLayer();Activity(IdleDelay,false);Animate();
     }
-    bool DropFiles(const std::vector<std::wstring>& paths){
+    island_link::Sheet::Zone LinkZone(POINT point)const{
+        using Sheet=island_link::Sheet;
+        if(linkSheet.mode!=Sheet::Mode::Drag||Expansion()<.94f||pageFade.x<.92f)return Sheet::Zone::None;
+        // OLE provides client pixels, while sheet geometry includes the
+        // current island size preference and monitor DPI in CanvasDpi().
+        const float scale=96.f/static_cast<float>(CanvasDpi());
+        return linkSheet.ZoneAt(point.x*scale,point.y*scale,width.x,height.x);
+    }
+    bool DropFiles(const std::vector<std::wstring>& paths,
+                   island_link::Sheet::Zone release=island_link::Sheet::Zone::None){
         if(!hwnd||suppressed||draggingFile||window_layer::Suppressed(hwnd)||paths.empty())return false;
-        if(!IslandLinkAvailable())return StageFiles(paths);
         using Sheet=island_link::Sheet;
         // Only a single pending choice is allowed. A second drag cannot
         // replace a selection on its way to a device.
         if(linkSheet.mode==Sheet::Mode::Pick||linkSheet.mode==Sheet::Mode::Queued)return false;
+        const bool inDrag=linkSheet.mode==Sheet::Mode::Drag;
+        const bool directStage=inDrag&&tools->stashEnabled&&linkSheet.stash&&
+            release==Sheet::Zone::Tray&&linkSheet.zone==release&&linkSheet.count==paths.size();
+        if(!IslandLinkAvailable()){
+            // Do not silently change a right-side drop into a tray action
+            // if the connection was disabled between DragOver and Drop.
+            if(inDrag||linkEnabled)return false;
+            return StageFiles(paths);
+        }
         auto problem=paths.size()>32?Sheet::Problem::Count:Sheet::Problem::None;
         if(problem==Sheet::Problem::None)for(const auto& path:paths){
             // Do not walk directories or start shell handlers for .apk/.exe.
@@ -3156,19 +3179,34 @@ struct IslandWindow::Impl {
                 problem=Sheet::Problem::File;break;
             }
         }
+        if(directStage&&paths.size()<=32){
+            if(TrayFits(paths)){
+                ResetLink();
+                const bool accepted=StageFiles(paths);
+                if(!accepted)Expand(false);
+                return accepted;
+            }
+            if(problem==Sheet::Problem::None)problem=Sheet::Problem::Stash;
+        }
         linkSheet.Pick(paths,tools->stashEnabled,problem);
-        OpenLink();
+        OpenLink(inDrag);
         return linkSheet.Active();
+    }
+    bool TrayFits(const std::vector<std::wstring>& paths)const{
+        auto room=tools->files;
+        for(const auto& path:paths)if(std::none_of(room.begin(),room.end(),[&](const auto& file){
+            return CompareStringOrdinal(file.c_str(),-1,path.c_str(),-1,TRUE)==CSTR_EQUAL;
+        }))room.push_back(path);
+        return room.size()<=32;
     }
     void ClickLink(int hit){
         using Sheet=island_link::Sheet;
         if(hit==Sheet::Cancel){CloseLink();return;}
         if(hit==Sheet::Local&&linkSheet.CanStage()&&tools->stashEnabled){
-            auto room=tools->files;
-            for(const auto& path:linkSheet.paths)if(std::none_of(room.begin(),room.end(),[&](const auto& file){
-                return CompareStringOrdinal(file.c_str(),-1,path.c_str(),-1,TRUE)==CSTR_EQUAL;
-            }))room.push_back(path);
-            if(room.size()>32){linkSheet.problem=Sheet::Problem::Stash;Place();return;}
+            if(!TrayFits(linkSheet.paths)){
+                if(linkSheet.problem!=Sheet::Problem::File)linkSheet.problem=Sheet::Problem::Stash;
+                Place();return;
+            }
             auto files=std::move(linkSheet.paths);
             ResetLink();
             if(!StageFiles(files))Expand(false);
@@ -3590,7 +3628,8 @@ struct IslandWindow::Impl {
                 std::wstring path(length+1,L'\0');DragQueryFileW(drop,i,path.data(),length+1);path.resize(length);
                 paths.push_back(std::move(path));
             }
-            DragFinish(drop);self->DropFiles(paths);return 0;
+            POINT point{};const bool client=DragQueryPoint(drop,&point)!=FALSE;
+            DragFinish(drop);self->DropFiles(paths,client?self->LinkZone(point):island_link::Sheet::Zone::None);return 0;
         }
         case WM_CANCELMODE:
             self->CancelToolDrag();

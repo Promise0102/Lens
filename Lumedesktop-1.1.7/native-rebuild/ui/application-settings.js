@@ -27,7 +27,9 @@ const text={
     displayPausePolicy:'暂停范围',pauseAlgorithm:'暂停算法',pause:'暂停壁纸',ignore:'继续播放',
     perDisplay:'每个屏幕分别判断',allDisplays:'任一屏幕触发时暂停全部屏幕',
     algorithmForeground:'前台应用',algorithmAll:'所有应用',algorithmGrid:'Grid 网格',
-    performanceDescription:'可预设播放策略。本版未启用动态壁纸，这些设置暂不生效。',
+    pauseDesktop:'暂停桌面渲染',keepDesktop:'保持桌面渲染',
+    fullscreenHint:'使用 SnowShot 截图时，Lens 会继续渲染桌面。普通窗口完全遮住组件时，该组件仍会暂停绘制以节省资源。',
+    wallpaperPresets:'动态壁纸播放预设',performanceDescription:'本版未启用动态壁纸。以下选项只保存预设，暂不生效。',
     autostartLabel:'开机时自动启动 Lens',
     mifiButtonLabel:'显示 WiFi 管理按钮',
     mifiButtonHint:'隐藏后，仍可右键点击桌面卡片，从菜单打开管理窗口。',
@@ -74,7 +76,9 @@ const text={
     displayPausePolicy:'Pause scope',pauseAlgorithm:'Pause algorithm',pause:'Pause wallpaper',ignore:'Keep playing',
     perDisplay:'Handle each display separately',allDisplays:'Pause all displays when any display triggers',
     algorithmForeground:'Foreground app',algorithmAll:'All apps',algorithmGrid:'Grid',
-    performanceDescription:'These playback preferences are saved for later. Live wallpapers are disabled in this edition.',
+    pauseDesktop:'Pause desktop rendering',keepDesktop:'Keep rendering the desktop',
+    fullscreenHint:'Lens keeps rendering the desktop during SnowShot captures. Widgets still pause to save resources when ordinary windows fully cover them.',
+    wallpaperPresets:'Live wallpaper presets',performanceDescription:'Live wallpapers are disabled in this edition. The settings below are saved for later and have no effect yet.',
     autostartLabel:'Start Lens with Windows',
     mifiButtonLabel:'Show WiFi management button',
     mifiButtonHint:'When hidden, you can still right-click the desktop card and open the management window from its menu.',
@@ -179,11 +183,14 @@ export function mountApplicationSettings(host,{bridge,onBack=()=>{},onLanguage=(
     <div data-directory-notice></div><div data-settings-text="dataFolderCancel" hidden></div></div></div>
     </div></div>
     <div class="application-settings__panel" data-settings-panel="performance" hidden>
-    <div class="application-settings__diagnostics-intro"><div class="application-settings__label" data-settings-text="performance"></div>
-    <p class="application-settings__description" data-settings-text="performanceDescription"></p></div>
     <div class="application-settings__fields">
-    ${['fullscreenBehavior','focusBehavior','batteryBehavior','powerSaverBehavior','remoteDesktopBehavior'].map((key,index)=>{
-      const labels=['pauseWhenFullscreen','pauseWhenFocused','pauseOnBattery','pauseInPowerSaver','pauseInRemoteDesktop'];
+    <label class="application-settings__field"><span class="application-settings__label" data-settings-text="pauseWhenFullscreen"></span>
+    <select data-performance-setting="fullscreenBehavior" aria-describedby="lens-fullscreen-hint"><option value="pause" data-settings-text="pauseDesktop"></option><option value="ignore" data-settings-text="keepDesktop"></option></select>
+    <span id="lens-fullscreen-hint" class="application-settings__description" data-settings-text="fullscreenHint"></span></label>
+    <div><div class="application-settings__label" data-settings-text="wallpaperPresets"></div>
+    <p class="application-settings__description" data-settings-text="performanceDescription"></p></div>
+    ${['focusBehavior','batteryBehavior','powerSaverBehavior','remoteDesktopBehavior'].map((key,index)=>{
+      const labels=['pauseWhenFocused','pauseOnBattery','pauseInPowerSaver','pauseInRemoteDesktop'];
       return `<label class="application-settings__field"><span class="application-settings__label" data-settings-text="${labels[index]}"></span><select data-performance-setting="${key}"><option value="pause" data-settings-text="pause"></option><option value="ignore" data-settings-text="ignore"></option></select></label>`;
     }).join('')}
     <div class="application-settings__field"><label class="application-settings__switch-row"><span class="application-settings__label" data-settings-text="resumeAfterLock"></span>

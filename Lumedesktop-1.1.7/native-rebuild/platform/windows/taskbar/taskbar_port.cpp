@@ -2,7 +2,10 @@
 #include "platform/windows/taskbar/taskbar_core_process.h"
 #include "platform/windows/taskbar/taskbar_frameworks.h"
 #include "platform/windows/taskbar/taskbar_visibility.h"
+#include "platform/windows/taskbar/taskbar_backing.h"
+#include "platform/windows/diagnostics/runtime_log.h"
 #include <windows.h>
+#include <dwmapi.h>
 #include <shellapi.h>
 #include <tlhelp32.h>
 #include <winternl.h>
@@ -45,6 +48,93 @@ bool Current(const taskbar::Appearance& saved) {
     taskbar::Appearance current;
     return Identity(reinterpret_cast<HWND>(static_cast<std::uintptr_t>(saved.window)), current) &&
         taskbar::SameTarget(saved, current);
+}
+// Adapt the backing-store fix from TranslucentTB e8bbe7669d2d5358db49a5147cb78dea2fbf62fe
+// (GPL-3.0). Upstream does this in Explorer's WM_PAINT. Lens keeps its API 5
+// core unchanged and services the same GDI backing from its existing worker.
+// No desktop capture or child-window drawing. Counters are geometry only.
+struct BackingPass {
+    unsigned seen=0,offscreen=0,bridges=0,hiddenBridges=0,legacyHosts=0,protectedChildren=0;
+    unsigned cleared=0,primed=0,skipped=0,failed=0;
+};
+struct BackingLog {
+    unsigned passes=0,totalCleared=0,totalPrimed=0,records=0,lastMask=0;
+    ULONGLONG logged=0;
+    void Note(const BackingPass& p,bool event){
+        ++passes;totalCleared+=p.cleared;totalPrimed+=p.primed;
+        const auto mask=(p.cleared?1u:0u)|(p.primed?2u:0u)|(p.failed?4u:0u)|
+            (p.skipped?8u:0u)|(p.bridges?16u:0u);
+        const auto now=GetTickCount64();
+        // Log the initial pass and a few state changes, never every paint.
+        const bool firstClear=p.cleared&&totalCleared==p.cleared;
+        const bool firstPrime=p.primed&&totalPrimed==p.primed;
+        if(records>=20 || (!firstClear&&!firstPrime&&records&&(mask==lastMask||now-logged<1000)))return;
+        ++records;lastMask=mask;logged=now;
+        diag::Log("taskbar-backing","pass="+std::to_string(passes)+" event="+std::to_string(event?1:0)+
+            " trays="+std::to_string(p.seen)+" hidden="+std::to_string(p.offscreen)+
+            " bridges="+std::to_string(p.bridges)+" hiddenBridges="+std::to_string(p.hiddenBridges)+
+            " bands="+std::to_string(p.legacyHosts)+" protected="+std::to_string(p.protectedChildren)+
+            " cleared="+std::to_string(p.cleared)+" primed="+std::to_string(p.primed)+
+            " skipped="+std::to_string(p.skipped)+" failed="+std::to_string(p.failed)+
+            " totalCleared="+std::to_string(totalCleared)+" totalPrimed="+std::to_string(totalPrimed));
+    }
+};
+bool BelongsTo(HWND child,DWORD owner) {
+    DWORD pid=0;
+    return child && GetWindowThreadProcessId(child,&pid)!=0 && pid==owner;
+}
+void ClearXamlBacking(HWND tray,DWORD shell,bool event,BackingPass& pass) {
+    ++pass.seen;
+    if (!tray || !IsWindowVisible(tray) || IsIconic(tray) || IsHungAppWindow(tray)) {++pass.skipped;return;}
+    taskbar::Appearance owner;
+    if (!Identity(tray, owner) || owner.process != shell || GetAncestor(tray, GA_ROOT) != tray) {++pass.skipped;return;}
+    DWORD cloaked = 0;
+    if (FAILED(DwmGetWindowAttribute(tray, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) || cloaked) {++pass.skipped;return;}
+    taskbar_backing::Layout layout;
+    RECT client{};
+    MONITORINFO info{sizeof(info)};
+    if (!GetWindowRect(tray,&layout.tray) || !GetClientRect(tray,&client) || IsRectEmpty(&client) ||
+        !GetMonitorInfoW(MonitorFromWindow(tray,MONITOR_DEFAULTTONEAREST),&info)) {++pass.skipped;return;}
+    const bool visible=taskbar_backing::Exposed(layout.tray,info.rcMonitor);
+    if(!visible){
+        ++pass.offscreen;
+        if(!event)return;
+    }
+    unsigned count=0;
+    for(HWND child=GetWindow(tray,GW_CHILD);child;child=GetWindow(child,GW_HWNDNEXT)){
+        if(++count>96){++pass.skipped;return;}
+        wchar_t cls[96]{};
+        if(!GetClassNameW(child,cls,static_cast<int>(std::size(cls)))){++pass.skipped;return;}
+        const bool shown=IsWindowVisible(child)!=FALSE;
+        if(!shown&&!taskbar_backing::IsBridge(cls))continue;
+        RECT bounds{};
+        if(!GetWindowRect(child,&bounds)){++pass.skipped;return;}
+        const bool same=BelongsTo(child,shell);
+        const bool band=same&&shown&&taskbar_backing::EmptyLegacyBand(child,cls,
+            [shell](HWND parent,const wchar_t* name){
+                const HWND found=FindWindowExW(parent,nullptr,name,nullptr);
+                return BelongsTo(found,shell)?found:nullptr;
+            },IsWindowVisible);
+        if(!layout.Child(child,cls,bounds,same,shown,band)){
+            ++pass.skipped;return;
+        }
+    }
+    pass.bridges+=layout.bridges;
+    pass.hiddenBridges+=layout.hiddenBridges;
+    pass.legacyHosts+=layout.legacyHosts;
+    pass.protectedChildren+=static_cast<unsigned>(layout.count);
+    RECT current{};
+    if (!layout.bridge || !Current(owner) || !BelongsTo(layout.bridge,shell) ||
+        GetAncestor(layout.bridge,GA_PARENT)!=tray || !GetWindowRect(tray,&current) ||
+        !EqualRect(&layout.tray,&current)) {++pass.skipped;return;}
+    // DCX_CLIPCHILDREN would hide the precise stripe needing repair.
+    const HDC dc=GetDCEx(tray,nullptr,DCX_WINDOW|DCX_CACHE);
+    if (!dc) {++pass.failed;return;}
+    const bool drawn=layout.Paint(dc,client);
+    ReleaseDC(tray,dc);
+    if(!drawn)++pass.failed;
+    else if(visible)++pass.cleared;
+    else ++pass.primed;
 }
 bool Conflict() {
     DWORD session = 0; ProcessIdToSessionId(GetCurrentProcessId(), &session);
@@ -140,6 +230,7 @@ struct WindowsTaskbarPort::Impl {
         if (!paths.allowSystemEffects) return Error::SystemEffectsDisabled;
         return core->Stop(previous);
     }
+    BackingLog backingLog;
     TaskbarPaths paths;
     const std::atomic_bool& cancel;
     taskbar::Mode mode = taskbar::Mode::Unknown;
@@ -273,6 +364,33 @@ Error WindowsTaskbarPort::StartCore() { return impl_->StartCore(); }
 void WindowsTaskbarPort::ResetCoreFailure() { impl_->core->ResetFailure(); }
 bool WindowsTaskbarPort::CoreAlive() const { return impl_->core->Ready(); }
 taskbar::TransparencyStatus WindowsTaskbarPort::Transparency() const { return impl_->core->Transparency(); }
+void WindowsTaskbarPort::RefreshTransparentBacking(bool event) {
+    if (!impl_->paths.allowSystemEffects || !impl_->ownership || impl_->cancel || !impl_->core->Ready() ||
+        (impl_->mode != taskbar::Mode::Windows11X64 && impl_->mode != taskbar::Mode::Windows11Arm64)) return;
+    // Match the exact primary tray owner used by the API 5 status reader.
+    // GetShellWindow may instead be the desktop host in another process.
+    const HWND primary=FindWindowW(L"Shell_TrayWnd",nullptr);
+    DWORD shell=0;
+    if(!primary || !GetWindowThreadProcessId(primary,&shell) || !shell)return;
+    // Do not draw after Explorer re-created the taskbar with a stale report.
+    const auto report=impl_->core->Transparency();
+    if(!taskbar_backing::Confirmed(report) || !BelongsTo(primary,shell))return;
+    std::array<HWND,taskbar::MaxTaskbars> trays{};
+    trays[0]=primary;
+    std::size_t count=1;
+    HWND secondary=nullptr;
+    while((secondary=FindWindowExW(nullptr,secondary,L"Shell_SecondaryTrayWnd",nullptr))!=nullptr){
+        if(!BelongsTo(secondary,shell))continue;
+        if(count==trays.size())return;
+        trays[count++]=secondary;
+    }
+    BackingPass pass;
+    if(count==report.registeredTaskbars){
+        for(std::size_t i=0;i<count&&!impl_->cancel;++i)
+            ClearXamlBacking(trays[i],shell,event,pass);
+    }else pass.skipped=static_cast<unsigned>(count);
+    impl_->backingLog.Note(pass,event);
+}
 bool WindowsTaskbarPort::CoreReloadResolved() const { return impl_->core->ReloadResolved(); }
 Error WindowsTaskbarPort::StopCore(bool recover) { return impl_->StopCore(recover); }
 std::uintptr_t WindowsTaskbarPort::ExitSignal() const { return impl_->core->ExitSignal(); }

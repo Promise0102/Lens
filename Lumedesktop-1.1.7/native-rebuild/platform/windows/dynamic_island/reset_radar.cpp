@@ -116,29 +116,51 @@ struct Record {
     Snapshot data;
     std::array<Seconds,2> attempt{};
     std::array<std::string,2> etag{};
+    // A v1 row is useful for history, but its validator describes only a
+    // partial summary. Migrate each provider independently, even if the
+    // program quits after only one of the two requests has finished.
+    std::array<bool,2> refresh{};
     Seconds blockedUntil=0;
     Seconds Due(std::size_t index)const{
-        return std::max(blockedUntil,attempt[index]+data.interval*60);
+        return refresh[index]?blockedUntil:std::max(blockedUntil,attempt[index]+data.interval*60);
     }
     void Accept(std::size_t i,const Response& response,Seconds now){
-        attempt[i]=now;
+        attempt[i]=now;refresh[i]=false;
         if(response.backoff)blockedUntil=std::max(blockedUntil,now+response.backoff);
         if(response.summary){data.products[i]=*response.summary;etag[i]=response.tag;}
         data.failed[i]=!response.summary&&!(response.unchanged&&data.fetched[i]);
         if(!data.failed[i])data.fetched[i]=now;
     }
+    Snapshot At(Seconds now)const{
+        auto copy=data;
+        for(auto& s:copy.products){
+            const auto until=s.nextThrough?s.nextThrough:s.nextFrom;
+            s.pendingConfirmation=!s.inferred&&until>0&&until<=now;
+            const auto estimateEnd=s.estimateThrough?s.estimateThrough:s.estimateFrom;
+            if(s.pendingConfirmation||(estimateEnd>0&&estimateEnd<=now)){
+                s.estimateFrom=s.estimateThrough=0;
+                if(s.inferred)s.next.clear();
+            }
+        }
+        return copy;
+    }
     Json Encode()const{
-        Json out={{"version",1},{"interval",data.interval},{"blockedUntil",blockedUntil}};
+        Json out={{"version",2},{"interval",data.interval},{"blockedUntil",blockedUntil}};
         for(std::size_t i=0;i<Names.size();++i){
             const auto& s=data.products[i];
             out[Names[i]]={{"day",s.day},{"status",s.status},{"kind",s.kind},{"observed",s.observed},
                {"next",s.next},{"checked",s.checked},{"count",s.count},{"degraded",s.degraded},
+               {"nextFrom",s.nextFrom},{"nextThrough",s.nextThrough},{"estimateFrom",s.estimateFrom},
+               {"estimateThrough",s.estimateThrough},{"inferred",s.inferred},{"precision",s.precision},
+               {"nextKind",s.nextKind},{"eventTime",s.eventTime},{"refresh",refresh[i]},
                {"fetched",data.fetched[i]},{"failed",data.failed[i]},{"attempt",attempt[i]},{"etag",etag[i]}};
         }
         return out;
     }
     void Restore(const Json& root,Seconds now){
-        if(!root.is_object()||!root.contains("version")||root["version"]!=1)return;
+        if(!root.is_object()||!root.contains("version")||
+           (root["version"]!=1&&root["version"]!=2))return;
+        const bool legacy=root["version"]==1;
         const auto interval=root.value("interval",120);
         if(ValidInterval(interval))data.interval=interval;
         blockedUntil=std::clamp<Seconds>(root.value("blockedUntil",Seconds{}),0,now+86400);
@@ -158,8 +180,38 @@ struct Record {
             auto tag=text("etag",192);
             if(last<0||last>now+60||attempted<last||attempted>now+60)continue;
             if(last&&s.status!="none"&&(s.day.size()!=10||s.day[4]!='-'||s.day[7]!='-'))continue;
+            bool needsRefresh=legacy||j.value("refresh",false);
+            if(!needsRefresh){
+                // Missing or corrupt forecast data must not disable updates
+                // by sending a stale ETag indefinitely and receiving 304s.
+                const auto tick=[&](const char* key,Seconds& target){
+                    if(!j.contains(key)||!j[key].is_number_integer()||j[key]<0||j[key]>7309651200LL)return false;
+                    target=j[key].get<Seconds>();return true;
+                };
+                needsRefresh=!tick("nextFrom",s.nextFrom)||!tick("nextThrough",s.nextThrough)||
+                    !tick("estimateFrom",s.estimateFrom)||!tick("estimateThrough",s.estimateThrough)||
+                    !j.contains("inferred")||!j["inferred"].is_boolean()||!j.contains("precision")||
+                    !j["precision"].is_string()||!j.contains("nextKind")||!j["nextKind"].is_string()||
+                    !j.contains("eventTime")||!j["eventTime"].is_string()||
+                    (s.nextFrom&&s.nextThrough&&s.nextFrom>s.nextThrough)||
+                    (s.estimateFrom&&s.estimateThrough&&s.estimateFrom>s.estimateThrough);
+                if(!needsRefresh){
+                    s.inferred=j["inferred"].get<bool>();
+                    s.precision=text("precision",20);s.nextKind=text("nextKind",16);s.eventTime=text("eventTime",5);
+                    if((s.nextKind!="unknown"&&s.nextKind!="direct"&&s.nextKind!="credit")||
+                       (!s.precision.empty()&&s.precision!="unknown"&&s.precision!="deadline"&&
+                        s.precision!="window"&&s.precision!="date"&&s.precision!="exact"&&s.precision!="approximate"))
+                        needsRefresh=true;
+                }
+            }
+            if(needsRefresh){
+                s.next.clear();s.precision.clear();s.nextKind="unknown";
+                s.nextFrom=s.nextThrough=s.estimateFrom=s.estimateThrough=0;
+                s.inferred=false;s.degraded=true;
+            }
             data.products[i]=std::move(s);data.fetched[i]=last;data.failed[i]=failed;attempt[i]=attempted;
-            if(last&&IsTag(tag))etag[i]=std::move(tag);
+            refresh[i]=needsRefresh;
+            if(!needsRefresh&&last&&IsTag(tag))etag[i]=std::move(tag);
         }catch(...){continue;}
     }
 };
@@ -239,7 +291,7 @@ void Stop(){
 Snapshot Read(){
     auto f=service;
     if(!f)return fixture.value_or(Snapshot{});
-    std::lock_guard lock(f->mutex);return f->record.data;
+    std::lock_guard lock(f->mutex);return f->record.At(Now());
 }
 bool ChangeInterval(int minutes){
     if(!ValidInterval(minutes))return false;

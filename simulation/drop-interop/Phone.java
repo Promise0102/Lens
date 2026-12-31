@@ -39,7 +39,7 @@ final class Phone implements AutoCloseable {
     in.readFully(nonce);Arrays.fill(install,(byte)marker);
     byte[] len={(byte)(name.length>>>8),(byte)name.length};
     Mac mac=Mac.getInstance("HmacSHA256");mac.init(new SecretKeySpec(key,"HmacSHA256"));
-    mac.update(utf("LumaDrop/1"));mac.update(nonce);mac.update(install);mac.update(len);mac.update(name);
+    mac.update(utf(marker==11 ? "LumaDrop/1-files" : "LumaDrop/1"));mac.update(nonce);mac.update(install);mac.update(len);mac.update(name);
     out.write(install);out.write(len);out.write(name);out.write(mac.doFinal());out.flush();
     require(in.readUnsignedByte()==1);
   }
@@ -65,7 +65,8 @@ final class Phone implements AutoCloseable {
       byte[] bytes=new byte[180001];for(int i=0;i<bytes.length;i++)bytes[i]=(byte)(i%251);
       b.file("图像.bin",bytes);a.file("空文件.txt",new byte[0]);
       System.out.println("files");
-      a.note();b.note();
+      // A foreground phone receives the next file, never the preceding Codex message.
+      b.note();a.file("仅文件.txt",bytes);
       int tick=a.in.readUnsignedByte();require(tick==0);a.ack(0);
       System.out.println("notified");
     }

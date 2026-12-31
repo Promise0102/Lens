@@ -137,14 +137,30 @@ const componentSettings=createComponentSettingsController({
 // A per-style key such as "pulse.barWidth" becomes v1|spectrum|pulse|barWidth|N.
 const unmountRanges=mountSettingsRanges(content,(scope,key,value)=>{
   if(scope==='lyricOverlay')lyricPage?.set(key,value);
+  else if(scope==='clipboard')clipboardPage?.setAppearance(key,value);
   else request(scope,...key.split('.'),value);
 });
 // Defer this optional settings panel until selected. Its native overlay runs
 // separately, including while the island or the manager window is hidden.
 let lyricPage=null;
 // The home card stores only the process switch, never addresses or peer data.
-let linkPage=null,linkTimeout=null,stoppingLink=false;
+let linkPage=null,clipboardPage=null,linkTimeout=null,stoppingLink=false;
+async function openClipboard(panel){
+  try{
+    const {mountClipboard}=await import('./clipboard.js');
+    if(!panel.isConnected)return;
+    clipboardPage=mountClipboard(panel,requestLink,unmountChoice.refresh);
+    requestLink('snapshot');
+  }catch{
+    if(panel.isConnected){
+      panel.innerHTML=unavailablePage(t('剪贴板','Clipboard'));
+      showNotice(t('剪贴板页面加载失败，请重新打开。','Reopen Clipboard to try again.'));
+    }
+  }
+}
 function syncLinkCard(){
+  syncMusicDesktopControls(content,{enabled:state.clipboard.enabled,
+    pending:['saving','loading','unavailable'].includes(state.clipboardStatus)},'paste-toggle');
   syncMusicDesktopControls(content,{enabled:state.link.enabled,
     pending:['saving','loading','unavailable'].includes(state.linkStatus)},'link-toggle');
 }
@@ -152,13 +168,17 @@ function requestLink(action,fields={}){
   if(linkTimeout!==null)return;
   const fail=()=>{
     clearTimeout(linkTimeout);linkTimeout=null;
-    state={...state,linkStatus:'unavailable'};
-    syncLinkCard();linkPage?.offline();
-    if(!linkPage)showNotice(t('互联服务未响应，请打开互联重试。','Open Link to reconnect to the desktop service.'));
+    state={...state,linkStatus:'unavailable',clipboardStatus:'unavailable'};
+    syncLinkCard();linkPage?.offline();clipboardPage?.offline();
+    if(!clipboardPage&&!linkPage&&action==='pasteHistory')showNotice(t('剪贴板未响应，请打开设置重试。','Open Clipboard to try again.'));
+    else if(!linkPage&&!clipboardPage)showNotice(t('互联服务未响应，请打开互联重试。','Open Link to reconnect to the desktop service.'));
   };
-  state={...state,linkStatus:action==='snapshot'?'loading':'saving'};
-  syncLinkCard();linkPage?.busy(action);
-  linkTimeout=setTimeout(fail,12000);
+  const status=action==='snapshot'?'loading':'saving';
+  state={...state,linkStatus:status,clipboardStatus:status};
+  syncLinkCard();linkPage?.busy(action);clipboardPage?.busy(action);
+  // A native folder picker can remain open while the user compares locations.
+  const wait=action==='chooseReceiveFolder'?300000:action==='restartLink'?35000:12000;
+  linkTimeout=setTimeout(fail,wait);
   if(!bridge.localFeature('link',action,fields))fail();
 }
 async function toggleLink(){
@@ -176,7 +196,7 @@ async function openLink(panel){
   try{
     const {mountLink}=await import('./link.js');
     if(!panel.isConnected)return;
-    linkPage=mountLink(panel,requestLink);
+    linkPage=mountLink(panel,requestLink,unmountChoice.refresh);
     requestLink('snapshot');
   }catch{
     if(panel.isConnected){
@@ -380,6 +400,7 @@ function render() {
   const previousScroll=selector?content.querySelector(selector)?.scrollTop:0;
   interactionMotion.capture();
   linkPage?.dispose();linkPage=null;
+  clipboardPage?.dispose();clipboardPage=null;
   systemGlassPage=null;
   lyricPage?.dispose();lyricPage=null;
   radialShortcut.cancel();
@@ -397,6 +418,10 @@ function render() {
     case "systemGlass":
       content.innerHTML='<div class="system-glass"></div>';
       openSystemGlass(content.firstElementChild);
+      break;
+    case "clipboard":
+      content.innerHTML='<div class="ld-clipboard"></div>';
+      openClipboard(content.firstElementChild);
       break;
     case "link":
       content.innerHTML='<div class="ld-link"></div>';
@@ -474,7 +499,7 @@ content.addEventListener("click", (event) => {
     dispatch({ type: "back" });
   } else if (button.dataset.open) {
     const id = button.dataset.open;
-    if(id==="systemGlass"||id==="link") {
+    if(id==="systemGlass"||id==="link"||id==="clipboard") {
       dispatch({type:'navigate',view:id});
     } else if(id==="mifi") {
       tab='settings';
@@ -502,6 +527,8 @@ content.addEventListener("click", (event) => {
     tab='settings';
     dispatch({type:'navigate',view:'organizer'});
     content.querySelector('[data-org-name]')?.focus();
+  } else if (button.dataset.action==='paste-toggle') {
+    requestLink('pasteHistory',{value:!state.clipboard.enabled});
   } else if (button.dataset.action==='link-toggle') {
     toggleLink();
   } else if (button.dataset.action === 'systemGlass-toggle') {
@@ -628,12 +655,20 @@ document.addEventListener("visibilitychange", updateVisibility);
 const unsubscribe = bridge.subscribe((message) => {
   if (message.type?.startsWith("wallpaper-")) return;
   if (message.type==='home-backdrop-state') { applicationSettings.handleMessage(message); return; }
+  if(message.type==='clipboard-count'){
+    clipboardPage?.updateCount(message.count);
+    return;
+  }
   if(message.type==='link-state'){
     const requested=state.linkStatus==='saving';
     clearTimeout(linkTimeout);linkTimeout=null;
-    state={...state,link:{enabled:message.enabled},linkStatus:'ready'};
-    syncLinkCard();linkPage?.sync(message);
-    if(message.error&&!linkPage&&(requested||message.error==='stopped'))
+    state={...state,link:{enabled:message.enabled},linkStatus:'ready',
+      clipboard:{enabled:message.pasteHistory===true},
+      clipboardStatus:typeof message.pasteHistory==='boolean'?'ready':'unavailable'};
+    syncLinkCard();linkPage?.sync(message);clipboardPage?.sync(message);
+    if(message.error?.startsWith('paste')){
+      if(requested&&!clipboardPage)showNotice(t('剪贴板设置未能应用，请在剪贴板中重试。','Open Clipboard and try again.'));
+    }else if(message.error&&!linkPage&&!clipboardPage&&(requested||message.error==='stopped'))
       showNotice(t('请打开互联查看风传的运行状态。','Open Link to check the WindSend status.'));
     return;
   }
@@ -778,7 +813,7 @@ const unsubscribe = bridge.subscribe((message) => {
 });
 window.addEventListener("beforeunload", () => {
   clearTimeout(systemGlassTimeout);
-  clearTimeout(linkTimeout);linkPage?.dispose();
+  clearTimeout(linkTimeout);linkPage?.dispose();clipboardPage?.dispose();
   lyricPage?.dispose();
   islandTools.dispose();glass.dispose();
   clearTimeout(islandNotificationTimeout);unmountIslandNotifications();

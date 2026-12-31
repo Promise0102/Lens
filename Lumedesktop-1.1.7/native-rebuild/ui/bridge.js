@@ -35,7 +35,29 @@ const integerIn = (value,min,max) => Number.isSafeInteger(value) && value>=min &
 const systemGlassFlags=['enabled','start','explorer','notifications','settings'];
 const glassSeparateFlags=['search','quickSettings'];
 const glassStyles=['zen','liquid','clear','soft'], explorerModes=['zen','frame','lite','frost'];
-const linkActions=['enable','disable','snapshot','openApk','refresh','scanProgress','stopProgress'];
+const linkActions=['enable','disable','snapshot','openApk','refresh','scanProgress','stopProgress',
+  'chooseReceiveFolder','openReceiveFolder','restartLink','clearPasteHistory'];
+const linkKeys=['version','type','enabled','error','addresses','port','progress','watching','progressStatus','codex'];
+const linkPeerKeys=[...linkKeys,'receiveFolder','receivePending','phones','channel','pasteHistory'];
+const pasteKeys=['position','material','offsetX','offsetY'];
+const validPasteAppearance=(value,legacy=false)=>
+  integerIn(value?.position,0,4)&&integerIn(value.material,0,3)&&
+  integerIn(value.offsetX,-400,400)&&integerIn(value.offsetY,-400,400)&&
+  ((legacy&&exactKeys(value,pasteKeys))||
+   (exactKeys(value,[...pasteKeys,'radius','fontSize','width','opacity','accent'])&&
+    integerIn(value.radius,0,28)&&integerIn(value.fontSize,11,18)&&integerIn(value.width,260,480)&&
+    integerIn(value.opacity,20,100)&&integerIn(value.accent,0,0xffffff)));
+const validLinkPeers=m=>exactKeys(m,linkKeys)||(
+  exactKeys(m,linkPeerKeys,['pasteAppearance','pasteLimit','pasteCount'])&&
+  ((!Object.hasOwn(m,'pasteLimit')&&!Object.hasOwn(m,'pasteCount')&&
+    (!Object.hasOwn(m,'pasteAppearance')||validPasteAppearance(m.pasteAppearance,true)))||
+   (integerIn(m.pasteLimit,1,50)&&integerIn(m.pasteCount,0,m.pasteLimit)&&validPasteAppearance(m.pasteAppearance)))&&
+  typeof m.pasteHistory==='boolean'&&typeof m.receiveFolder==='string'&&m.receiveFolder.length<=32767&&
+  !/[\u0000-\u001f\u007f]/.test(m.receiveFolder)&&typeof m.receivePending==='boolean'&&
+  ['off','starting','ready','unavailable'].includes(m.channel)&&Array.isArray(m.phones)&&m.phones.length<=2&&
+  m.phones.every(phone=>exactKeys(phone,['name','online'])&&typeof phone.online==='boolean'&&
+    typeof phone.name==='string'&&phone.name.length<=512&&phone.name.trim().length>0&&
+    !/[\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]/u.test(phone.name)));
 const progressId=id=>typeof id==='string'&&/^[0-9a-f]{16}$/.test(id);
 const validLinkProgress=m=>typeof m.codex==='boolean'&&
   ['','scanning','watching','done','lost','unsupported'].includes(m.progressStatus)&&
@@ -45,7 +67,7 @@ const validLinkProgress=m=>typeof m.codex==='boolean'&&
     !/[\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]/u.test(row.name))&&
   new Set(m.progress.map(row=>row.id)).size===m.progress.length&&
   (m.progressStatus==='watching'?progressId(m.watching)&&m.progress.some(row=>row.id===m.watching):m.watching==='');
-const linkErrors=['','missing','integrity','running','busy','start','stopped','folder'];
+const linkErrors=['','missing','integrity','running','busy','start','stopped','folder','receiveConfig','pasteUnavailable','pasteSettings'];
 function validLinkAddress(ip) {
   if(typeof ip!=='string'||ip.length>15)return false;
   const parts=ip.split('.');
@@ -286,7 +308,8 @@ export function validHostMessage(m) {
   if(m?.type==='glass-settings-state')return validGlassSettingsState(m);
   if(m?.type==='island-notifications-state')return validIslandNotificationState(m);
   if (!m || m.version !== 1) return false;
-  if (m.type==='link-state') return exactKeys(m,['version','type','enabled','error','addresses','port','progress','watching','progressStatus','codex']) &&
+  if (m.type==='clipboard-count')return exactKeys(m,['type','version','count'])&&integerIn(m.count,0,50);
+  if (m.type==='link-state') return validLinkPeers(m) &&
     validLinkProgress(m) &&
     typeof m.enabled==='boolean' && linkErrors.includes(m.error) && integerIn(m.port,1,65535) &&
     Array.isArray(m.addresses) && m.addresses.length<=128 && m.addresses.every(a=>
@@ -526,8 +549,10 @@ export function createBridge(webview = globalThis.window?.chrome?.webview) {
           ['select','show','hide','remove','detach'].includes(name)&&exactKeys(data,['id'])&&
           organizerCollectionId(data.id)&&!(name==='remove'&&data.id==='default'));
       if (scope==='link') return postScoped(scope,action,fields,(name,data)=>
+        name==='pasteLimit'?exactKeys(data,['value'])&&integerIn(data.value,1,50):
+        name==='pasteAppearance'?exactKeys(data,['value'])&&validPasteAppearance(data.value):
         name==='watchProgress'?exactKeys(data,['value'])&&progressId(data.value):
-        name==='codex'?exactKeys(data,['value'])&&typeof data.value==='boolean':
+        (name==='codex'||name==='pasteHistory')?exactKeys(data,['value'])&&typeof data.value==='boolean':
         linkActions.includes(name)&&exactKeys(data,[]));
       if (scope==='homeBackdrop') return postScoped(scope,action,fields,(name,data)=>
         name==='snapshot' ? exactKeys(data,[]) :

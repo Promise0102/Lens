@@ -38,8 +38,20 @@ Bitmap SyntheticBadge(const std::wstring& identity){
 namespace {
 void Palette(){
     const auto fallback=AlbumAccent(nullptr);
-    Expect(fallback==0xb8b1ff&&AlbumAccent(Solid(0xff010101))==fallback&&
-        AlbumAccent(Solid(0xfffefefe))==fallback&&AlbumAccent(Solid(0xff7f7f7f))==fallback,"neutral fallback");
+    const auto neutral=[](unsigned c){return (c>>16)==((c>>8)&255u)&&(c>>16)==(c&255u);};
+    auto black=AlbumAccent(Solid(0xff010101)),white=AlbumAccent(Solid(0xfffefefe)),grey=AlbumAccent(Solid(0xff7f7f7f));
+    Expect(neutral(fallback)&&neutral(black)&&neutral(white)&&neutral(grey)&&black>=0xc0c0c0&&black<grey&&grey<white,"neutral artwork, readable luminance");
+    auto dark=Solid(0xff0b090e);
+    for(int i=0;i<150;++i)dark->pixels[3000+i]=0xffff0050;
+    Expect(neutral(AlbumAccent(dark)),"small coloured logo stays secondary");
+    auto mint=Solid(0xff71b196);
+    for(int y=0;y<80;++y)for(int x=0;x<25;++x)mint->pixels[y*80+x]=0xffff1100;
+    const auto green=AlbumAccent(mint);
+    Expect(((green>>8)&255u)>(green&255u)&&(green&255u)>(green>>16),"large muted surface beats small saturated surface");
+    auto light=Solid(0xfffcf0e4);
+    const auto pastel=AlbumAccent(light);
+    Expect((pastel>>16)>(pastel&255u)&&(pastel>>16)-(pastel&255u)<=28,"light cream retains tint");
+    Expect(AlbumAccent(Solid(0x80000e2a))==AlbumAccent(Solid(0xff001c54))||((AlbumAccent(Solid(0x80000e2a))&255u)>200),"premultiplied pixels");
     auto pink=Solid(0xffffffff);
     for(int y=7;y<73;++y)for(int x=7;x<73;++x)pink->pixels[y*80+x]=x<26?0xff171717:0xffc844b7;
     const auto color=AlbumAccent(pink);
@@ -54,6 +66,7 @@ void Palette(){
 struct Renderer{
     std::unique_ptr<WidgetCanvas> canvas=std::make_unique<WidgetCanvas>();
     player_icon::Cache playerIcon;
+    player_icon::Bitmap cover;
     struct View { dynamic_island::Media media; } view;
 #include "draw.inl"
     void Draw(const std::filesystem::path& file){

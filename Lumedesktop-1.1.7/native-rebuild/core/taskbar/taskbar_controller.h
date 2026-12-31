@@ -27,6 +27,8 @@ public:
     virtual void ResetCoreFailure() {}
     virtual bool CoreAlive() const = 0;
     virtual TransparencyStatus Transparency() const { return {}; }
+    // Optional maintenance of an already confirmed XAML surface.
+    virtual void RefreshTransparentBacking(bool /*shellEvent*/) {}
     virtual bool CoreReloadResolved() const { return false; }
     // If recovery comes from a previous process, the Windows port restores via
     // the same verified core's normal shutdown path, and reports failure honestly.

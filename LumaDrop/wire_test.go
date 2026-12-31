@@ -75,6 +75,10 @@ func read(t *testing.T, c net.Conn, n int) []byte {
 }
 func clientConn(t *testing.T, addr string, client *tls.Config, key [32]byte, marker byte, valid bool) (*tls.Conn, string) {
 	t.Helper()
+	return clientWithMode(t, addr, client, key, marker, valid, "LumaDrop/1")
+}
+func clientWithMode(t *testing.T, addr string, client *tls.Config, key [32]byte, marker byte, valid bool, mode string) (*tls.Conn, string) {
+	t.Helper()
 	name := []byte("模拟手机")
 	c, e := tls.Dial("tcp4", addr, client)
 	check(t, e)
@@ -84,7 +88,7 @@ func clientConn(t *testing.T, addr string, client *tls.Config, key [32]byte, mar
 	header := append(id, 0, byte(len(name)))
 	header = append(header, name...)
 	mac := hmac.New(sha256.New, key[:])
-	mac.Write([]byte("LumaDrop/1"))
+	mac.Write([]byte(mode))
 	mac.Write(nonce)
 	mac.Write(header)
 	_, e = c.Write(append(header, mac.Sum(nil)...))
@@ -336,4 +340,88 @@ func TestRevocationAndBurst(t *testing.T) {
 	if len(p.notes) != 0 {
 		t.Fatal("disabled watcher emitted a notification")
 	}
+}
+
+func TestForegroundFileSession(t *testing.T) {
+	dir := t.TempDir()
+	server, client, key := localTLS(t, dir)
+	l, e := net.Listen("tcp4", "127.0.0.1:0")
+	check(t, e)
+	defer l.Close()
+	h := newHub(dir)
+	h.heartbeat = time.Minute
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	go func() {
+		for {
+			c, e := l.Accept()
+			if e != nil {
+				return
+			}
+			h.accept(ctx, c, server, key)
+		}
+	}()
+	h.command([]byte(`{"action":"codex","enabled":true}`))
+	clientWithMode(t, l.Addr().String(), client, key, 18, false, "unknown")
+	c, id := clientWithMode(t, l.Addr().String(), client, key, 18, true, "LumaDrop/1-files")
+	_, rows, watch := h.state()
+	if watch || len(rows) != 1 || !rows[0].Online || rows[0].ID != id {
+		t.Fatal("foreground authentication/permissions")
+	}
+	full, _ := clientConn(t, l.Addr().String(), client, key, 21, true)
+	if _, _, w := h.state(); !w {
+		t.Fatal("full subscription not started")
+	}
+	h.notify("done", "Codex", "private", "", nil, true)
+	if got := getNote(t, full); got.Title != "private" {
+		t.Fatal("background notice missing")
+	}
+	path := filepath.Join(dir, "foreground.txt")
+	check(t, os.WriteFile(path, []byte("hello"), 0600))
+	b, e := json.Marshal(cmd{Action: "send", ID: id, Paths: []string{path}})
+	check(t, e)
+	h.command(b)
+	fileFrame(t, c, "foreground.txt", []byte("hello"))
+	reconnected, same := clientConn(t, l.Addr().String(), client, key, 18, true)
+	if same != id {
+		t.Fatal("scope switch must keep the same identity")
+	}
+	h.notify("progress", "Test", "", "", nil, false)
+	if got := getNote(t, reconnected); got.App != "Test" {
+		t.Fatal("upgraded phone did not receive notice")
+	}
+}
+
+func TestWaitingRecovery(t *testing.T) {
+	h := newHub(t.TempDir())
+	h.setWaiting(true)
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	r, w := io.Pipe()
+	defer r.Close()
+	defer w.Close()
+	go h.pump(ctx, t.TempDir(), w, nil)
+	dec := json.NewDecoder(r)
+	// Startup and retrying use the same process, not a restart loop.
+	var msg map[string]any
+	check(t, dec.Decode(&msg))
+	if msg["type"] != "waiting" || len(msg) != 1 {
+		t.Fatal("invalid waiting frame")
+	}
+	h.command([]byte(`{"action":"codex","enabled":true}`))
+	h.setWaiting(false)
+	for i := 0; i < 3; i++ {
+		msg = nil
+		check(t, dec.Decode(&msg))
+		if msg["type"] == "devices" {
+			h.mu.Lock()
+			enabled := h.codex
+			h.mu.Unlock()
+			if !enabled || msg["phones"] == nil {
+				t.Fatal("lost subscription or empty array")
+			}
+			return
+		}
+	}
+	t.Fatal("device list did not resume")
 }

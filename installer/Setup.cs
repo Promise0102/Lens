@@ -12,8 +12,8 @@ using System.Windows.Forms;
 [assembly: AssemblyProduct("Lens 安装程序")]
 [assembly: AssemblyCompany("Lens")]
 [assembly: AssemblyDescription("Lens · Windows x64 离线安装程序")]
-[assembly: AssemblyFileVersion("1.1.7.20")]
-[assembly: AssemblyVersion("1.1.7.20")]
+[assembly: AssemblyFileVersion("1.1.7.24")]
+[assembly: AssemblyVersion("1.1.7.24")]
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 
 namespace LumaSetup

@@ -35,7 +35,11 @@ Status Sample(){
         item.day=date;item.kind="direct";
         item.status=i?"started":"observed";
         item.observed=i?"":u8"08:30–09:00";
-        item.next=i?"":"16:00–18:00";
+        if(!i){
+            item.nextFrom=now+5400;item.nextThrough=now+12600;
+            item.next="16:00–18:00";item.precision="window";
+            item.estimateFrom=now+7200;item.estimateThrough=now+9000;
+        }
         item.checked=std::string(date)+"T06:30:00Z";
         item.count=i?4:18;
         item.degraded=false;
@@ -50,7 +54,7 @@ int Pixel(HWND window,float dip,float scale){
 }
 void Click(IslandWindow& window,float x,float y,float scale){
     // The two rows are external links. Do not click them, even in simulation.
-    Check(y<50||y>200,"only navigation, inert header or interval targets permitted");
+    Check(y<50||y>=radar::IntervalTop,"only navigation, inert header or interval targets permitted");
     const auto h=window.Handle();
     const auto pos=MAKELPARAM(Pixel(h,x,scale),Pixel(h,y,scale));
     SendMessageW(h,WM_LBUTTONDOWN,MK_LBUTTON,pos);
@@ -98,13 +102,13 @@ void Verify(const std::filesystem::path& dir,IslandSize size,float scale,bool to
     // Pure layout checks for narrow screens. Never dispatch a click to either
     // external source link, only test where each rectangle begins and ends.
     for(float w:{280.f,344.f,345.f,378.f,460.f}){
-        Check(radar::Hit(30,44,w)==299&&radar::Hit(30,128,w)==299,"blank areas are inert");
-        Check(radar::Hit(30,66,w)==radar::FirstRow&&radar::Hit(w-20,181,w)==radar::FirstRow+1,
+        Check(radar::Hit(30,44,w)==299&&radar::Hit(30,radar::CardsTop+radar::CardHeight+2,w)==299,"blank areas are inert");
+        Check(radar::Hit(30,66,w)==radar::FirstRow&&radar::Hit(w-20,radar::CardsTop+radar::Pitch+4,w)==radar::FirstRow+1,
               "two distinct source rows");
         Check(radar::Hit(15,65,w)==299&&radar::Hit(w-15,131,w)==299,"edges are inert");
         for(int i=0;i<6;++i){
             const float x=radar::IntervalLeft(w)+(i+.5f)*radar::IntervalStep(w);
-            Check(radar::Hit(x,219,w)==radar::FirstChoice+i,"responsive interval targets");
+            Check(radar::Hit(x,radar::IntervalTop+14,w)==radar::FirstChoice+i,"responsive interval targets");
         }
     }
     IslandWindow island(GetModuleHandleW(nullptr),{});
@@ -129,15 +133,15 @@ void Verify(const std::filesystem::path& dir,IslandSize size,float scale,bool to
     Click(island,target,14,scale);
     Check(island.Expanded()&&island.Page()==IslandPage::Radar,"radar tab hit and activation");
     RECT bounds{};Check(GetWindowRect(island.Handle(),&bounds)!=FALSE,"read dimensions");
-    Check(std::abs((bounds.right-bounds.left)-Pixel(island.Handle(),460,scale))<=2&&
-          std::abs((bounds.bottom-bounds.top)-Pixel(island.Handle(),252,scale))<=2,"radar geometry");
+    Check(std::abs((bounds.right-bounds.left)-Pixel(island.Handle(),radar::Width,scale))<=2&&
+          std::abs((bounds.bottom-bounds.top)-Pixel(island.Handle(),radar::Height,scale))<=2,"radar geometry");
     const auto ready=island.Frame();
     Save(island,dir/(english?L"radar-en.png":size==IslandSize::Small?L"radar-small.png":L"radar.png"));
     Click(island,30,44,scale);
     Check(island.Page()==IslandPage::Radar&&island.Expanded(),"inert header keeps the page visible");
     for(std::size_t index=0;index<radar::Intervals.size();++index){
-        const float x=90.f+(static_cast<float>(index)+.5f)*(460.f-18.f-90.f)/6.f;
-        Click(island,x,219,scale);
+        const float x=radar::IntervalLeft(radar::Width)+(static_cast<float>(index)+.5f)*radar::IntervalStep(radar::Width);
+        Click(island,x,radar::IntervalTop+14,scale);
         Check(radar::Read().interval==radar::Intervals[index]&&island.Page()==IslandPage::Radar,
               "all six interval targets select their own values");
     }

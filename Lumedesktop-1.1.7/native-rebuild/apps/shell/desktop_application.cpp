@@ -597,7 +597,7 @@ struct DesktopApplication::State {
         window.ConfigureThreadWake(lume::window_ids::ShellWakeMessage,[this]{DrainPendingWork();});
         window.ConfigureApplicationCommands([this](std::wstring_view message){
             if(exiting)return;
-            if(const auto result=link.HandleMessage(message)){
+            if(const auto result=link.HandleMessage(message,window.Handle())){
                 RefreshIslandLink();
                 window.Post(*result);
                 return;
@@ -1128,6 +1128,7 @@ struct DesktopApplication::State {
         lifecycle.Add({"system-glass",320,start(systemGlass),stop(systemGlass),[this]{return systemGlass.Enabled();}});
         lifecycle.Add({"home-backdrop",321,start(homeBackdrop),{},{}});
         lifecycle.Add({"link",48,[this]{
+            if(!options.verification)link.Restore(UserSettingsPath(options,L"link-preferences.json"));
             if(!options.verification)ConfigureIslandLink(
                 [this]{return link.Devices();},
                 [this](const std::string& id,const std::vector<std::wstring>& paths){
@@ -1136,7 +1137,7 @@ struct DesktopApplication::State {
         },[this]{
             if(!options.verification)ConfigureIslandLink();
             link.Shutdown();return true;
-        },[this]{return link.Enabled();}});
+        },[this]{return link.Enabled()||link.PasteEnabled();}});
         if(!options.verification)lifecycle.Add({"island-lyrics",49,[this]{
             islandLyrics.Restore();
         },[this]{
@@ -1260,12 +1261,18 @@ struct DesktopApplication::State {
         Post(std::wstring(L"{\"version\":1,\"type\":\"navigate\",\"page\":\"")+name+L"\"}");
     }
     void SetGamePreferences(const application_settings::Preferences& prefs) {
-        gamePolicy.Configure(true,prefs.gamePrograms);
+        window_layer::pauseFullscreen=prefs.performanceSettings.fullscreenBehavior=="pause";
+        gamePolicy.Configure(window_layer::pauseFullscreen,prefs.gamePrograms);
         window_layer::Refresh();
     }
     bool ObserveGame(const window_layer::Context& state) {
         if(exiting)return false;
         const bool idle=gamePolicy.Observe(state,GetTickCount64());
+        if(state.captureOverlay&&!captureReported){
+            // One non-identifying diagnostic per launch, no image, app or window data.
+            captureReported=true;
+            lume::platform::windows::diag::Log("window-policy","selector detected; desktop rendering retained");
+        }
         // Keep a manager visible on another screen usable. Only suspend a
         // covered manager, and wake it immediately on Alt+Tab.
         const HWND manager=window.Handle();
@@ -1279,6 +1286,12 @@ struct DesktopApplication::State {
     }
     void DrainPendingWork(){
         if(!exiting&&systemGlass.Changed()&&visible&&ready&&!managerPaused&&!managerCovered)Post(systemGlass.State());
+        // A count update must not acknowledge a pending settings command or
+        // expose any clipboard preview to the manager. No polling or link service.
+        if(!exiting&&ready&&visible&&!managerPaused&&!managerCovered){
+            if(const auto count=link.TakePasteCount())
+                window.Post(L"{\"version\":1,\"type\":\"clipboard-count\",\"count\":"+std::to_wstring(*count)+L"}");
+        }
         if(!exiting&&link.Enabled()){
             if(const auto latest=link.Drain()){
                 RefreshIslandLink();
@@ -1456,7 +1469,7 @@ struct DesktopApplication::State {
             wchar_t resume[16]{};
             const auto size=GetEnvironmentVariableW(L"LUMADESK_RESUME_ACTIVE_LINK",resume,ARRAYSIZE(resume));
             if(size)SetEnvironmentVariableW(L"LUMADESK_RESUME_ACTIVE_LINK",nullptr);
-            if(size==8&&std::wstring_view(resume)==L"1.1.7.20"){
+            if(size==8&&std::wstring_view(resume)==L"1.1.7.24"){
                 (void)link.HandleMessage(LR"({"version":1,"scope":"link","action":"enable"})");
                 RefreshIslandLink();
             }
@@ -1593,6 +1606,7 @@ struct DesktopApplication::State {
     DWORD thread=0;
     MaterialCapturePermissionSession materialPermission;
     BalancedGamePolicy gamePolicy;
+    bool captureReported=false;
     bool desiredGameIdle=false,appliedGameIdle=false,managerCovered=false;
     bool managerPaused=false;
     bool visible=false,ready=false,opening=false,exiting=false,ran=false,awaitingQuit=false,remindersStarted=false;
@@ -1619,7 +1633,7 @@ int RunDesktopApplication(HINSTANCE instance){
     if(launch.kind==lume::platform::windows::ShellLaunchKind::Invalid)return 2;
     HANDLE singleton=CreateMutexW(nullptr,TRUE,L"Local\\LumeNativeShell1021");
     if(!singleton)return 1;
-    constexpr wchar_t localEditionName[]=L"Local\\LumaDeskWindow.131";
+    constexpr wchar_t localEditionName[]=L"Local\\LumaDeskWindow.135";
     if(GetLastError()==ERROR_ALREADY_EXISTS){
         HWND existing=FindWindowW(lume::window_ids::TrayClass,nullptr);
         if(launch.kind!=lume::platform::windows::ShellLaunchKind::TrayOnly) {

@@ -2,7 +2,7 @@
 
 Lens 是基于 [Lumedesktop 1.1.7](https://github.com/HloongDev/Lumedesktop/tree/v1.1.7) 的独立 Windows 桌面工具。可以把常用文件分组放在桌面上，在灵动岛看歌词和消息，或把文件拖到岛上发给已配对的安卓手机。
 
-**Windows x64**　·　[下载 v1.1.7.20](https://github.com/Promise0102/Lens/releases/tag/v1.1.7.20)　·　[使用说明](使用说明.md)　·　[本地构建](BUILD-LOCAL.md)
+**Windows x64**　·　[下载 v1.1.7.24](https://github.com/Promise0102/Lens/releases/tag/v1.1.7.24)　·　[安卓互联 APK](https://github.com/Promise0102/Lens/releases/download/v1.1.7.24/LumaLink-1.8.1-Android.apk)　·　[使用说明](使用说明.md)　·　[本地构建](BUILD-LOCAL.md)
 
 ## 快速开始
 
@@ -10,7 +10,13 @@ Lens 是基于 [Lumedesktop 1.1.7](https://github.com/HloongDev/Lumedesktop/tree
 2. 在「桌面美化」打开需要的模块。点击卡片标题可调整外观和行为。主界面关闭后，已启用的组件可以继续运行。
 3. 升级前请通过托盘退出旧版并备份程序目录中的 `Data`。便携版请解压到可写目录。
 
+使用手机互联时，请将电脑端和手机端一起更新。安卓端「棱光互联」仍显示 1.8.1，本次构建号为 1080200。可以直接覆盖安装旧版，程序目录 `Link/Android` 中也有同一个 APK。
+
 ## 灵动岛
+
+### 重置预告
+
+点击顶部雷达图标查看 Codex 和 Antigravity 的下一次重置预告。卡片以北京时间显示起止日期和倒计时，单独标出 AIHOT 的推算时段。默认每 2 小时刷新一次，可在雷达底部调整。预告来自公开数据，个人额度以各平台实际显示为准。
 
 ### 微信、QQ 和 AI 消息
 
@@ -45,7 +51,7 @@ Lens 是基于 [Lumedesktop 1.1.7](https://github.com/HloongDev/Lumedesktop/tree
 | 控制中心 | 调整可用显示器亮度，显示支持的无线外设电量 |
 | 安卓互联 | 局域网文件收发、剪贴板同步、定向投送和可选进度提醒 |
 | WiFi 小窗 | 为兼容 UDX710-TOOLS 的设备显示频段、温度和近期短信，管理地址可配置 |
-| 重置雷达 | 显示 AIHOT 的 Codex 与 Antigravity 公开数据，刷新间隔可调 |
+| 剪贴板 | 长按 Ctrl+V，用滚轮或 V 键选择文本，记录上限与浮窗外观可调 |
 
 涉及剪贴板、手机提醒和短信的功能请在可信环境中启用。手机互联的配对、后台限制与信息范围见[使用说明](使用说明.md#手机互联)。
 

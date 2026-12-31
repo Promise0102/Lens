@@ -15,7 +15,7 @@ try{
   [IO.File]::WriteAllText("$tmp\wire_test.go",$test,[Text.UTF8Encoding]::new($false))
   & javac.exe --release 11 -encoding UTF-8 .\Phone.java
   if($LASTEXITCODE){throw 'JVM build failed'}
-  & $go test -count=1 -v -timeout 38s -run '^Test(JVMPhone|LocalTransport)$' .
+  & $go test -count=1 -v -timeout 38s -run '^Test(JVMPhone|LocalTransport|ForegroundFileSession|WaitingRecovery)$' .
   if($LASTEXITCODE){throw 'Interop test failed'}
 }finally{
   Pop-Location

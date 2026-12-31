@@ -288,6 +288,8 @@ internal fun MainAppContent(
                         settings = settings,
                         deviceStoreState = deviceStoreState,
                         onRetryDeviceLoad = { graph.retryDeviceLoad() },
+                        inboxStatus = graph.islandInbox.state.collectAsState().value,
+                        onInboxSelect = graph.islandInbox::select,
                         activeTransfers = activeTransfers,
                         backgroundRequests = graph.transferRegistry.backgroundRequests.collectAsState().value.values,
                         actions = actions,

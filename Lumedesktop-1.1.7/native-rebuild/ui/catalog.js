@@ -74,6 +74,12 @@ export const modules = [
     description: "安卓文件互传、共享剪贴板、进度与 Codex 提醒",
     toggle: true,
   },
+  {
+    id: "clipboard",
+    title: "剪贴板",
+    description: "长按 Ctrl+V，滚动滚轮或按 V 选择历史文本",
+    toggle: true,
+  },
 ];
 export const widgets = [
   {
@@ -121,6 +127,7 @@ export const widgets = [
 ];
 
 const englishItems = {
+  clipboard: ["Clipboard", "Hold Ctrl+V, then scroll or press V to select a recent clip."],
   link: ["Link", "Android file transfer, shared clipboard, progress and Codex alerts."],
   systemGlass: ["System glass", "ZenDesktop effects for Explorer, Start, Search, Settings, notifications and Quick Settings."],
   middleClose: ["Middle-click to close", "Middle-click a taskbar or Dock icon to close its window."],

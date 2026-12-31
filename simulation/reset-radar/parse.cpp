@@ -55,21 +55,70 @@ int main(int argc,char** argv){
             {"presentation",{{"phase","announced"}}},{"estimate",{{"label","untrusted"}}}};
         add(planned);Test(Check(feed).next=="已有预告","estimate never shown");
         planned["id"]="due";planned["schedule"]={{"precision","deadline"},{"through","2026-01-16T10:00:00+08:00"},{"label","untrusted"}};add(planned);
-        Test(Check(feed).next=="01/16 10:00 前","deadline");
+        Test(Check(feed).next=="北京时间 01/16 10:00 前","deadline");
         planned["id"]="past";planned["schedule"]["through"]="2026-01-15T10:18:00+08:00";add(planned);
-        Test(Check(feed).next=="01/16 10:00 前","past deadline");
+        Test(Check(feed).next=="北京时间 01/16 10:00 前","past deadline");
         planned["id"]="same";planned["presentation"]["roundId"]="a";
         planned["schedule"]["through"]="2026-01-15T10:45:00+08:00";add(planned);
-        Test(Check(feed).next=="01/16 10:00 前","same round");
+        Test(Check(feed).next=="北京时间 01/16 10:00 前","same round");
         feed["monitor"]["status"]="attention";Test(Check(feed).degraded,"monitor");
         feed["today"]="2026-02-29";Test(!Parse(feed.dump()),"invalid Beijing day");
         feed["today"]="2026-01-15";feed["checkedAt"]="malicious";Test(!Parse(feed.dump()),"unsafe watermark");
         Test(!Parse("[]")&&!Parse("{}")&&!Parse(std::string(2200000,' '))&&!Parse(std::string(2000,'[')),"invalid input");
+        auto now=Json{{"schemaVersion",1},{"timezone","Asia/Shanghai"},{"today","2026-01-15"},
+            {"checkedAt","2026-01-15T12:30:00+08:00"},{"monitor",{{"status","healthy"}}}};
+        const auto parse=[&](std::initializer_list<Json> entries){
+            auto copy=now;copy["events"]=Json::array();
+            for(const auto& row:entries)copy["events"].push_back(row);
+            copy["count"]=entries.size();return Check(copy);
+        };
+        Json future={{"id","future"},{"type","direct_reset"},{"status","announced"},
+            {"presentation",{{"phase","announced"},{"roundId","next-round"}}},
+            {"schedule",{{"from","2026-01-15T08:00:00Z"},{"through","2026-01-16T16:00:00+08:00"},
+                         {"precision","date"},{"label","ignore this title"}}},
+            {"estimate",{{"from","2026-01-16T01:00:00+08:00"},{"through","2026-01-16T15:30:00+08:00"},{"basis","model"}}}};
+        auto cross=parse({future});
+        Test(cross.nextFrom==1768464000&&cross.nextThrough==1768550400&&cross.estimateFrom==1768496400&&
+             cross.estimateThrough==1768548600&&!cross.inferred&&cross.nextKind=="direct"&&cross.precision=="date"&&
+             cross.next=="北京时间 01/15 16:00–01/16 16:00","calendar interval and estimate retained separately as UTC");
+        Test(cross.day.empty()&&cross.count==0&&cross.status=="none","forecast is not an observed reset");
+        const auto altered=[&](Json plan){auto copy=future;copy["schedule"]=std::move(plan);return parse({copy});};
+        auto dated=altered(Json{{"precision","date"},{"from","2026-01-16"}});
+        Test(dated.next=="北京时间 01/16"&&dated.nextFrom==1768492800&&dated.nextThrough==1768579199,"date alone");
+        auto one=altered(Json{{"precision","window"},{"from","2026-01-16T01:00:00+08:00"},{"through","2026-01-16T02:00:00+08:00"}});
+        Test(one.next=="北京时间 01/16 01:00–02:00","same-day window");
+        auto guessed=future;guessed["presentation"]["timeInferred"]=true;
+        auto implied=parse({guessed});
+        Test(implied.inferred&&!implied.nextFrom&&!implied.nextThrough&&implied.estimateThrough==1768548600,
+             "inference cannot become an official deadline");
+        future["type"]="reset_credit";
+        Test(parse({future}).nextKind=="credit","next kind is distinct from last kind");
+        auto stale=future;stale["schedule"]={{"precision","window"},{"from","2026-01-14T16:00:00+08:00"},{"through","2026-01-15T12:00:00+08:00"}};
+        Test(parse({stale}).next.empty(),"past window not revived by a later estimate");
+        stale=future;stale["presentation"]["expired"]=true;
+        Test(parse({stale}).next.empty(),"explicit expiry");
+        for(auto phase:{"completed","in_progress","received","mostly"}){
+            auto seen=event("confirmation","2026-01-14",phase);seen["presentation"]["roundId"]="next-round";
+            seen["status"]="announced";seen["confirmedAt"]=nullptr;
+            Test(parse({future,seen}).next.empty()&&parse({seen,future}).next.empty(),"resolved round excluded in any order");
+        }
+        auto invalid=future;invalid["type"]="future_type";
+        auto partial=parse({invalid,observed,future});
+        Test(partial.degraded&&partial.count==1&&partial.nextFrom==1768464000&&partial.eventTime=="12:23",
+             "unsupported extra rows do not erase the useful calendar");
+        now["count"]=1;now["events"]=Json::array({invalid});
+        Test(!Parse(now.dump()),"unsupported-only response is not empty success");
         if(argc==3){
-            const auto c=Saved(argv[1]),a=Saved(argv[2]);
-            Test(c.day=="2026-12-30"&&c.status=="observed"&&c.observed=="09:43–10:00"&&c.count==21&&c.next.empty()&&!c.degraded,"Codex snapshot");
-            Test(a.day=="2026-12-29"&&a.status=="started"&&a.observed.empty()&&a.count==11&&a.next.empty()&&!a.degraded,"Antigravity snapshot");
-            std::cout<<"PASS local snapshot summaries: Codex 21; Antigravity 11.\n";
+            // Optional, operator-supplied snapshots. No feed contents or
+            // permanently date-pinned expected results are shipped in source.
+            for(int i=1;i<=2;++i){
+                auto data=Saved(argv[i]);
+                std::cout<<"Snapshot "<<i<<" day="<<data.day<<" status="<<data.status<<" count="<<data.count
+                    <<" observed="<<data.observed<<" next="<<data.next<<" schedule="<<data.nextFrom<<"/"<<data.nextThrough
+                    <<" estimate="<<data.estimateFrom<<"/"<<data.estimateThrough<<" degraded="<<data.degraded<<"\n";
+                Test(data.day.size()==10&&data.count>0&&!data.degraded,"healthy calendar snapshot");
+                Test(!data.nextFrom||!data.nextThrough||data.nextFrom<=data.nextThrough,"schedule ordering");
+            }
         }
         std::cout<<"PASS offline calendar summaries, grouping, evidence, time zones, forecasts and input limits.\n";
     }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}

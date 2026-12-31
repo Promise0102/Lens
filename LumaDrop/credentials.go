@@ -2,13 +2,12 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"crypto/tls"
 	"encoding/hex"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
-	"time"
 )
 
 func limited(path string, max int64) ([]byte, error) {
@@ -78,19 +77,19 @@ func readCredentials(home string) (*tls.Config, [32]byte, bool) {
 	}
 	return &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12, SessionTicketsDisabled: true}, key, true
 }
-func waitCredentials(ctx context.Context, dir string) (*tls.Config, [32]byte, bool) {
-	deadline := time.Now().Add(35 * time.Second)
-	for {
-		if config, key, ok := readCredentials(dir); ok {
-			return config, key, true
+
+// Most polls only inspect file metadata. Ignore changes to other settings
+// (e.g. receive folder) when the actual pairing and certificate are unchanged.
+type fileStamp struct{ size, modified int64 }
+type credentialStamp [3]fileStamp
+
+func stampCredentials(dir string) (s credentialStamp, ok bool) {
+	for i, name := range []string{"config.yaml", filepath.Join("tls", "cert.pem"), filepath.Join("tls", "key.pem")} {
+		info, err := os.Lstat(filepath.Join(dir, name))
+		if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 {
+			return s, false
 		}
-		if time.Now().After(deadline) {
-			return nil, [32]byte{}, false
-		}
-		select {
-		case <-ctx.Done():
-			return nil, [32]byte{}, false
-		case <-time.After(400 * time.Millisecond):
-		}
+		s[i] = fileStamp{info.Size(), info.ModTime().UnixNano()}
 	}
+	return s, true
 }

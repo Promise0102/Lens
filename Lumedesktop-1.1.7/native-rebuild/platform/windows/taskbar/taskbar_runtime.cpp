@@ -1,5 +1,6 @@
 #include "platform/windows/taskbar/taskbar_runtime.h"
 #include "platform/windows/taskbar/taskbar_port.h"
+#include "platform/windows/taskbar/taskbar_backing.h"
 #include "platform/windows/taskbar/taskbar_watch.h"
 #include "platform/windows/local_settings_file_store.h"
 #include "platform/windows/diagnostics/runtime_log.h"
@@ -59,6 +60,8 @@ struct TaskbarRuntime::Impl {
             if (nextState.error != taskbar::Error::None && !nextState.running && transparency.effectStatus != "applied")
                 transparency.effectStatus = "failed";
         }
+        if (!exiting && !error && !cancel && backing.Take(nextState, transparency, GetTickCount64()))
+            port->RefreshTransparentBacking(backing.Event());
         {
             std::lock_guard<std::mutex> lock(mutex);
             auto next = controller->Snapshot(); if (error) next.error = *error;
@@ -120,6 +123,7 @@ struct TaskbarRuntime::Impl {
     }
     void Run() {
         TaskbarWatch watch;
+        backing = {};
         bool watching = false;
         unsigned failures = 0;
         ULONGLONG due = 0;
@@ -179,6 +183,8 @@ struct TaskbarRuntime::Impl {
                 ? std::optional<taskbar::Error>{taskbar::Error::Watch} : std::nullopt;
             Publish(false, watchError);
             const auto state = controller->Snapshot();
+            watch.TrackRedraw(state.running && state.preferences.enabled && state.preferences.transparentTaskbar &&
+                !state.fullyHidden && (state.mode==taskbar::Mode::Windows11X64 || state.mode==taskbar::Mode::Windows11Arm64));
             {
                 std::lock_guard<std::mutex> lock(mutex);
                 if (stopped || pending || pendingDemand) continue;
@@ -212,6 +218,10 @@ struct TaskbarRuntime::Impl {
                 if (state.running && state.preferences.enabled && state.preferences.autoHideTaskbar &&
                     state.preferences.hideBehavior == taskbar::HideBehavior::FullyHidden)
                     due = GetTickCount64() + ClassicMaintainMs;
+                // An event coalesced by the 65 ms limiter must not get lost
+                // until the next one-second health check.
+                const auto nextPass=backing.NextPass();
+                if(nextPass && (!due || nextPass<due))due=nextPass;
                 // Periodic readback also covers an external change without a
                 // shell event, without retrying terminal transparency failures.
                 if (state.running || state.hideApplied) {
@@ -247,9 +257,14 @@ struct TaskbarRuntime::Impl {
                         !taskbar::RequiresExplicitRetry(state.error) &&
                         (!failures || change == TaskbarWatch::Change::Environment)) {
                         if (change == TaskbarWatch::Change::Environment) failures = 0;
+                        if (change == TaskbarWatch::Change::Layout || change == TaskbarWatch::Change::Environment)
+                            backing.Changed();
                         settle = false;
                         const auto after = GetTickCount64();
-                        if (!due || due > after + 50) due = after + 50;
+                        const auto wakeAt=after+(change==TaskbarWatch::Change::Layout && state.running &&
+                            state.preferences.enabled && state.preferences.transparentTaskbar &&
+                            state.mode!=taskbar::Mode::Classic ? 12u : 50u);
+                        if (!due || due > wakeAt) due = wakeAt;
                     }
                 } else {
                     Publish(false, taskbar::Error::Watch);
@@ -280,6 +295,7 @@ struct TaskbarRuntime::Impl {
     std::atomic_bool cancel{false};
     std::unique_ptr<taskbar::ITaskbarPort> port;
     std::unique_ptr<taskbar::Controller> controller;
+    taskbar_backing::Schedule backing;
     mutable std::mutex mutex;
     std::mutex operationMutex;
     std::optional<taskbar::Preferences> pending;

@@ -15,6 +15,7 @@ export const initialState = () => ({
   controlCenter: {material:"follow"}, controlCenterStatus: "loading",
   systemGlass: {enabled:false,material:3,start:true,explorer:true,notifications:true,settings:true,search:true,quickSettings:true,explorerMode:"zen",explorerOpacity:77,shellStyle:"zen",applied:0,unavailable:0}, systemGlassStatus:"loading",
   link: {enabled:false}, linkStatus:"loading",
+  clipboard: {enabled:false}, clipboardStatus:"loading",
   calendar: { enabled:false,theme:"spacious",material:"frosted-glass",panelColor:"#2c2c2e",textColor:"#ffffff",highlightColor:"#0a84ff",locked:false,running:false },
   calendarStatus: "loading",
   calendarError: "",
@@ -97,6 +98,7 @@ const views = [
   "mifi",
   "systemGlass",
   "link",
+  "clipboard",
   "dynamicIsland",
   "search",
   "musicDesktop",
@@ -237,7 +239,8 @@ export function searchCatalog(items, query) {
   const q=query.trim().toLocaleLowerCase();
   return items.filter(item=>{
     const display=localizedItem(item);
-    return [display.title, display.description, item.title, item.description, item.id]
+    return [display.title, display.description, item.title, item.description, item.id,
+        ...(item.id==="clipboard"?["剪切板","剪貼簿","粘贴","粘貼","貼上","paste","滚轮","ctrl+v"]:[])]
       .some(field=>typeof field==="string" && field.toLocaleLowerCase().includes(q));
   });
 }

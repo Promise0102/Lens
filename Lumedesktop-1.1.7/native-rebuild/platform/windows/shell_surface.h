@@ -1,4 +1,5 @@
 #pragma once
+#include "platform/windows/capture_overlay.h"
 #include <windows.h>
 #include <cwchar>
 #include <initializer_list>
@@ -19,7 +20,7 @@ inline bool ShellSurfaceImage(const wchar_t* path) {
 inline bool ExplorerSurfaceClass(const wchar_t* name) {
     return name && *name && wcscmp(name, L"CabinetWClass") != 0 && wcscmp(name, L"ExploreWClass") != 0;
 }
-inline bool ShellSurface(HWND window) {
+inline bool ShellOwnerSurface(HWND window) {
     const HWND owner = GetAncestor(window, GA_ROOTOWNER);
     const HWND root = owner ? owner : window;
     DWORD pid = 0, shell = 0;
@@ -36,5 +37,10 @@ inline bool ShellSurface(HWND window) {
     const bool known = QueryFullProcessImageNameW(process, 0, path, &size) && ShellSurfaceImage(path);
     CloseHandle(process);
     return known;
+}
+inline bool ShellSurface(HWND window) {
+    // An owned selection window can belong to a different executable than
+    // its owner. Identify the actual popup before following GA_ROOTOWNER.
+    return capture_overlay::IsSelection(window) || ShellOwnerSurface(window);
 }
 }  // namespace lume::platform::windows::shell_surface

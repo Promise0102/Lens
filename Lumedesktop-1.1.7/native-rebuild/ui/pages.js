@@ -18,14 +18,14 @@ export function searchBox(query = "") {
 }
 export function card(item, state, isWidget = false) {
   const display=localizedItem(item);
-  const supported = ["clock","calendar","performance","pomodoro","countdown","moments","spectrum","almanac","todayTodo","weather","organizer","icons","taskbar","minimize","radial","dock","dynamicIsland","music","notes","middleClose","mifi","systemGlass","link"].includes(item.id);
+  const supported = ["clock","calendar","performance","pomodoro","countdown","moments","spectrum","almanac","todayTodo","weather","organizer","icons","taskbar","minimize","radial","dock","dynamicIsland","music","notes","middleClose","mifi","systemGlass","link","clipboard"].includes(item.id);
   const preferences = item.id==='music'?state.musicDesktop:item.id==='notes'?state.notes:item.id==='taskbar'?taskbarDisplayedPreferences(state):state[item.id];
   const enabled = item.id==='organizer'?organizerDisplayedEnabled(state):supported && !!preferences?.enabled;
   const status = item.id === "clock" ? state.status : state[`${item.id}Status`];
   const pending = item.id==='music'||item.id==='notes'?!!preferences?.pending:
-    status === "saving" || (["taskbar","minimize","radial","dock","dynamicIsland","middleClose","mifi","systemGlass","link"].includes(item.id) && status === "loading") ||
-    (["systemGlass","link"].includes(item.id) && status==="unavailable");
-  const action = item.id === "clock" ? "toggle" : supported ? `${item.id}-toggle` : "unsupported";
+    status === "saving" || (["taskbar","minimize","radial","dock","dynamicIsland","middleClose","mifi","systemGlass","link","clipboard"].includes(item.id) && status === "loading") ||
+    (["systemGlass","link","clipboard"].includes(item.id) && status==="unavailable");
+  const action = item.id === "clock" ? "toggle" : item.id==="clipboard"?"paste-toggle":supported ? `${item.id}-toggle` : "unsupported";
   const busyLabel=item.id==='organizer'?`<span class="organizer-pending" data-organizer-pending role="status" ${pending?'':'hidden'}>${pending?h(organizerStatus(state)):''}</span>`:'';
   const control=toggle(enabled, display.title, action, supported ? pending : true);
   const organizerControl=item.id==='organizer'?control.replace('<button ',`<button aria-busy="${pending}" title="${pending?h(organizerStatus(state)):''}" `):control;
