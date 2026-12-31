@@ -5,6 +5,13 @@
 #include "platform/windows/dynamic_island/island_window.h"
 #include "platform/windows/widget_ui/text_fit.h"
 #include <algorithm>
+#include <array>
+#include <chrono>
+#include <ctime>
+#include <tuple>
+#include <cwctype>
+#include <map>
+#include <unordered_set>
 #include <cmath>
 #include <cstdint>
 #include <set>
@@ -16,14 +23,14 @@ namespace lume::platform::windows::notice_columns {
 using Entry = IslandHistoryEntry;
 using Rows = std::vector<Entry>;
 using Id = std::uint64_t;
-constexpr float Width=720.f,Height=310.f,RowStep=45.f;
+constexpr float Width=760.f,Height=330.f,RowStep=50.f;
 constexpr int FirstHit=170;
 constexpr auto Bold=WidgetTextWeight::Semibold;
 constexpr auto Normal=WidgetTextWeight::Normal;
 constexpr auto Middle=WidgetTextAlign::Center;
 constexpr auto Right=WidgetTextAlign::Right;
 constexpr unsigned White=0xffffff,Blue=0x339dff;
-inline bool Message(const Entry& e){return e.icon=="wechat"||e.icon=="qq";}
+inline bool Message(const Entry& e){return e.icon=="wechat"||e.icon=="qq"||e.icon=="ai";}
 inline bool Previous(const Entry& e){
     return e.body==L"上次会话的正文未保留"||e.body==L"Message text was not retained from the previous session.";
 }
@@ -35,6 +42,7 @@ inline bool HasText(const Entry& e){
            e.body!=L"收到一条新消息"&&e.body!=L"New message";
 }
 inline bool CanGroup(const Entry& e){
+    if(Message(e)&&HasText(e)&&!e.conversation.empty())return true;
     if(!Message(e)||!HasText(e)||e.title.empty()||e.title==e.source||e.title==e.body)return false;
     for(auto title:{L"微信",L"微信通知",L"微信提醒",L"QQ",L"腾讯QQ",L"QQ 通知",L"QQ 通知提醒",
                     L"收到一条新消息",L"收到新消息",L"新消息",L"New message",L"WeChat",L"Weixin",
@@ -42,15 +50,65 @@ inline bool CanGroup(const Entry& e){
         if(e.title==title)return false;
     return true;
 }
-inline std::wstring Preview(const Entry& e,bool english){
-    auto line=(e.body.empty()?(Message(e)?(english?L"No preview available":L"未提供消息正文"):e.source):e.body).substr(0,96);
+// BrimDeck NoticeSearch: every term must occur, but different terms may
+// match different fields. Never index or store copies of private content.
+inline int Find(std::wstring_view field,std::wstring_view term){
+    if(field.empty()||term.empty())return -1;
+    return FindNLSStringEx(LOCALE_NAME_INVARIANT,FIND_FROMSTART|NORM_IGNORECASE,
+        field.data(),static_cast<int>(field.size()),term.data(),static_cast<int>(term.size()),nullptr,nullptr,nullptr,0);
+}
+inline std::vector<std::wstring> Terms(std::wstring_view text){
+    std::vector<std::wstring> result;
+    while(!text.empty()){
+        while(!text.empty()&&std::iswspace(text.front()))text.remove_prefix(1);
+        std::size_t end=0;while(end<text.size()&&!std::iswspace(text[end]))++end;
+        if(end)result.emplace_back(text.substr(0,end));
+        text.remove_prefix(end);
+    }
+    return result;
+}
+inline std::wstring Preview(const Entry& e,bool english,const std::vector<std::wstring>& terms){
+    if(e.body.empty())return Message(e)?(english?L"No preview available":L"未提供消息正文"):e.source;
+    std::size_t start=e.body.size();
+    for(const auto& term:terms){
+        const int at=Find(e.body,term);
+        if(at>=0)start=std::min(start,static_cast<std::size_t>(at));
+    }
+    start=start==e.body.size()||start<=9?0:start-6;
+    if(start&&e.body[start]>=0xdc00&&e.body[start]<=0xdfff)--start;
+    auto line=e.body.substr(start,160);
     if(!line.empty()&&line.back()>=0xd800&&line.back()<=0xdbff)line.pop_back();
     for(auto& ch:line)if(ch<32||ch==0x2028||ch==0x2029)ch=L' ';
+    if(start)line.insert(0,L"…");
     return line;
 }
 inline std::wstring ShortTime(const Entry& e){
     const auto& t=e.time;
     return t.size()==16&&t[10]==L' '&&t[13]==L':'?t.substr(11):t;
+}
+inline std::wstring Age(const Entry& e,bool en,std::int64_t now){
+    if(e.displayedAt<=0)return ShortTime(e);
+    const auto delta=now-e.displayedAt;
+    if(delta<60)return en?L"Now":L"刚刚";
+    if(delta<3600)return std::to_wstring(delta/60)+(en?L"m ago":L" 分钟前");
+    if(delta<86400)return std::to_wstring(delta/3600)+(en?L"h ago":L" 小时前");
+    if(delta<604800)return std::to_wstring(delta/86400)+(en?L"d ago":L" 天前");
+    return e.time.size()==16?e.time.substr(5,5):ShortTime(e);
+}
+// Use a small cached premultiplied bitmap so the glow is one draw call,
+// including while scrolling or resizing the pane.
+inline std::shared_ptr<const WidgetBitmap> Glow(std::uint32_t color){
+    auto bitmap=std::make_shared<WidgetBitmap>();
+    bitmap->width=128;bitmap->height=80;
+    bitmap->pixels.reserve(128*80);
+    for(int y=0;y<80;++y)for(int x=0;x<128;++x){
+        const auto dx=(x-51.f)/76.f,dy=(y-37.f)/38.f;
+        const float k=std::max(0.f,1-dx*dx-dy*dy);
+        const auto a=static_cast<unsigned>(std::lround(44*k*k));
+        auto channel=[=](int shift){return ((((color>>shift)&255)*a+127)/255)<<shift;};
+        bitmap->pixels.push_back((a<<24)|channel(16)|channel(8)|channel(0));
+    }
+    return bitmap;
 }
 inline void Bell(WidgetCanvas& c,float cx,float a,bool unread){
     constexpr float y=14.f;
@@ -65,15 +123,40 @@ inline void Bell(WidgetCanvas& c,float cx,float a,bool unread){
     if(unread)c.Ellipse({cx+3.5f,y-8.6f,5.4f,5.4f},Blue,1.f);
 }
 
-enum class Kind { All, WeChat, QQ, Unread, ReadAll, Select, Pick, Toggle, Back, Remove, Copy, Open };
+enum class Kind { All, WeChat, QQ, AI, Unread, ReadAll, Select, Pick, Toggle, Back, Remove, Copy, Open, Search, CloseSearch, Split, Fold, More };
 struct Action {WidgetRect box;Kind kind;Id id;};
 struct Group {
     std::vector<const Entry*> items;
     const Entry& Head()const{return *items.front();}
+    std::size_t DetailCount()const{
+        return std::min<std::size_t>(items.size(),Head().icon=="ai"?1:3);
+    }
     bool Contains(Id id)const{return id&&std::any_of(items.begin(),items.end(),[&](auto* e){return e->id==id;});}
 };
 struct Columns {
     Kind filter=Kind::All;
+    std::array<int,3> limits{5,5,5};
+    static constexpr float DefaultShare=.405f;
+    float share=DefaultShare;
+    bool folded=false,searching=false,menu=false;
+    std::wstring query;
+    std::vector<std::wstring> terms;
+    WidgetRect field{};
+    Id latest=0;
+    void Search(std::wstring text){
+        if(query==text)return;
+        query=std::move(text);terms=Terms(query);
+        listScroll=0;menu=false;ResetSelection();
+    }
+    bool Matches(const Entry& e)const{
+        return std::all_of(terms.begin(),terms.end(),[&](const auto& word){
+            return Find(e.title,word)>=0||Find(e.body,word)>=0||Find(e.source,word)>=0||Find(e.app,word)>=0;
+        });
+    }
+    void Resize(float width,float x){
+        const float inner=width-34;
+        share=std::clamp((width-14-x)/inner,.28f,.6f);
+    }
     bool unreadOnly=false;
     Id selected=0;
     float listScroll=0,detailScroll=0,listLimit=0,detailLimit=0,divider=0;
@@ -84,30 +167,54 @@ struct Columns {
     float measuredWidth=0;
     std::vector<float> heights;
     bool InFilter(const Entry& e)const{
-        return filter==Kind::All||(filter==Kind::WeChat&&e.icon=="wechat")||(filter==Kind::QQ&&e.icon=="qq");
+        return filter==Kind::All||(filter==Kind::WeChat&&e.icon=="wechat")||(filter==Kind::QQ&&e.icon=="qq")||(filter==Kind::AI&&e.icon=="ai");
     }
     bool Unread(const Entry& e)const{return Message(e)&&e.id&&!Previous(e)&&!read->count(e.id);}
     bool HasUnread(const Rows& rows)const{
         return std::any_of(rows.begin(),rows.end(),[this](const Entry& e){return Unread(e);});
     }
-    void ResetSelection(){selected=0;detailScroll=detailLimit=0;actions.clear();}
-    void Update(const Rows* rows){
+    void ResetSelection(){menu=false;selected=0;detailScroll=detailLimit=0;actions.clear();}
+    void Update(const Rows* rows,const Rows* previous=nullptr){
         actions.clear();heights.clear();measuredHead=0;
         if(!rows){*this={};return;}
-        const auto gone=[&](Id id){return std::none_of(rows->begin(),rows->end(),[id](const auto& e){return e.id==id;});};
-        for(auto it=read->begin();it!=read->end();){if(gone(*it))it=read->erase(it);else ++it;}
-        if(selected&&gone(selected))ResetSelection();
+        std::unordered_set<Id> present;
+        for(const auto& item:*rows)present.insert(item.id);
+        for(auto it=read->begin();it!=read->end();)if(!present.count(*it))it=read->erase(it);else ++it;
+        const auto first=std::find_if(rows->begin(),rows->end(),[this](const auto& e){return InFilter(e)&&Matches(e);});
+        const Id newest=first==rows->end()?0:first->id;
+        // A richer replacement for a generic alert can keep its original
+        // ID and move to the front, or update an already visible head.
+        bool changed=newest&&(newest>latest||(newest!=latest&&present.count(latest)));
+        if(previous&&newest&&newest==latest){
+            const auto old=std::find_if(previous->begin(),previous->end(),[newest](const auto& e){return e.id==newest;});
+            changed=old!=previous->end()&&(old->title!=first->title||old->body!=first->body);
+        }
+        if(changed){ResetSelection();listScroll=0;}
+        else if(selected&&!present.count(selected))ResetSelection();
+        latest=newest;
+    }
+    using GroupKey=std::tuple<std::string_view,std::wstring_view,std::wstring_view>;
+    static GroupKey Key(const Entry& e){
+        return {e.icon,e.app,e.conversation.empty()?e.title:e.conversation};
     }
     static bool Same(const Entry& a,const Entry& b){
-        return a.id==b.id||(CanGroup(a)&&CanGroup(b)&&a.icon==b.icon&&a.title==b.title);
+        return a.id==b.id||(CanGroup(a)&&CanGroup(b)&&Key(a)==Key(b));
     }
     std::vector<Group> Groups(const Rows& rows)const{
+        // Cap raw entries before search, unread filtering and grouping.
+        const auto cap=filter==Kind::All?rows.size():static_cast<std::size_t>(std::clamp(limits[static_cast<unsigned>(filter)-1],1,15));
         std::vector<Group> groups;
+        std::map<GroupKey,std::size_t> index;
+        std::size_t used=0;
         for(const auto& row:rows){
             if(!InFilter(row))continue;
-            const auto group=std::find_if(groups.begin(),groups.end(),[&](const auto& g){return Same(g.Head(),row);});
-            if(group==groups.end())groups.push_back({{&row}});
-            else group->items.push_back(&row);
+            if(++used>cap)break;
+            if(!Matches(row))continue;
+            if(CanGroup(row)){
+                const auto [it,inserted]=index.try_emplace(Key(row),groups.size());
+                if(!inserted){groups[it->second].items.push_back(&row);continue;}
+            }
+            groups.push_back({{&row}});
         }
         if(unreadOnly)groups.erase(std::remove_if(groups.begin(),groups.end(),[&](const auto& group){
             return !group.Contains(selected)&&!UnreadGroup(group);
@@ -118,9 +225,9 @@ struct Columns {
         return std::any_of(group.items.begin(),group.items.end(),[&](auto* row){return Unread(*row);});
     }
     void Select(const Rows& rows,const Entry& e,bool resetScroll=true){
-        selected=e.id;
+        selected=e.id;menu=false;
         if(resetScroll)detailScroll=0;
-        if(Message(e))for(const auto& item:rows)if(Same(e,item))read->insert(item.id);
+        if(Message(e))for(const auto& g:Groups(rows))if(g.Contains(e.id))for(auto* item:g.items)read->insert(item->id);
     }
     void ToggleGroup(const Rows& rows,const Entry& e){
         bool markRead=false;
@@ -132,9 +239,10 @@ struct Columns {
     }
     void Choose(Kind k,const Rows& rows){
         ResetSelection();listScroll=0;
-        if(k==Kind::ReadAll){for(const auto& row:rows)if(Message(row)&&InFilter(row))read->insert(row.id);unreadOnly=false;}
+        if(k==Kind::ReadAll){for(const auto& g:Groups(rows))for(auto* row:g.items)if(Message(*row))read->insert(row->id);unreadOnly=false;}
         else if(k==Kind::Unread)unreadOnly=!unreadOnly;
         else {filter=k;unreadOnly=false;}
+        const auto groups=Groups(rows);latest=groups.empty()?0:groups.front().Head().id;
     }
     void Scroll(float x,float dy){
         const bool left=x<divider;
@@ -147,19 +255,35 @@ struct Columns {
         actions.push_back({box,kind,id});return hit;
     }
     void Filters(WidgetCanvas& c,float w,float y,float a,int hover,bool en,float slide=0){
-        const float total=en?166.f:146.f;
-        float left=w-total-17;
-        c.Rounded({left,y,total,24},8,White,.06f*a);
-        const std::wstring labels[]={en?L"All":L"全部",en?L"WeChat":L"微信",L"QQ"};
-        for(int i=0;i!=3;++i){
-            const float width=i==1?(en?70.f:50.f):48.f;
+        const float total=en?186.f:164.f;
+        const float x=w-total-44;
+        auto left=x;
+        if(searching||!query.empty()){
+            c.Rounded({left,y,total+30,28},8,White,.12f*a);
+            field={left+9,y+3,total-3,22};
+            Add(field,Kind::Search,0,slide);
+            if(!searching)Label(c,query,field,12,.92f*a);
+            const int hit=Add({left+total+5,y+1,24,26},Kind::CloseSearch,0,slide);
+            const auto mid=left+total+17;
+            for(float d:{-4.f,4.f})c.Line(mid-4,y+14+d,mid+4,y+14-d,White,(hover==hit?1:.64f)*a,1.3f);
+            return;
+        }
+        c.Rounded({left,y,total,28},8,White,.06f*a);
+        const std::wstring labels[]={en?L"All":L"全部",en?L"WeChat":L"微信",L"QQ",L"AI"};
+        for(int i=0;i!=4;++i){
+            const float width=i==1?(en?65.f:43.f):i==3?36.f:i==2?41.f:44.f;
             const auto k=static_cast<Kind>(i);
-            const WidgetRect box{left,y,width,24};
+            const WidgetRect box{left,y,width,28};
             const auto hit=Add(box,k,0,slide);
-            if(filter==k||hit==hover)c.Rounded({left+2,y+2,width-4,20},6,White,(filter==k?.15f:.075f)*a);
-            c.Text(labels[i],box,11.5f,White,(filter==k?.99f:.66f)*a,filter==k?Bold:Normal,Middle);
+            if(filter==k||hit==hover)c.Rounded({left+2,y+2,width-4,24},6,White,(filter==k?.15f:.075f)*a);
+            c.Text(labels[i],box,11.5f,White,(filter==k?.99f:.64f)*a,filter==k?Bold:Normal,Middle);
             left+=width;
         }
+        field={x+9,y+3,total-3,22};
+        const auto hit=Add({left+2,y,28,28},Kind::Search,0,slide);
+        const auto ink=(hover==hit?1.f:.53f)*a;
+        c.AnnularSector(left+15,y+13,4,5.25f,0,360,White,ink);
+        c.Line(left+18,y+16,left+22,y+20,White,ink,1.3f);
     }
     static void Thumb(WidgetCanvas& c,WidgetRect box,float limit,float scroll,float a){
         if(limit<=0||box.height<15)return;
@@ -188,55 +312,85 @@ struct Columns {
         if(alpha<.01f||width<265||height<160)return;
         const bool dual=width>=540;
         const bool detailOnly=!dual&&selected!=0;
-        const bool secondHeader=width<390;
-        const float top=secondHeader?62.f:34.f;
+        const bool secondHeader=width<454;
+        const float top=secondHeader?62.f:40.f;
         if(secondHeader)Filters(c,width,32,alpha,hover,en,slide);
-        const float split=dual?std::clamp(width*.59f,280.f,width-251.f):0;
+        const bool rail=dual&&folded;
+        // Match NoticeColumns' 40.5% default share and 228/170 DIP minima.
+        const float inner=width-34;
+        const float split=dual?width-14-(rail?53.f:std::clamp(inner*share,228.f,inner-170.f)):0;
         divider=detailOnly?width:split;
         const auto groups=Groups(rows);
         const Group* current=nullptr;
         for(const auto& group:groups)if(group.Contains(selected)){current=&group;break;}
-        if(!current&&dual&&!groups.empty())current=&groups.front();
+        if(!current&&dual&&!groups.empty()){
+            current=&groups.front();
+            selected=current->Head().id;
+            for(auto* e:current->items)if(Message(*e))read->insert(e->id);
+        }
+        const auto now=std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
         if(dual){
-            c.Line(split,top+3,split,height-14,White,.12f*alpha,1);
+            const float center=(top+height-14)*.5f;
+            const auto toggle=Add({split-6,center-14,12,28},Kind::Fold,0,slide);
+            const auto grip=rail?-2:Add({split-6,top,12,height-top-14},Kind::Split,0,slide);
+            const bool lit=hover==grip||hover==toggle||rail;
+            c.Line(split,top,split,height-14,White,(lit?.38f:.12f)*alpha,lit?1.6f:1);
+            if(lit){
+                c.Rounded({split-6,center-13,12,26},6,0x222224,alpha);
+                const float sign=rail?-1.f:1.f;
+                for(float d:{-4.f,4.f})c.Line(split-sign*2,center+d,split+sign*2,center,White,.84f*alpha,1.3f);
+            }
             if(current&&Message(current->Head())){
-                const auto tint=current->Head().icon=="qq"?0x298ee1u:0x21978eu;
-                if(c.PushClip({1,top,split-3,height-top-6})){
-                    for(int n=0;n<8;++n){
-                        const float d=static_cast<float>(n)*14;
-                        c.Ellipse({-100+d,top-120+d,530-2*d,380-2*d},tint,.012f*alpha);
-                    }
-                    c.PopClip();
-                }
+                static const auto wechat=Glow(0x21ad83),qq=Glow(0x418ace),ai=Glow(0x8670d4);
+                const auto& key=current->Head().icon;
+                c.ImageBitmap(key=="qq"?qq:key=="ai"?ai:wechat,{1,top-10,split-8,height-top},alpha);
             }
         }
         // Only rows that intersect their viewport are shaped or hit-testable.
         if(!detailOnly){
-            const float left=dual?split+8:12,right=width-13;
+            const float left=dual?split+7:12,right=width-15;
             const float gap=right-left;
-            const float controls=en?144.f:118.f;
+            const float controls=en?108.f:82.f;
             const float rowTop=top+34;
-            std::size_t count=0;
-            for(const auto& g:groups)count+=g.items.size();
-            Label(c,en?L"Notifications":L"通知",{left+7,top,gap-controls-10,29},14,alpha,true);
-            if(gap>(en?313:221)){
-                const auto offset=en?104.f:42.f;
-                const auto suffix=en?L" items":L" 条";
-                Label(c,std::to_wstring(count)+suffix,{left+offset,top,gap-controls-offset,29},10,.59f*alpha);
+            auto seconds=static_cast<std::time_t>(now);
+            std::tm local{};
+            localtime_s(&local,&seconds);
+            local.tm_hour=local.tm_min=local.tm_sec=0;local.tm_isdst=-1;
+            const auto midnight=std::mktime(&local);
+            std::size_t count=0,today=0;
+            for(const auto& g:groups)for(const auto row:g.items){
+                ++count;
+                if(row->displayedAt>=midnight)++today;
             }
-            const WidgetRect unread{right-controls,top+2,controls*.45f,25};
-            const WidgetRect allRead{unread.x+unread.width+3,top+2,controls-unread.width-3,25};
-            const auto unreadHit=Add(unread,Kind::Unread,0,slide);
-            const auto allHit=Add(allRead,Kind::ReadAll,0,slide);
-            if(unreadOnly||hover==unreadHit)c.Rounded(unread,7,Blue,(unreadOnly?.23f:.12f)*alpha);
-            if(hover==allHit)c.Rounded(allRead,7,White,.1f*alpha);
-            c.Text(en?L"Unread":L"未读",unread,11,unreadOnly?0x80c6ff:White,.83f*alpha,Normal,Middle);
-            c.Text(en?L"Read all":L"全部已读",allRead,11,White,.73f*alpha,Normal,Middle);
+            if(!rail){
+                Label(c,en?L"Notifications":L"通知",{left+7,top,gap-controls-8,29},15,alpha,true);
+                const float offset=en?108.f:43.f;
+                if(gap-controls-offset>=40){
+                    auto summary=std::to_wstring(count)+(en?L" items":L" 条");
+                    if(today&&today==count&&gap-controls-offset>=84)
+                        summary=en?std::to_wstring(today)+L" today":L"今天 "+summary;
+                    Label(c,summary,{left+offset,top,gap-controls-offset,29},11.5f,.57f*alpha);
+                }
+                const WidgetRect unread{right-controls,top+2,controls-48,25};
+                const WidgetRect allRead{right-48,top+2,24,25},more{right-24,top+2,24,25};
+                const auto unreadHit=Add(unread,Kind::Unread,0,slide);
+                const auto allHit=Add(allRead,Kind::ReadAll,0,slide);
+                const auto moreHit=Add(more,Kind::More,0,slide);
+                if(unreadOnly||hover==unreadHit)c.Rounded(unread,7,Blue,(unreadOnly?.23f:.12f)*alpha);
+                if(hover==allHit)c.Rounded(allRead,7,White,.1f*alpha);
+                if(hover==moreHit||menu)c.Rounded(more,7,White,.1f*alpha);
+                c.Text(en?L"Unread":L"未读",unread,11,unreadOnly?0x80c6ff:White,.67f*alpha,Normal,Middle);
+                const float x=right-36,y=top+14;
+                c.Line(x-5,y,x-2,y+3,White,.65f*alpha,1.1f);
+                c.Line(x-2,y+3,x+4,y-3,White,.65f*alpha,1.1f);
+                c.Line(x+1,y+3,x+5,y-1,White,.65f*alpha,1.1f);
+                for(const auto dx:{-4.f,0.f,4.f})c.Ellipse({right-13+dx,y-1,2,2},White,.65f*alpha);
+            }else Label(c,std::to_wstring(count),{left,top,gap,29},12,.68f*alpha,true,Middle);
             WidgetRect viewport{left,rowTop,gap,std::max(0.f,height-rowTop-16)};
             listLimit=std::max(0.f,RowStep*static_cast<float>(groups.size())-2-viewport.height);
             listScroll=std::clamp(listScroll,0.f,listLimit);
             if(groups.empty()){
-                c.Text(unreadOnly?(en?L"No unread messages":L"暂无未读消息"):(en?L"No notifications":L"暂无通知"),
+                c.Text(rail?L"—":!terms.empty()?(en?L"No matches":L"没有匹配的通知"):unreadOnly?(en?L"No unread messages":L"暂无未读消息"):(en?L"No notifications":L"暂无通知"),
                        {left,rowTop+viewport.height*.42f,gap,22},12,White,.55f*alpha,Normal,Middle);
             }else if(c.PushClip(viewport)){
                 const auto start=static_cast<std::size_t>(listScroll/RowStep);
@@ -245,19 +399,23 @@ struct Columns {
                     const float y=rowTop+static_cast<float>(i)*RowStep-listScroll;
                     if(y>=bottom)break;
                     const auto& group=groups[i];const auto& e=group.Head();
-                    const WidgetRect row{left,y,gap-(listLimit>0?6.f:0.f),RowStep-2};
+                    const WidgetRect row{left,y,gap-(listLimit>0?9.f:0.f),RowStep};
                     const float y0=std::max(viewport.y,row.y),y1=std::min(bottom,row.y+row.height);
                     if(y1<=y0)continue;
                     const int hit=Add({row.x,y0,row.width,y1-y0},Kind::Select,e.id,slide);
                     if(&group==current||hit==hover)c.Rounded(row,10,White,(&group==current?.135f:.075f)*alpha);
-                    icon(e,row.x+8,y+12,22,alpha);
-                    if(UnreadGroup(group))c.Ellipse({row.x+26,y+9,6,6},Blue,alpha);
-                    const float labelX=row.x+40,span=row.width-49;
-                    const auto meta=(group.items.size()>1?std::to_wstring(group.items.size())+(en?L" · ":L" 条 · "):L"")+ShortTime(e);
-                    const float stamp=std::min(span*.49f,c.MeasureText(meta,10.f)+2);
-                    Label(c,e.title,{labelX,y+3,span-stamp-4,20},12.8f,alpha,true);
-                    Label(c,meta,{labelX+span-stamp,y+3,stamp,20},10,.58f*alpha,false,Right);
-                    Label(c,Preview(e,en),{labelX,y+22,span,20},11.5f,.65f*alpha);
+                    icon(e,row.x+8,y+13,24,alpha);
+                    if(UnreadGroup(group)){
+                        c.Ellipse({row.x+26,y+10,8,8},0,alpha);
+                        c.Ellipse({row.x+27.5f,y+11.5f,5,5},Blue,alpha);
+                    }
+                    if(rail)continue;
+                    const float labelX=row.x+42,span=row.width-50;
+                    const auto meta=(group.items.size()>1?std::to_wstring(group.items.size())+(en?L" · ":L" 条 · "):L"")+Age(e,en,now);
+                    const float stamp=std::min(span*.49f,c.MeasureText(meta,11.f)+2);
+                    Label(c,e.title,{labelX,y+7,span-stamp-4,20},13.f,alpha,true);
+                    Label(c,meta,{labelX+span-stamp,y+7,stamp,20},11,.58f*alpha,false,Right);
+                    Label(c,Preview(e,en,terms),{labelX,y+24,span,20},12.f,.67f*alpha);
                 }
                 c.PopClip();Thumb(c,viewport,listLimit,listScroll,alpha);
             }
@@ -270,12 +428,15 @@ struct Columns {
         }
         const auto& head=current->Head();
         const auto& items=current->items;
-        const auto& identity=head.source;
-        const float left=20,right=divider-17,span=right-left;
-        const float footer=height-45;
-        const bool tight=height<277||secondHeader;
-        const float iconSize=tight?32.f:44.f;
-        const float iconY=top+(tight?23.f:31.f);
+        // Only the detail panel is shortened. Keep the entire group in
+        // the list for counts, search, unread state and retention.
+        const auto shown=current->DetailCount();
+        const auto& identity=head.app.empty()?head.source:head.app;
+        const float left=20,right=divider-20,span=right-left;
+        const float footer=height-47;
+        const bool tight=height<277||secondHeader||shown==3;
+        const float iconSize=tight?32.f:52.f;
+        const float iconY=top+(tight?23.f:38.f);
         float heading=left;
         if(!dual){
             const WidgetRect back{left-5,top-2,28,25};
@@ -285,7 +446,7 @@ struct Columns {
             heading+=24;
         }
         const bool hasUnread=UnreadGroup(*current);
-        Label(c,items.size()>1?std::to_wstring(items.size())+(en?L" messages":L" 条消息"):
+        Label(c,shown>1?(items.size()>shown?(en?L"Latest ":L"最近 "):L"")+std::to_wstring(shown)+(en?L" messages":L" 条消息"):
             en?L"Latest":L"最新",{heading,top,span*.45f,21},11,.68f*alpha,true);
         if(Message(head)&&!Previous(head)){
             const WidgetRect toggle{right-(en?95.f:73.f),top-1,en?95.f:73.f,23};
@@ -295,32 +456,33 @@ struct Columns {
                    toggle,10.8f,White,.67f*alpha,Normal,Right);
         }else Label(c,L"Windows",{right-79,top,79,21},11,.52f*alpha,false,Right);
         icon(head,left,iconY,iconSize,alpha);
-        const float textX=left+iconSize+12;
-        Label(c,identity+L"  ·  "+head.time,{textX,iconY-2,right-textX,17},10.7f,.65f*alpha);
-        Label(c,head.title,{textX,iconY+13,right-textX,iconSize-10},tight?14.f:17.5f,alpha,true);
-        const float y0=iconY+iconSize+(tight?7.f:12.f);
+        const float textX=left+iconSize+20;
+        Label(c,identity+L" · "+Age(head,en,now),{textX,iconY+(tight?-2.f:4.f),right-textX,17},12.f,.61f*alpha);
+        Label(c,head.title,{textX,iconY+(tight?13.f:21.f),right-textX,tight?22.f:29.f},tight?14.f:20.f,alpha,true);
+        const float y0=iconY+iconSize+(tight?7.f:19.f);
         const WidgetRect box{left,y0,span,std::max(1.f,footer-y0-10)};
         const float textWidth=span-14;
-        const bool group=items.size()>1;
+        const bool group=shown>1;
         float total=0;
         // On repeated paints, scroll and hover do not need fresh DirectWrite
         // layouts. Update() invalidates measurements before replacing the rows.
-        if(measuredHead!=head.id||measuredWidth!=textWidth||heights.size()!=items.size()){
+        if(measuredHead!=head.id||measuredWidth!=textWidth||heights.size()!=shown){
             measuredHead=head.id;measuredWidth=textWidth;heights.clear();
-            for(const auto* entry:items){
+            for(std::size_t i=0;i<shown;++i){
+                const auto* entry=items[i];
                 const auto& line=entry->body.empty()?entry->title:entry->body;
-                heights.push_back(std::max(19.f,c.MeasureWrappedText(line,textWidth,13.f)));
+                heights.push_back(std::max(19.f,c.MeasureWrappedText(line,textWidth,14.f)));
             }
         }
         for(const auto size:heights)total+=size+(group?30.f:0.f);
         detailLimit=std::max(0.f,total-box.height);
         detailScroll=std::clamp(detailScroll,0.f,detailLimit);
         const Entry* active=&head;
-        for(const auto* item:items)if(item->id==selected)active=item;
+        for(std::size_t i=0;i<shown;++i)if(items[i]->id==selected)active=items[i];
         if(c.PushClip(box)){
             float y=y0-detailScroll;
             const float bottom=y0+box.height;
-            for(std::size_t i=0;i<items.size();++i){
+            for(std::size_t i=0;i<shown;++i){
                 const auto& entry=*items[i];
                 const auto end=y+heights[i]+(group?30.f:0.f);
                 if(y>=bottom)break;
@@ -334,7 +496,7 @@ struct Columns {
                         Label(c,entry.time,{left+5,y+1,textWidth,16},10,.56f*alpha);
                     }
                     const auto& body=entry.body.empty()?entry.title:entry.body;
-                    c.WrappedText(body,{left+(group?5.f:0.f),y+(group?19.f:0.f),textWidth,heights[i]},13.f,
+                    c.WrappedText(body,{left+(group?5.f:0.f),y+(group?19.f:0.f),textWidth,heights[i]},14.f,
                                   White,(!Message(entry)||HasText(entry)?.94f:.59f)*alpha);
                 }
                 y=end;
@@ -342,17 +504,17 @@ struct Columns {
             c.PopClip();Thumb(c,box,detailLimit,detailScroll,alpha);
         }
         auto action=[&](Kind kind,float x,bool enabled){
-            const WidgetRect b{x,footer,30,30};
+            const WidgetRect b{x,footer,32,32};
             const auto hit=enabled?Add(b,kind,active->id,slide):-2;
-            c.Rounded(b,15,White,(hover==hit?.17f:.07f)*alpha);
-            Symbol(c,kind,x+15,footer+15,(enabled?.91f:.3f)*alpha,enabled&&copied==hit);
+            c.Rounded(b,16,White,(hover==hit?.17f:.07f)*alpha);
+            Symbol(c,kind,x+16,footer+16,(enabled?.91f:.3f)*alpha,enabled&&copied==hit);
         };
         action(Kind::Remove,left,allowDelete);
-        action(Kind::Copy,left+38,HasText(*active));
-        if(allowOpen){
-            const WidgetRect open{right-91,footer,91,30};
+        action(Kind::Copy,left+40,HasText(*active));
+        if(allowOpen&&active->icon!="ai"){
+            const WidgetRect open{right-82,footer,82,32};
             const auto hit=Add(open,Kind::Open,active->id,slide);
-            c.Rounded(open,15,White,(hover==hit?.82f:.98f)*alpha);
+            c.Rounded(open,16,White,(hover==hit?.82f:.98f)*alpha);
             c.Text(Message(*active)?(en?L"Open app":L"打开应用"):(en?L"Open":L"打开"),
                    open,12,0x101217,alpha,Bold,Middle);
         }

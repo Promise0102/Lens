@@ -1,6 +1,7 @@
 #include "apps/shell/pomodoro_session.h"
 #include "apps/shell/picker_graphics.h"
 #include "apps/shell/widget_shell.h"
+#include "platform/windows/widget_ui/window_layer_policy.h"
 #include "platform/windows/material/glass_scope.h"
 #include "platform/windows/pomodoro/pomodoro_view.h"
 #include "platform/windows/widget_ui/LumeWidgetColorPicker.h"
@@ -91,8 +92,15 @@ struct PomodoroSession::Impl{
         ports.square=[this]{return PomodoroIsSquare(stored.look.style);};
         ports.interactiveAt=[this](float x,float y){return At(x,y)!=PomodoroControl::None;};
         ports.event=[this](HWND hwnd,UINT message,WPARAM w,LPARAM l){return Event(hwnd,message,w,l);};
+        // Keep completions and sound live, but skip sub-second animation ticks behind other windows.
+        ports.visible=[this](bool visible){
+            if(const HWND hwnd=shell.Handle())SetTimer(hwnd,kTick,visible?250:1000,nullptr);
+        };
         ports.running=[this](bool on){
-            if(const HWND hwnd=shell.Handle()){if(on)SetTimer(hwnd,kTick,250,nullptr);else KillTimer(hwnd,kTick);}
+            if(const HWND hwnd=shell.Handle()){
+                if(on)SetTimer(hwnd,kTick,platform::windows::window_layer::ContentVisible(hwnd)?250:1000,nullptr);
+                else KillTimer(hwnd,kTick);
+            }
             // Hidden: the timer stops where it is rather than running unseen.
             if(!on&&timer.State().running){timer.Pause(now());}
         };

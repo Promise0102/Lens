@@ -44,10 +44,9 @@
 ## 资产和时钟
 
 - 官方首页封面来自原版 `wallpaper-library/manifest.json` 的 `carouselCoverOrder`，卡片缩略图和首页/详情高分辨率封面分别使用 `thumbnailUrl` 与 `heroThumbnailUrl`；旧目录或缓存缺少扩展字段时按实际目录顺序回退，不打包内置壁纸图片。
-- `assets/black-texture.webp` 来自 `panel/assets/mod-covers/black-texture.webp`，保留原始二进制。
-- 六个字体来自 `src/vscode-windhawk/widget-skins/{Welfare,Mond,Inside Dream}/@Resources/Fonts/`：GeosansLight、Ruthligos、Anurati、Quicksand、Allura、Futurist Fixed-width。原来源说明复制到 `assets/sources/`。
-- 时钟预览依据各皮肤 `Clock/Clock.ini` 和 `@Resources/Variables.inc`：Welfare中心x180，星期y0/70pt、时间y50/40pt、日期y105/20pt；Mond比例1.06，中心x340×1.06，星期0/40pt×1.06、日期75×1.06/14pt×1.06、时间120×1.06/14pt×1.06；Inside Dream比例.2，中心x1300×.2，星期0/480pt×.2、日期800×.2/60pt×.2、12小时时间910×.2/80pt×.2。
-- 原生时钟通过 DirectWrite 私有字体集合加载六份字体；D2D/WIC 绘制透明位图，不依赖字体系统安装。生产设置页已移除新增的折叠预览，恢复旧版控件顺序。保留的浏览器预览工具仅用于历史测试。
+- 黑色纹理、音乐森林背景、时光封面和预览封面由 Lens 的 tools/render-lens-art.py 在本地绘制。
+- 桌面时钟使用 Lens 新布局及 Windows 系统字体，旧配置的样式键保留。详见 platform/windows/clock/SOURCES.md。
+- Lens 标志及通知注册图标由 tools/render-lumadesk-identity.mjs 从 packaging/LumaDesk.svg 生成。
 
 ## 首批范围与后续接入
 

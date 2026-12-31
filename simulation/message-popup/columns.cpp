@@ -9,6 +9,9 @@
 namespace lume::platform::windows::player_icon {
 Bitmap SyntheticBadge(const std::wstring&){return {};}
 }
+namespace lume::platform::windows {
+IslandBatteries ReadIslandBatteries(){return {};}
+}
 using namespace lume::platform::windows;
 namespace {
 using Frame=IslandWindow::Impl;
@@ -30,7 +33,7 @@ void Test(const Path& output){
     p.deleteHistoryEntry=[](Id){throw std::runtime_error("unexpected delete");};
     p.openHistoryEntry=[](Id)->bool{throw std::runtime_error("unexpected activation");};
     const auto append=[&](Id id,const char* kind,const wchar_t* sender,const wchar_t* body,const wchar_t* stamp){
-        rows->push_back({std::string(kind)=="wechat"?L"微信":std::string(kind)=="qq"?L"QQ":L"待办",
+        rows->push_back({std::string(kind)=="wechat"?L"微信":std::string(kind)=="qq"?L"QQ":std::string(kind)=="ai"?L"AI 消息":L"待办",
                          sender,body,stamp,false,id,kind});
     };
     append(1,"wechat",L"周末徒步小队",L"明早八点在南门集合，沿湖边走到观景台。\n记得带水和轻便的雨衣，山顶可能有风。",L"2026-12-30 15:04");
@@ -42,6 +45,8 @@ void Test(const Path& output){
     append(7,"todo",L"整理出行清单",L"检查雨具和随身物品。",L"2026-12-30 14:30");
     append(8,"wechat",L"收到一条新消息",L"已关闭消息预览",L"2026-12-30 13:15");
     append(9,"wechat",L"收到一条新消息",L"上次会话的正文未保留",L"2026-12-29 21:34");
+    const auto now=std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    for(std::size_t i=0;i<rows->size();++i)(*rows)[i].displayedAt=now-(1+static_cast<long long>(i)*2)*60;
     p.inbox.Update(rows.get());p.inbox.Select(*rows,rows->front());
     Check(p.inbox.Groups(*rows).size()==7,"group by sender and app, excluding privacy notices");
     Check(!p.inbox.Unread(rows->at(3))&&p.inbox.Unread(rows->at(4))&&!p.inbox.Unread(rows->at(8)),"memory read state");
@@ -54,25 +59,103 @@ void Test(const Path& output){
         for(const auto& a:p.inbox.actions)Check(a.box.x>=0&&a.box.y>=0&&a.box.x+a.box.width<=w&&a.box.y+a.box.height<=h,"bounded action");
         WidgetBitmap out;Check(c.Finish(out),"pixels");Save(out,output/file);
     };
-    draw(720,L"columns.png");
+    draw(760,L"columns.png");
     Check(p.inbox.listLimit>0,"list scroll");
     p.inbox.Scroll(600,40000);Check(p.inbox.listScroll==p.inbox.listLimit,"list end");
     p.inbox.Choose(Kind::QQ,*rows);Check(p.inbox.Groups(*rows).size()==2,"QQ filter");
-    draw(720,L"columns-qq.png");
+    draw(760,L"columns-qq.png");
     p.inbox.Choose(Kind::WeChat,*rows);draw(340,L"columns-compact.png");
     p.inbox.Select(*rows,rows->front());draw(340,L"columns-compact-detail.png");
-    p.inbox.Select(*rows,rows->at(8));draw(720,L"columns-hidden.png");
+    p.inbox.Select(*rows,rows->at(8));draw(760,L"columns-hidden.png");
     for(const auto& a:p.inbox.actions)Check(a.kind!=Kind::Copy,"no copying hidden text");
     notice_columns::Columns second;second.read=p.inbox.read;
     p.inbox.Choose(Kind::ReadAll,*rows);
-    Check(second.Unread(rows->at(1))&&!second.Unread(rows->at(2)),"filtered read state shared across monitors");
+    Check(second.Unread(rows->at(4))&&!second.Unread(rows->at(2)),"filtered read state shared across monitors");
     p.inbox.Choose(Kind::All,*rows);
     p.inbox.Choose(Kind::ReadAll,*rows);Check(!p.inbox.HasUnread(*rows),"read all");
-    p.inbox.Choose(Kind::Unread,*rows);draw(720,L"columns-empty.png");
+    p.inbox.Choose(Kind::Unread,*rows);draw(760,L"columns-empty.png");
     Check(p.inbox.Groups(*rows).empty(),"unread only");
     p.inbox.Choose(Kind::All,*rows);p.inbox.Select(*rows,rows->at(2));
-    rows->at(2).body.assign(800,L'测');p.inbox.Update(rows.get());draw(720,L"columns-long.png");
+    rows->at(2).body.assign(800,L'测');p.inbox.Update(rows.get());draw(760,L"columns-long.png");
     p.inbox.Scroll(170,90000);Check(p.inbox.detailLimit>0&&p.inbox.detailScroll==p.inbox.detailLimit,"detail end");
+    append(10,"ai",L"Codex",L"任务已完成",L"2026-12-30 15:10");
+    append(11,"ai",L"Claude",L"等待确认",L"2026-12-30 15:11");
+    rows->at(9).app=L"Codex";rows->at(10).app=L"Claude";
+    p.inbox.Update(rows.get());p.inbox.Choose(Kind::AI,*rows);
+    Check(p.inbox.Groups(*rows).size()==2,"only AI in the AI filter");
+    p.inbox.Select(*rows,rows->at(9));draw(760,L"columns-ai.png");
+    for(const auto& a:p.inbox.actions)Check(a.kind!=Kind::Open,"AI never opens an unverified app");
+    rows->at(9).conversation=L"thread-a";
+    rows->at(10).conversation=L"thread-a";
+    rows->insert(rows->begin(),{L"AI 消息",L"设置页已更新",L"通知设置已分栏，支持独立设置微信、QQ 和 AI 的条数。\n已通过界面测试。",
+        L"2026-12-30 15:12",false,12,"ai",L"thread-a",now-60,L"Codex"});
+    p.inbox.Update(rows.get());draw(760,L"columns-session.png");
+    auto groups=p.inbox.Groups(*rows);
+    Check(p.inbox.selected==12&&groups.size()==2&&groups.front().items.size()==2,"latest selected, stable AI thread per app");
+    Check(p.inbox.heights.size()==1&&groups.front().DetailCount()==1,"only latest AI detail");
+    p.inbox.Search(L"coDEX  测试");draw(760,L"columns-search.png");
+    Check(p.inbox.Groups(*rows).size()==1&&p.inbox.Groups(*rows)[0].items.size()==1,"case insensitive AND across fields");
+    p.inbox.Search({});p.inbox.Select(*rows,rows->back());
+    const auto previous=*rows;
+    rows->front().body=L"补齐的正文。";p.inbox.Update(rows.get(),&previous);
+    p.inbox.folded=true;draw(760,L"columns-folded.png");
+    Check(p.inbox.selected==12,"refresh selected when replacing a shell alert");
+    p.inbox.folded=false;p.inbox.Resize(760,10);draw(760,L"columns-resized.png");
+    Check(p.inbox.share==.6f,"clamp resize");
+    Columns capacity;Rows many;
+    for(int n=0;n<18;++n)for(const auto src:{"wechat","qq","ai"}){
+        many.push_back({L"来源",L"项目 "+std::to_wstring(n),L"正文",L"15:04",false,many.size()+1,src});
+    }
+    many.push_back({L"待办",L"整理材料",L"会议记录",L"15:03",false,56,"todo"});
+    for(const auto kind:{Kind::WeChat,Kind::QQ,Kind::AI}){
+        capacity.Choose(kind,many);Check(capacity.Groups(many).size()==5,"default five per source");
+    }
+    capacity.limits={0,10,50};
+    capacity.Choose(Kind::WeChat,many);Check(capacity.Groups(many).size()==1,"minimum one");
+    capacity.Choose(Kind::QQ,many);Check(capacity.Groups(many).size()==10,"QQ independent");
+    capacity.Choose(Kind::AI,many);Check(capacity.Groups(many).size()==15,"upper limit");
+    capacity.Choose(Kind::All,many);Check(capacity.Groups(many).size()==55,"all has no extra cap");
+    for(const auto source:{"wechat","qq","ai"}){
+        rows->clear();p.inbox.Choose(Kind::All,*rows);
+        for(int i=0;i<5;++i){
+            append(51-i,source,"ai"==std::string(source)?L"Codex":L"项目讨论组",
+                i==0?L"最新消息":i==1?L"第二条":i==2?L"第三条":L"更早的消息",L"15:04");
+            if(rows->back().icon=="ai")rows->back().app=L"Codex";
+        }
+        p.inbox.Update(rows.get());
+        draw(760,std::string(source)=="ai"?L"columns-latest.png":L"columns-three.png");
+        const auto list=p.inbox.Groups(*rows);
+        Check(list.size()==1&&list.front().items.size()==5,"detail does not change retention");
+        Check(p.inbox.heights.size()==(std::string(source)=="ai"?1u:3u),"one AI or three chat details");
+        Check(p.inbox.selected==51,"newest row action target");
+        Check(p.inbox.detailLimit==0,"all short details fit without scrolling");
+    }
+    rows->clear();p.inbox.Choose(Kind::AI,*rows);
+    std::set<const WidgetBitmap*> brands;
+    for(const auto app:{L"Codex",L"Claude",L"ChatGPT",L"Cursor",L"Gemini"}){
+        auto logo=p.notificationIcons.Load("ai",app);
+        Check(logo&&logo->width<=256&&logo->height<=256&&brands.insert(logo.get()).second,"unique bounded AI icons");
+        Check(p.notificationIcons.Load("ai",app)==logo,"cached icon");
+        auto num=static_cast<Id>(rows->size());
+        rows->push_back({L"AI 消息",std::wstring(app)+L" · "+(num==1?L"需要你选择":L"任务已完成"),
+            num==1?L"请确认导出格式。":L"已完成界面检查，当前没有待处理的问题。",L"15:04",false,20+num,"ai",{},
+            now-static_cast<std::int64_t>(num)*120,app});
+    }
+    Check(!p.notificationIcons.Load("ai",L"")&&!p.notificationIcons.Load("ai",L"Codex.exe")&&
+          !p.notificationIcons.Load("ai",L"../qq")&&!p.notificationIcons.Load("ai",L"ChatGPT · 标题"),"no guess from text or path");
+    p.inbox.share=Columns::DefaultShare;p.inbox.Update(rows.get());draw(760,L"columns-apps.png");
+    p.notice.emplace();p.notice->transient=true;p.notice->coalesceKey="ai";
+    p.notice->time=rows->front().title;p.notice->title=rows->front().body;
+    p.notice->icon=p.notificationIcons.Load("ai",rows->front().app);
+    const auto popup=[&](bool detail,const wchar_t* name){
+        auto& c=*p.canvas;
+        const float w=detail?404.f:384.f,h=detail?208.f:112.f;
+        Check(c.Begin(w,h,192),"popup canvas");c.Rounded({0,0,w,h},26,0x000000);
+        if(detail)p.NotificationDetailView(w,h,1);else p.MessageView(w,h,1);
+        WidgetBitmap out;Check(c.Finish(out),"popup pixels");Save(out,output/name);
+    };
+    popup(false,L"columns-popup.png");popup(true,L"columns-popup-detail.png");
+    p.notice.reset();
     p.inbox.Update(nullptr);Check(!p.inbox.selected&&p.inbox.read->empty()&&p.inbox.actions.empty(),"purge transient state");
 }
 }

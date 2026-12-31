@@ -407,7 +407,7 @@ struct NotesPageWindow::State : std::enable_shared_from_this<State> {
             });
         view->add_NewWindowRequested(windows.Get(), &token);
         Layout();
-        controller->put_IsVisible(TRUE);
+        controller->put_IsVisible(!Compact() || options.edit || window_layer::ContentVisible(hwnd));
         const auto url = std::wstring(kPageUrl) + (Compact() ? L"#sticky=" + std::wstring(options.noteId.begin(), options.noteId.end()) + (options.edit ? L"&edit=1" : L"") : L"");
         if (FAILED(view->Navigate(url.c_str())))
             Fail();
@@ -508,6 +508,11 @@ struct NotesPageWindow::State : std::enable_shared_from_this<State> {
         if (!raw)
             return DefWindowProcW(hwnd, message, wparam, lparam);
         const auto self = raw->shared_from_this();
+        if (message == window_layer::ContentVisibilityMessage()) {
+            if (self->controller && self->Compact() && !self->options.edit)
+                self->controller->put_IsVisible(window_layer::ContentVisible(hwnd));
+            return 0;
+        }
         if (message == desktop_level::Message()) {
             // Only resting sticky notes live at desktop level; never push down
             // the full page or a note being edited.
@@ -585,7 +590,8 @@ struct NotesPageWindow::State : std::enable_shared_from_this<State> {
             return 0;
         case WM_SIZE:
             if (self->controller)
-                self->controller->put_IsVisible(wparam != SIZE_MINIMIZED);
+                self->controller->put_IsVisible(wparam != SIZE_MINIMIZED &&
+                    (!self->Compact() || self->options.edit || window_layer::ContentVisible(hwnd)));
             self->Layout();
             self->UpdateMaterial();
             return 0;

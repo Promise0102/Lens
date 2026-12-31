@@ -45,4 +45,9 @@ await writeFile(join(base,'packaging/Lume-Prism.ico'),Buffer.concat([header,...p
 await writeFile(join(base,'ui/assets/lume-prism.png'),await png(svg,128));
 await writeFile(join(assets,'lume-mark-white.svg'),white);
 await writeFile(join(assets,'lume-mark-white.png'),await png(white,256));
-console.log('LumaDesk icon, '+sizes.length+' sizes and native island mark compiled.');
+// The original notification key is kept for compatibility with saved settings.
+await writeFile(join(base,'ui/assets/notifications/lume.png'),await png(svg,256));
+for(const [name,size] of [['Square44x44Logo',44],['Square150x150Logo',150],['StoreLogo',50]]){
+  await writeFile(join(base,'packaging/notification-identity/Assets',name+'.png'),await png(svg,size));
+}
+console.log('Lens icon, notification tiles and native island mark compiled.');

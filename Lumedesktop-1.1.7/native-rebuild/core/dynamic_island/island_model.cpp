@@ -25,14 +25,18 @@ std::vector<WordRange> TimedWordRanges(const LyricCue& cue,double lineEnd){
     if(cursor!=cue.text.size())return {};
     return result;
 }
-LyricLine CurrentLyric(const Media& media,double playhead) {
+LyricLine CurrentLyric(const Media& media,double playhead,double previousStart) {
     if(!media.available)return {};
     if(!media.liveLyric.empty())return {media.liveLyric,media.liveLyricNext,0,0,true};
     if(!media.lyrics||!std::isfinite(playhead)||
        !(media.positionKnown||(media.app.empty()&&media.duration>0)))return {};
     const double position=playhead+std::clamp(media.lyricOffsetMs,-3000,3000)/1000.;
+    // Adapted from BrimDeck.Core/Lyrics.cs LyricHold (Apache-2.0).
+    // A coarse player report can land just before a line already on screen.
+    const bool hold=media.playing&&playhead>0&&previousStart>=0&&
+                    position<previousStart&&position>previousStart-LyricStepBack;
     const auto& cues=*media.lyrics;
-    const auto next=std::upper_bound(cues.begin(),cues.end(),position,
+    const auto next=std::upper_bound(cues.begin(),cues.end(),hold?previousStart:position,
         [](double t,const LyricCue& cue){return t<cue.start;});
     if(next==cues.begin())return {};
     const auto& cue=*(next-1);
@@ -41,7 +45,7 @@ LyricLine CurrentLyric(const Media& media,double playhead) {
     if(position>end+3.)return {};
     return {cue.text,next==cues.end()?std::wstring_view{}:std::wstring_view(next->text),cue.start,end,false,&cue};
 }
-void Model::Update(Media media) {
+bool Model::Update(Media media) {
     media.title.resize(std::min<std::size_t>(media.title.size(), 512));
     media.artist.resize(std::min<std::size_t>(media.artist.size(), 512));
     if (!media.available || media.id.empty() || media.id.size()>1024 || !media.session) media = {};
@@ -65,7 +69,16 @@ void Model::Update(Media media) {
     media.energy = std::isfinite(media.energy) ? std::clamp(media.energy, 0.0f, 1.0f) : 0.0f;
     for (auto& value : media.spectrum)
         value = std::isfinite(value) ? std::clamp(value, 0.0f, 1.0f) : 0.0f;
+    // Compare in place after normalization. Avoid copying the previous cover
+    // and skip the byte comparison altogether when a cheaper field changed.
+    const auto& old=media_;
+    const bool changed=old.session!=media.session||old.id!=media.id||old.playing!=media.playing||
+        old.available!=media.available||old.duration!=media.duration||
+        static_cast<std::uint64_t>(old.position)!=static_cast<std::uint64_t>(media.position)||
+        old.title!=media.title||old.artist!=media.artist||old.energy!=media.energy||
+        old.spectrum!=media.spectrum||LyricSettingsChanged(old,media)||old.artwork!=media.artwork;
     media_ = std::move(media);
+    return changed;
 }
 void Model::StartFocus(std::uint64_t now) {
     deadline_ = now + 25ULL * 60 * 1000;

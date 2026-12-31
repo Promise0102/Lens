@@ -87,6 +87,7 @@ Json Execute(auth::Provider provider,std::string_view action,const Json& args,co
         args.size()==2&&args.at("query").is_string()&&args.at("limit")==10);
     ++searches;
     std::string q=args.at("query").get<std::string>();
+    if(q=="no-artist")return Json{{"tracks",Json::array({Item("netease:102",q)})}};
     const auto cut=q.rfind(" fixture");
     Guard(cut!=q.npos&&cut+8==q.size());q.resize(cut);
     if(q=="offline")throw std::runtime_error("fixture offline");
@@ -94,6 +95,9 @@ Json Execute(auth::Provider provider,std::string_view action,const Json& args,co
         slowSearch=true;UntilCancelled(cancelled,cancelledSearch);
     }
     if(q=="missing")return Json{{"tracks",Json::array({Item("netease:199",q+" (live)"),Item("netease:198",q,"someone-else")})}};
+    if(q=="backup")return Json{{"tracks",Json::array({
+        Item("netease:107",q),Item("107",q),Item("netease:102",q,"fixture",151)
+    })}};
     const auto id=q=="plain"?"102":q=="delayed"?"104":q=="status"?"105":q=="empty"?"107":"101";
     auto exact=Item(std::string("netease:")+id,q);
     if(q=="thumb"||q=="already")exact["artwork"]="https://p1.music.126.net/demo.png?unwanted=parameter";
@@ -107,6 +111,41 @@ Json Execute(auth::Provider provider,std::string_view action,const Json& args,co
 }
 namespace {
 using namespace mock;
+void EnhancedLrc(){
+    using namespace lume;
+    const auto parsed=music::ParseLrc(
+        u8"[00:01]P:<00:01>测试<00:01.50><00:01.70>样本<00:02>\n"
+        "[00:03]\n[00:05]sample <x>\n[00:06]\n[00:11]last\n[00:12]\n[OFFSET:+250]\n",15);
+    Check(parsed.lines.size()==6&&music::ValidateLyrics(parsed.lines),"enhanced LRC timing is valid");
+    const auto cues=shell::LyricCuesOf(parsed.lines);
+    Check(cues&&cues->size()==5&&cues->at(1).text==L"sample <x>"&&cues->at(2).text.empty()&&
+          cues->back().text.empty(),"short gaps filtered, long gaps, final blank and literal brackets retained");
+    const auto& line=cues->front();
+    Check(line.start==1.25&&line.end==5.25&&line.text==L"P:测试样本"&&line.words.size()==2&&
+          line.words[0].text==L"P:测试"&&line.words[0].start==1.25&&line.words[0].end==1.75&&
+          line.words[1].start==1.95&&line.words[1].end==2.25&&
+          dynamic_island::TimedWordRanges(line,line.end).size()==2,"word offset, prefix and explicit end boundaries");
+    const auto bad=music::ParseLrc("[00:01]\n[00:01]<00:03>x<00:02>y\n[00:04]z",8);
+    Check(bad.lines.size()==2&&bad.lines.front().fullText=="xy"&&bad.lines.front().words.empty()&&
+          music::ValidateLyrics(bad.lines),"bad words fall back to text and a blank cannot mask a valid row");
+    Check(!shell::LyricCuesOf(music::ParseLrc("[00:01]\n[00:02]\n",5).lines),"blank file does not block online fallback");
+}
+void RecordingFit(){
+    using namespace lume;
+    const shell::Request duet{"fixture",L"測試標題",L"藝人A Feat. 藝人B",150,1};
+    const auto fit=[&](double duration){
+        return shell::Match(Json{{"tracks",Json::array({
+            Item("netease:101",u8"测试标题",u8"艺人B / 艺人A",duration)
+        })}},duet);
+    };
+    const shell::Request noArtist{"fixture",L"demo",L"",150,1};
+    Json unknown{{"tracks",Json::array({Item("netease:102","demo","one",150)})}};
+    Check(shell::Match(unknown,noArtist).has_value(),"artist omitted with matching duration");
+    unknown["tracks"].push_back(Item("netease:101","demo","two",151));
+    Check(!shell::Match(unknown,noArtist),"ambiguous artistless track rejected");
+    Check(fit(152).has_value()&&!fit(152.1).has_value(),"script, featured artist and recording length");
+    Check(shell::SearchArtists(duet.artist)==L"藝人A 藝人B","do not send feat. as an artist");
+}
 void Parsing(){
     using namespace lume;
     const auto result=shell::ypm::Parse(Timed(),150);
@@ -122,6 +161,12 @@ void Parsing(){
     const auto fallback=shell::ypm::Parse(plain,150);
     Check(fallback.lines.size()==2&&fallback.lines.front().fullText=="sample 01"&&
           fallback.lines.front().words.empty(),"bad YRC falls back to line timing without invented words");
+    auto legacy=Plain();
+    legacy["klyric"]={{"lyric","[00:01]intro\n[3000,1000](3000,1000,0)word\n[00:03]duplicate\n[00:05]end"}};
+    const auto mixed=shell::ypm::Parse(legacy,150);
+    Check(mixed.lines.size()==3&&mixed.lines[0].fullText=="intro"&&mixed.lines[0].endTime==3&&
+          mixed.lines[1].fullText=="word"&&mixed.lines[1].words.size()==1&&mixed.lines[2].fullText=="end"&&
+          music::ValidateLyrics(mixed.lines),"legacy mixed YRC keeps ordinary rows and prefers exact word times");
     for(const auto* flag:{"nolyric","uncollected","pureMusic"}){
         auto none=Timed();none[flag]=true;
         Check(shell::ypm::Parse(none,150).lines.empty(),"unavailable flags");
@@ -152,7 +197,9 @@ void Requests(){
         auto bad=Sample(name);
         Check(std::string_view(client.Apply(bad))=="waiting"&&!bad.lyrics,"do not query file or invalid metadata");
     }
-    for(const auto& artist:std::vector<std::wstring>{L"",L" / / ",L",，、&;",L"\tunknown",L"C:\\artist",
+    auto unnamed=Sample(L"skip");unnamed.artist.clear();unnamed.duration=0;
+    Check(std::string_view(client.Apply(unnamed))=="waiting","no artist and no duration");
+    for(const auto& artist:std::vector<std::wstring>{L" / / ",L",，、&;",L"\tunknown",L"C:\\artist",
                                                     std::wstring(L"A\0B",3),std::wstring(221,L'x')}){
         auto invalid=Sample(L"skip");invalid.artist=artist;
         Check(std::string_view(client.Apply(invalid))=="waiting"&&!invalid.lyrics,"invalid artist blocked");
@@ -221,12 +268,41 @@ void Requests(){
     for(int i=0;i<14;++i){auto item=Sample(std::to_wstring(i));WaitStatus(client,item,"online");}
     WaitStatus(client,song,"online");
     Check(searches==old+15,"bounded cache evicts oldest track");
+    const auto beforeBackup=captions.load();
+    auto backup=Sample(L"backup");
+    WaitStatus(client,backup,"online");
+    Check(captions==beforeBackup+2&&backup.lyrics&&backup.lyrics->front().text==L"sample 01"&&
+          client.Duration()==151,"no lyrics on first release tries one other verified ID");
     client.Clear();
+    auto titleOnly=Sample(L"no-artist");titleOnly.artist.clear();
+    WaitStatus(client,titleOnly,"online");
+    Check(titleOnly.lyrics&&titleOnly.lyrics->front().text==L"sample 01","title and duration through mock transport");
+    auto thumbnail=[](std::string type,std::string bytes){
+        return lume::shell::ypm::RequestCover("https://p1.music.126.net/demo.jpg",[]{return false;},
+            [&](const auto&,const auto&){
+                lume::music::auth::HttpResponse r;r.status=200;r.contentType=type;r.body=bytes;return r;
+            });
+    };
+    Check(thumbnail("image/jpg",Bytes())=="data:image/png;base64,"+pixel,"CDN: PNG bytes under image/jpg");
+    Check(thumbnail("image/jpeg",Bytes())=="data:image/png;base64,"+pixel,"normalize data URI format");
+    Check(thumbnail("image/jpg","broken").empty()&&thumbnail("text/html",Bytes()).empty(),"reject non-images");
     Check(forbidden==0,"no other service or unexpected parameters");
 }
 }
-int main(){
-    try{Parsing();Requests();}
+int main(int argc,char** argv){
+    if(argc==2&&std::string_view(argv[1])=="--brim"){
+        using lume::platform::windows::InvokeBrim;
+        if(!InvokeBrim({{"op","musicTest"}}).value("ok",false))return 2;
+        auto parsed=InvokeBrim({{"op","parse"},{"durationMs",18000},
+            {"text","[00:01.00]<00:01.00>测试<00:02.00>行\n[00:05.00]下一行"}});
+        auto lines=lume::shell::BrimLines(parsed,18);
+        auto cues=lume::shell::LyricCuesOf(lines);
+        if(!cues||cues->size()!=2||cues->front().text!=L"测试行"||cues->front().words.size()!=2||
+            cues->front().words[1].start!=2||cues->back().start!=5)return 3;
+        std::cout<<"PASS: BrimDeck C# playback and mocked HTTP, timed words across the native bridge.\n";
+        return 0;
+    }
+    try{EnhancedLrc();RecordingFit();Parsing();Requests();}
     catch(const std::exception& e){std::cerr<<"FAIL: "<<e.what()<<" mock calls="<<mock::searches<<"/"<<mock::captions
         <<" invalid="<<mock::forbidden<<"\n";return 1;}
     std::cout<<"PASS: only mock NetEase search/text, exact edition, YRC/LRC, invalid input, pause, seek, no match, "

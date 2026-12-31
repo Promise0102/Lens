@@ -60,13 +60,31 @@ int main() {
         Check(state["loaded"] == "fresh" && state["revision"] == 0 && files.writes == 0,
             "opening the page does not create or mutate settings");
         const auto defaults = state["preferences"];
-        Check(defaults.size() == 20 && defaults["updateEnabled"] == false && defaults["wechatSummaries"] == false && !defaults.contains("careEnabled") && !defaults.contains("weatherEnabled") &&
+        Check(defaults.size() == 25 && defaults["updateEnabled"] == false && defaults["wechatSummaries"] == false && !defaults.contains("careEnabled") && !defaults.contains("weatherEnabled") &&
             !defaults.contains("messagesEnabled") && defaults["offWorkTime"] == "18:00" && defaults["offWorkStyle"] == "default",
             "current shape has direct child settings, an 18:00 work time and the unchanged default style");
         for (const auto* key : {"waterEnabled", "standEnabled", "sleepEnabled", "offWorkEnabled", "weatherSevere",
-                "weatherRain", "weatherTemperatureDrop", "messagesQQ", "messagesWeChat", "messagePreview"})
+                "weatherRain", "weatherTemperatureDrop", "messagesQQ", "messagesWeChat", "messagePreview", "messagesAI", "codexTasks"})
             Check(defaults[key] == false, "all reminder and message choices start off independently of legacy chat values");
+        const auto limits = {"historyWeChatLimit", "historyQQLimit", "historyAILimit"};
+        auto beforeLimits = defaults;
+        for (const auto* key : limits) {
+            Check(defaults[key] == 5, "independent history defaults");
+            beforeLimits.erase(key);
+        }
         NoReceiving(state);
+        {
+            Files old;
+            auto saved = defaults;
+            saved["offWorkEnabled"] = true; saved["offWorkStyle"] = "squidward";
+            saved["offWorkTime"] = "17:45"; saved["messagesWeChat"] = true;
+            old.values["old-notifications.json"] = Json{{"version", 2}, {"preferences", saved}}.dump();
+            IslandNotificationPreferences restored(old, "old.json");
+            saved["offWorkStyle"] = "countdown";
+            Check(State(restored)["preferences"] == saved && old.writes == 0,
+                "upgrading the retired sound preserves time and opt-ins without writing on load");
+            Check(Set(restored, "offWorkStyle", "squidward")["saved"] == false, "obsolete style cannot be set again");
+        }
         const Json snapshot{{"version", 1}, {"scope", "island-notifications"}, {"action", "snapshot"}};
         const auto badShape = [&](const Json& value) {
             Files invalidFiles;
@@ -81,10 +99,11 @@ int main() {
         };
         for (bool withWork : {false, true}) for (unsigned mask = 0; mask < 8; ++mask) {
             Files legacyFiles;
-            auto legacy = defaults;
+            auto legacy = beforeLimits;
             legacy.erase("offWorkStyle");
             legacy.erase("updateEnabled");
             legacy.erase("wechatSummaries");
+            legacy.erase("messagesAI");legacy.erase("codexTasks");
             for (const auto* key : {"waterEnabled", "standEnabled", "sleepEnabled", "weatherSevere",
                     "weatherRain", "weatherTemperatureDrop", "messagesQQ", "messagesWeChat", "messagePreview"}) legacy[key] = true;
             legacy["careEnabled"] = (mask & 1) != 0;
@@ -107,17 +126,17 @@ int main() {
             IslandNotificationPreferences migrated(legacyFiles, "legacy.json");
             Check(State(migrated)["loaded"] == "loaded" && State(migrated)["preferences"] == expected && legacyFiles.writes == 0,
                 "both old schemas fold all master combinations into effective child opt-ins and preserve other settings");
-            Check(Set(migrated, "offWorkStyle", "squidward")["saved"] == true,
+            Check(Set(migrated, "offWorkStyle", "countdown")["saved"] == true,
                 "migrated choices accept the new work reminder style");
             const auto persistedMigration = Json::parse(legacyFiles.values["legacy-notifications.json"]);
-            expected["offWorkStyle"] = "squidward";
-            Check(persistedMigration["preferences"] == expected && persistedMigration["version"] == 1,
-                "first confirmed save writes only the current fields without changing version one");
+            expected["offWorkStyle"] = "countdown";
+            Check(persistedMigration["preferences"] == expected && persistedMigration["version"] == 2,
+                "first confirmed save records consent under version two");
             IslandNotificationPreferences migratedReopened(legacyFiles, "legacy.json");
             Check(State(migratedReopened)["preferences"] == expected, "migrated effective choices and style survive reopening");
             legacyFiles.failRename = true;
             Check(Set(migratedReopened, "offWorkStyle", "default")["saved"] == false &&
-                migratedReopened.Snapshot().offWorkStyle == "squidward" &&
+                migratedReopened.Snapshot().offWorkStyle == "countdown" &&
                 Json::parse(legacyFiles.values["legacy-notifications.json"])["preferences"] == expected,
                 "failed style save preserves confirmed settings and the original preferences file");
             for (const auto& item : legacy.items()) { auto partial = legacy; partial.erase(item.key()); badShape(partial); }
@@ -125,12 +144,56 @@ int main() {
             auto malformedMaster = legacy; malformedMaster["careEnabled"] = 0; badShape(malformedMaster);
             auto malformedChild = legacy; malformedChild["waterEnabled"] = "true"; badShape(malformedChild);
         }
+        {
+            auto prior = beforeLimits;
+            prior["messagesQQ"] = prior["messagesAI"] = prior["codexTasks"] = true;
+            prior["messagesWeChat"] = prior["messagePreview"] = prior["wechatSummaries"] = true;
+            prior["waterGoal"] = 17;
+            Files memory;
+            auto& disk = memory.values["old-notifications.json"];
+            disk = Json{{"version", 2}, {"preferences", prior}}.dump();
+            IslandNotificationPreferences migrated(memory, "old.json");
+            auto expected = prior;
+            for (const auto* key : limits) expected[key] = defaults[key];
+            Check(State(migrated)["preferences"] == expected && memory.writes == 0,
+                  "reading pre-limit v2 preserves existing source consent and unrelated choices");
+            int uneven = 7;
+            for (const auto* key : limits) {
+                for (int n : {1,15,uneven++}) {
+                    expected[key] = n;
+                    const auto saved = Set(migrated,key,n);
+                    Check(saved["saved"] == true && saved["preferences"] == expected, "set just one source limit");
+                }
+                const auto writes = memory.writes;
+                for (const auto& bad : Json::array({0,16,-1,2.5,true,"12",nullptr})) {
+                    Check(Set(migrated,key,bad)["error"] == "invalid" && State(migrated)["preferences"] == expected &&
+                          memory.writes == writes, "bad limit rejected without a write");
+                    auto invalid = expected; invalid[key] = bad; badShape(invalid);
+                }
+            }
+            Check(Json::parse(disk)["version"] == 2, "v2 keeps consent with the three new fields");
+            memory.failRename = true;
+            Check(Set(migrated,"historyQQLimit",1)["saved"] == false &&
+                  State(migrated)["preferences"] == expected, "failed reduction never takes effect");
+            IslandNotificationPreferences reopened(memory,"old.json");
+            Check(State(reopened)["preferences"] == expected, "all limits and previous settings survive reopening");
+        }
         for (const auto& item : defaults.items()) {
-            if (item.key() == "wechatSummaries") continue;
             auto partial = defaults; partial.erase(item.key()); badShape(partial);
         }
         {
-            auto prior = defaults;
+            auto prior=beforeLimits;
+            prior.erase("messagesAI");prior.erase("codexTasks");
+            prior["messagesQQ"]=true;
+            Files oldFiles;
+            oldFiles.values["old-notifications.json"]=Json{{"version",1},{"preferences",prior}}.dump();
+            IslandNotificationPreferences old(oldFiles,"old.json");
+            Check(old.Snapshot().messagesQQ&&!old.Snapshot().messagesAI&&!old.Snapshot().codexTasks,
+                  "upgrading never opts in to either AI source");
+            Check(Set(old,"messagesAI",true)["saved"]==true&&!old.Snapshot().codexTasks,"Windows AI alone");
+            Check(Set(old,"codexTasks",true)["saved"]==true&&Set(old,"messagesAI",false)["saved"]==true,"local tasks alone");
+            IslandNotificationPreferences current(oldFiles,"old.json");
+            Check(!current.Snapshot().messagesAI&&current.Snapshot().codexTasks,"independent AI opt-ins persist");
             prior.erase("wechatSummaries");
             prior.erase("updateEnabled");
             Files previousFiles;
@@ -144,7 +207,16 @@ int main() {
             Check(!reopened.Snapshot().updateEnabled, "explicit update opt-out survives reopening");
         }
         {
-            auto prior=defaults;prior.erase("wechatSummaries");
+            auto oneRow=beforeLimits;
+            oneRow["messagesWeChat"]=oneRow["messagePreview"]=oneRow["wechatSummaries"]=true;
+            Files old;
+            old.values["old-notifications.json"]=Json{{"version",1},{"preferences",oneRow}}.dump();
+            IslandNotificationPreferences migrated(old,"old.json");
+            Check(migrated.Snapshot().messagesWeChat&&migrated.Snapshot().messagePreview&&
+                  !migrated.Snapshot().wechatSummaries&&old.writes==0,"list access requires renewed consent");
+        }
+        {
+            auto prior=beforeLimits;prior.erase("wechatSummaries");prior.erase("messagesAI");prior.erase("codexTasks");
             prior["messagesWeChat"]=true;prior["messagesQQ"]=true;prior["messagePreview"]=true;
             Files memory;
             memory.values["mock-notifications.json"]=Json{{"version",1},{"preferences",prior}}.dump();
@@ -207,7 +279,7 @@ int main() {
             {{"key", "offWorkEnabled"}, {"value", 1}}, {{"key", "offWorkTime"}, {"value", "24:00"}},
             {{"key", "offWorkTime"}, {"value", "8:00"}}, {{"key", "offWorkTime"}, {"value", "18:60"}},
             {{"key", "offWorkTime"}, {"value", 1800}},
-            {{"key", "offWorkStyle"}, {"value", ""}}, {{"key", "offWorkStyle"}, {"value", "Squidward"}},
+            {{"key", "offWorkStyle"}, {"value", ""}}, {{"key", "offWorkStyle"}, {"value", "Countdown"}},
             {{"key", "offWorkStyle"}, {"value", "other"}}, {{"key", "offWorkStyle"}, {"value", true}},
             {{"key", "sleepTime"}, {"value", "23:60"}}, {{"key", "receiving"}, {"value", true}}})) {
             const auto writes = files.writes;
@@ -225,7 +297,7 @@ int main() {
             {{"key", "waterGoal"}, {"value", 20}}, {{"key", "sleepLeadMinutes"}, {"value", 0}},
             {{"key", "temperatureDropDegrees"}, {"value", 15}}, {{"key", "sleepTime"}, {"value", "00:00"}},
             {{"key", "offWorkEnabled"}, {"value", true}}, {{"key", "offWorkTime"}, {"value", "00:00"}},
-            {{"key", "offWorkTime"}, {"value", "23:59"}}, {{"key", "offWorkStyle"}, {"value", "squidward"}},
+            {{"key", "offWorkTime"}, {"value", "23:59"}}, {{"key", "offWorkStyle"}, {"value", "countdown"}},
             {{"key", "offWorkStyle"}, {"value", "default"}}}))
             Check(Set(preferences, input["key"].get<std::string>().c_str(), input["value"])["saved"] == true,
                 "valid boundary values save without rounding away the user's setting");

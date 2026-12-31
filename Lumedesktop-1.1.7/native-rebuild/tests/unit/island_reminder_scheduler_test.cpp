@@ -201,11 +201,11 @@ void OffWork() {
     Fixture invalidStyle; enable(invalidStyle); invalidStyle.p.offWorkStyle = "other"; invalidStyle.tick.minuteOfDay = 18 * 60;
     Check(invalidStyle.Poll().empty(), "unrecognized internal styles fail closed");
 
-    for (bool squidward : {false, true}) for (int protection = 0; protection < 4; ++protection) {
+    for (bool countdown : {false, true}) for (int protection = 0; protection < 4; ++protection) {
         Fixture protectedTime; enable(protectedTime);
-        protectedTime.p.offWorkStyle = squidward ? "squidward" : "default";
+        protectedTime.p.offWorkStyle = countdown ? "countdown" : "default";
         protectedTime.tick.minuteOfDay = 17 * 60 + 59;
-        protectedTime.tick.secondOfMinute = squidward ? 54 : 59;
+        protectedTime.tick.secondOfMinute = countdown ? 54 : 59;
         if (protection == 3) protectedTime.tick.nowMs = Hour;
         protectedTime.Poll();
         if (protection == 0) protectedTime.tick.locked = true;
@@ -216,27 +216,27 @@ void OffWork() {
         protectedTime.tick.locked = false; protectedTime.tick.idleMs = 0;
         Check(protectedTime.Poll().empty(), "leaving protection never replays a suppressed trigger");
         protectedTime.tick.minuteOfDay = 17 * 60 + 59;
-        protectedTime.tick.secondOfMinute = squidward ? 54 : 59;
+        protectedTime.tick.secondOfMinute = countdown ? 54 : 59;
         protectedTime.Poll();
         Check(protectedTime.Seconds(1).empty(), "a rollback across a protected crossing cannot replay it");
         protectedTime.p.offWorkTime = "18:01";
         protectedTime.Poll();
         const auto rescheduled = protectedTime.Seconds(60);
         Check(rescheduled.size() == 1 && rescheduled.front().kind == IslandReminderKind::OffWork &&
-            rescheduled.front().style == (squidward ? "squidward" : "default"),
+            rescheduled.front().style == (countdown ? "countdown" : "default"),
             "a protected crossing consumes only its original time; a new future time remains eligible in both styles");
         protectedTime.p.offWorkTime = "18:00";
-        for (bool retrySquidward : {false, true}) {
-            protectedTime.p.offWorkStyle = retrySquidward ? "squidward" : "default";
+        for (bool retryCountdown : {false, true}) {
+            protectedTime.p.offWorkStyle = retryCountdown ? "countdown" : "default";
             protectedTime.tick.minuteOfDay = 17 * 60 + 59;
-            protectedTime.tick.secondOfMinute = retrySquidward ? 54 : 59;
+            protectedTime.tick.secondOfMinute = retryCountdown ? 54 : 59;
             Check(protectedTime.Poll().empty() && protectedTime.Seconds(1).empty(),
                 "returning to a protected time remains blocked even after another time delivers or the style changes");
         }
     }
-    for (bool squidward : {false, true}) for (bool idle : {false, true}) {
-        Fixture returning; enable(returning); returning.p.offWorkStyle = squidward ? "squidward" : "default";
-        returning.tick.minuteOfDay = 17 * 60 + 59; returning.tick.secondOfMinute = squidward ? 54 : 59;
+    for (bool countdown : {false, true}) for (bool idle : {false, true}) {
+        Fixture returning; enable(returning); returning.p.offWorkStyle = countdown ? "countdown" : "default";
+        returning.tick.minuteOfDay = 17 * 60 + 59; returning.tick.secondOfMinute = countdown ? 54 : 59;
         returning.tick.locked = !idle; returning.tick.idleMs = idle ? IslandReminderScheduler::IdleBreakMillis : 0;
         returning.Poll(); returning.tick.locked = false; returning.tick.idleMs = 0;
         Check(returning.Seconds(2).empty(), "a crossing that begins during absence is consumed even if the current tick is present");
@@ -260,17 +260,17 @@ void OffWork() {
         Has(simultaneous, IslandReminderKind::SevereWeather) && Has(simultaneous, IslandReminderKind::Rain) &&
         Has(simultaneous, IslandReminderKind::TemperatureDrop), "all seven due kinds fit without dropping an existing reminder");
 }
-void Squidward() {
-    const auto enable = [](Fixture& f) { f.p.offWorkEnabled = true; f.p.offWorkStyle = "squidward"; };
+void Countdown() {
+    const auto enable = [](Fixture& f) { f.p.offWorkEnabled = true; f.p.offWorkStyle = "countdown"; };
     Fixture f; enable(f); f.tick.minuteOfDay = 17 * 60 + 59; f.tick.secondOfMinute = 54;
-    Check(f.Poll().empty(), "squidward waits until five seconds before the configured time");
+    Check(f.Poll().empty(), "countdown waits until five seconds before the configured time");
     const auto notice = f.Seconds(1);
-    Check(notice.size() == 1 && notice.front().kind == IslandReminderKind::OffWork && notice.front().style == "squidward",
-        "squidward emits once at 17:59:55 for an 18:00 target");
-    Check(notice.front().title == L"章鱼哥" && notice.front().body == L"我下班了，蟹老板",
-        "Squidward uses the voice title and dialogue instead of generic wrap-up copy");
+    Check(notice.size() == 1 && notice.front().kind == IslandReminderKind::OffWork && notice.front().style == "countdown",
+        "countdown emits once at 17:59:55 for an 18:00 target");
+    Check(notice.front().title == L"下班倒计时" && notice.front().body == L"下班啦，今天辛苦了！",
+        "Countdown uses its own title and completion message");
     f.p.offWorkStyle = "default";
-    Check(notice.front().style == "squidward" && f.Seconds(5).empty(), "queued style is immutable and the target time does not deliver again");
+    Check(notice.front().style == "countdown" && f.Seconds(5).empty(), "queued style is immutable and the target time does not deliver again");
     f.p.offWorkTime = "18:01"; f.Poll();
     Check(Has(f.Advance(1), IslandReminderKind::OffWork),
         "after the voiced time was delivered, a different future time can use the default style on the same day");
@@ -294,7 +294,7 @@ void Squidward() {
     Fixture midnight; enable(midnight); midnight.p.offWorkTime = "00:00";
     midnight.tick.minuteOfDay = 1439; midnight.tick.secondOfMinute = 54; midnight.Poll();
     const auto targetDay = midnight.tick.localDay + 1;
-    Check(Has(midnight.Seconds(1), IslandReminderKind::OffWork), "00:00 squidward triggers on the preceding day at 23:59:55");
+    Check(Has(midnight.Seconds(1), IslandReminderKind::OffWork), "00:00 countdown triggers on the preceding day at 23:59:55");
     Check(midnight.Seconds(5).empty() && midnight.tick.localDay == targetDay, "crossing midnight does not reset the target day's deduplication");
     midnight.p.offWorkStyle = "default"; midnight.Poll();
     midnight.p.offWorkTime = "23:59"; midnight.tick.minuteOfDay = 1438; midnight.tick.secondOfMinute = 59; midnight.Poll();
@@ -332,11 +332,11 @@ void Squidward() {
     }
 }
 void OffWorkRescheduling() {
-    for (bool squidward : {false, true}) {
-        const auto style = squidward ? "squidward" : "default";
+    for (bool countdown : {false, true}) {
+        const auto style = countdown ? "countdown" : "default";
         Fixture changed;
         changed.p.offWorkEnabled = true; changed.p.offWorkStyle = style;
-        changed.tick.minuteOfDay = 17 * 60 + 59; changed.tick.secondOfMinute = squidward ? 54 : 59;
+        changed.tick.minuteOfDay = 17 * 60 + 59; changed.tick.secondOfMinute = countdown ? 54 : 59;
         Check(changed.Poll().empty(), "a newly configured off-work time waits for its trigger");
         auto notices = changed.Seconds(1);
         Check(notices.size() == 1 && notices.front().kind == IslandReminderKind::OffWork,
@@ -353,10 +353,10 @@ void OffWorkRescheduling() {
         }
         for (int slot = 0; slot < 4; ++slot) {
             changed.p.offWorkTime = std::string("18:0") + std::to_string(slot);
-            for (bool retrySquidward : {false, true}) {
-                changed.p.offWorkStyle = retrySquidward ? "squidward" : "default";
+            for (bool retryCountdown : {false, true}) {
+                changed.p.offWorkStyle = retryCountdown ? "countdown" : "default";
                 changed.tick.minuteOfDay = 18 * 60 + slot - 1;
-                changed.tick.secondOfMinute = retrySquidward ? 54 : 59;
+                changed.tick.secondOfMinute = retryCountdown ? 54 : 59;
                 Check(changed.Poll().empty() && changed.Seconds(1).empty(),
                     "switching back to any consumed time cannot replay it through a style change or wall-clock rollback");
                 changed.p.offWorkEnabled = false; Check(changed.Poll().empty(), "disabling a consumed time stays silent");
@@ -366,7 +366,7 @@ void OffWorkRescheduling() {
         }
         changed.p.offWorkStyle = style; changed.p.offWorkTime = "18:00";
         changed.tick.localDay = deliveredDay + 1;
-        changed.tick.minuteOfDay = 17 * 60 + 59; changed.tick.secondOfMinute = squidward ? 54 : 59;
+        changed.tick.minuteOfDay = 17 * 60 + 59; changed.tick.secondOfMinute = countdown ? 54 : 59;
         Check(changed.Poll().empty() && Has(changed.Seconds(1), IslandReminderKind::OffWork),
             "the original consumed time can be reused on the next local day");
         changed.p.offWorkTime = "18:01"; changed.Poll();
@@ -375,7 +375,7 @@ void OffWorkRescheduling() {
 
         Fixture unconsumed;
         unconsumed.p.offWorkEnabled = true; unconsumed.p.offWorkStyle = style;
-        unconsumed.tick.minuteOfDay = 17 * 60 + 59; unconsumed.tick.secondOfMinute = squidward ? 54 : 59;
+        unconsumed.tick.minuteOfDay = 17 * 60 + 59; unconsumed.tick.secondOfMinute = countdown ? 54 : 59;
         unconsumed.Poll(); unconsumed.p.offWorkTime = "18:01";
         Check(unconsumed.Poll().empty() && unconsumed.Seconds(1).empty(),
             "replacing an armed time before it fires cancels that old trigger");
@@ -387,7 +387,7 @@ void OffWorkRescheduling() {
 
         Fixture midnight;
         midnight.p.offWorkEnabled = true; midnight.p.offWorkStyle = style; midnight.p.offWorkTime = "00:00";
-        midnight.tick.minuteOfDay = 1439; midnight.tick.secondOfMinute = squidward ? 54 : 59;
+        midnight.tick.minuteOfDay = 1439; midnight.tick.secondOfMinute = countdown ? 54 : 59;
         const auto targetDay = midnight.tick.localDay + 1;
         Check(midnight.Poll().empty() && Has(midnight.Seconds(1), IslandReminderKind::OffWork),
             "midnight time delivers for the following civil target day in both styles");
@@ -396,16 +396,16 @@ void OffWorkRescheduling() {
             "00:01 remains independently eligible after 00:00 even when the first voice began before midnight");
         Check(midnight.tick.localDay == targetDay, "midnight rescheduling remains on the intended target day");
         midnight.p.offWorkTime = "00:00";
-        for (bool retrySquidward : {false, true}) {
-            midnight.p.offWorkStyle = retrySquidward ? "squidward" : "default";
+        for (bool retryCountdown : {false, true}) {
+            midnight.p.offWorkStyle = retryCountdown ? "countdown" : "default";
             midnight.tick.localDay = targetDay - 1; midnight.tick.minuteOfDay = 1439;
-            midnight.tick.secondOfMinute = retrySquidward ? 54 : 59;
+            midnight.tick.secondOfMinute = retryCountdown ? 54 : 59;
             Check(midnight.Poll().empty() && midnight.Seconds(1).empty(),
                 "returning across midnight or changing style cannot replay a consumed 00:00 target day");
         }
         midnight.p.offWorkStyle = style;
         midnight.tick.localDay = targetDay; midnight.tick.minuteOfDay = 1439;
-        midnight.tick.secondOfMinute = squidward ? 54 : 59;
+        midnight.tick.secondOfMinute = countdown ? 54 : 59;
         Check(midnight.Poll().empty() && Has(midnight.Seconds(1), IslandReminderKind::OffWork),
             "the same midnight time becomes eligible again for the next civil target day");
     }
@@ -465,7 +465,7 @@ void Weather() {
 } // namespace
 int main() {
     try {
-        Care(); Sleep(); OffWork(); Squidward(); OffWorkRescheduling(); Weather();
+        Care(); Sleep(); OffWork(); Countdown(); OffWorkRescheduling(); Weather();
         std::cout << "ISLAND_REMINDER_SCHEDULER_PASS: opt-ins, intervals, absence, bedtime, off-work, fresh weather, deduplication\n";
     } catch (const std::exception& error) {
         std::cerr << "FAIL: " << error.what() << '\n'; return 1;

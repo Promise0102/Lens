@@ -75,7 +75,12 @@ inline bool Browser(View app){
 }
 inline bool MusicPlayer(View app){
     return HasSegment(AppLeaf(app),{L"cloudmusic",L"neteasecloudmusic",L"网易云音乐",L"qqmusic",L"spotify",L"spotifymusic",
-        L"applemusic",L"kugou",L"kuwomusic",L"foobar2000",L"musicbee",L"yesplaymusic",L"zunemusic"});
+        L"applemusic",L"kugou",L"kuwomusic",L"foobar2000",L"musicbee",L"yesplaymusic",L"zunemusic",
+        L"qq音乐",L"kugoumusic",L"酷狗音乐",L"sodamusic",L"汽水音乐"});
+}
+inline bool LyricPlayer(View source){
+    const auto app=Fold(source);
+    return !Browser(app)&&!DouyinApp(app)&&MusicPlayer(app);
 }
 inline bool PageLabel(View value){
     return OneOf(value,{L"抖音",L"抖音直播",L"douyin",L"抖音 - 记录美好生活",L"抖音，记录美好生活",L"抖音 - 让每个人看见并连接更大的世界"});

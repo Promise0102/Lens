@@ -17,6 +17,7 @@ struct NotificationReceiverOptions {
     // Additional, separately consented source. Never enables accessibility
     // in another app and never opens a chat window.
     bool wechatSummaries = false;
+    bool ai = false;
 };
 struct NotificationReceiverState {
     // QQ: disabled, package-required, access-required, requesting, denied,
@@ -26,15 +27,18 @@ struct NotificationReceiverState {
     // WeChat: disabled, starting, listening or error.
     std::string qq = "disabled", wechat = "disabled";
     bool qqRealtime = false;
-    // Access grant only. A visible, supported WeChat surface is still needed.
+    // True only while the separately enabled WeChat list is readable.
     bool summaryAvailable = false;
     // A missed intermediate revocation must invalidate cached message text
     // even if access has returned by the next UI poll. Never persisted.
     std::uint64_t contentEpoch = 0;
+    // Status of Windows notification access, independent of local AI tasks.
+    std::string ai = "disabled";
 };
 struct ReceivedIslandNotification {
     std::string source, id;
     std::wstring title, body;
+    std::wstring conversation{}, app{};
 };
 // Exact identities only. Matching a display name, a substring, or a window
 // title could mistake another program for a messaging application.
@@ -78,8 +82,8 @@ public:
     // lParam when notices become pending; never passes notice text or a pointer.
     // Clear the target before destroying its HWND. Drain acknowledges the wake.
     void SetWakeTarget(HWND, UINT message, WPARAM cookie);
-    // Compatibility no-op for older callers. No permission UI is opened.
-    bool RequestAccess();
+    // Only an explicit settings button may request system notification access.
+    bool RequestAccess(bool userInitiated=false);
     NotificationReceiverState Snapshot() const;
     std::vector<ReceivedIslandNotification> Drain();
     // Restores an existing application window. A history click can also open

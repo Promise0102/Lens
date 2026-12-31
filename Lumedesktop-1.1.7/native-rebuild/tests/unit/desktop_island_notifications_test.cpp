@@ -62,7 +62,7 @@ struct Probe {
                 preferences.at("waterGoal") == (revision >= 3 ? 13 : 8) &&
                 preferences.at("offWorkEnabled") == (revision >= 4) &&
                 preferences.at("offWorkTime") == (revision >= 5 ? "18:45" : "18:00") &&
-                preferences.at("offWorkStyle") == (revision == 6 ? "squidward" : "default"),
+                preferences.at("offWorkStyle") == (revision == 6 ? "countdown" : "default"),
                 "native reply contains the values selected through real page controls");
             ++saves;
             std::cout << "notification DOM save acknowledged: " << revision << std::endl;
@@ -71,7 +71,7 @@ struct Probe {
             // has consumed the last save reply and restored usable controls.
             Check(preferences.at("waterEnabled") == true && preferences.at("waterIntervalMinutes") == 75 &&
                 preferences.at("waterGoal") == 13 && preferences.at("offWorkEnabled") == true &&
-                preferences.at("offWorkTime") == "18:45" && preferences.at("offWorkStyle") == "squidward",
+                preferences.at("offWorkTime") == "18:45" && preferences.at("offWorkStyle") == "countdown",
                 "post-DOM-confirmation snapshot closes the page/native acknowledgement loop");
             complete = true;
         }
@@ -247,14 +247,14 @@ int main() try {
         }
         if(phase===9&&ack(5)&&checked(offWork)&&sourcesReady()){
           const popup=document.querySelector('[data-settings-choice-popup]');
-          const option=popup?.querySelector('[data-settings-choice-option="squidward"]');
+          const option=popup?.querySelector('[data-settings-choice-option="countdown"]');
           if(popup?.hidden||!usable(option))return;
           phase=10;option.click();return;
         }
         if(phase===10&&ack(6)&&checked(offWork)&&sourcesReady()){
           const style=field('offWorkStyle');
-          if(nativeState.preferences?.offWorkTime!=='18:45'||nativeState.preferences?.offWorkStyle!=='squidward'||
-            !usable(style)||style.value!=='squidward'||style.hasAttribute('data-notification-submitted'))return;
+          if(nativeState.preferences?.offWorkTime!=='18:45'||nativeState.preferences?.offWorkStyle!=='countdown'||
+            !usable(style)||style.value!=='countdown'||style.hasAttribute('data-notification-submitted'))return;
           phase=11;
           // Native completion is observed only after all DOM acknowledgements.
           webview.postMessage({version:1,scope:'island-notifications',action:'snapshot'});
@@ -291,7 +291,7 @@ int main() try {
     probe.Check(restored.at("loaded") == "loaded" && saved.at("waterEnabled") == true &&
         saved.at("waterIntervalMinutes") == 75 && saved.at("waterGoal") == 13 &&
         saved.at("messagesQQ") == false && saved.at("messagesWeChat") == false && saved.at("messagePreview") == false &&
-        saved.at("offWorkEnabled") == true && saved.at("offWorkTime") == "18:45" && saved.at("offWorkStyle") == "squidward",
+        saved.at("offWorkEnabled") == true && saved.at("offWorkTime") == "18:45" && saved.at("offWorkStyle") == "countdown",
         "fresh native preference owner restores only fixture changes from durable storage");
     std::string islandAfter;
     probe.Check(files.Read(islandPath, islandAfter) && islandAfter == islandBefore &&

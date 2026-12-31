@@ -4,10 +4,8 @@
 #include <dwrite_1.h>
 #include <wincodec.h>
 #include <algorithm>
-#include <atomic>
 #include <cmath>
 #include <cwchar>
-#include <filesystem>
 #include <string>
 #include <utility>
 
@@ -23,87 +21,9 @@ private:
     T* value_=nullptr;
 };
 
-class FontEnumerator final : public IDWriteFontFileEnumerator {
-public:
-    FontEnumerator(IDWriteFactory* factory, std::vector<std::wstring> files)
-        : factory_(factory), files_(std::move(files)) { factory_->AddRef(); }
-    ~FontEnumerator() { if (current_) current_->Release(); factory_->Release(); }
-    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** result) override {
-        if (!result) return E_POINTER;
-        *result=nullptr;
-        if (iid==__uuidof(IUnknown) || iid==__uuidof(IDWriteFontFileEnumerator)) {
-            *result=static_cast<IDWriteFontFileEnumerator*>(this); AddRef(); return S_OK;
-        }
-        return E_NOINTERFACE;
-    }
-    ULONG STDMETHODCALLTYPE AddRef() override { return ++references_; }
-    ULONG STDMETHODCALLTYPE Release() override { const ULONG count=--references_; if (!count) delete this; return count; }
-    HRESULT STDMETHODCALLTYPE MoveNext(BOOL* current) override {
-        if (!current) return E_POINTER;
-        *current=FALSE;
-        if (current_) { current_->Release(); current_=nullptr; }
-        if (index_>=files_.size()) return S_OK;
-        const HRESULT result=factory_->CreateFontFileReference(files_[index_++].c_str(),nullptr,&current_);
-        if (SUCCEEDED(result)) *current=TRUE;
-        return result;
-    }
-    HRESULT STDMETHODCALLTYPE GetCurrentFontFile(IDWriteFontFile** file) override {
-        if (!file) return E_POINTER;
-        *file=current_; if (current_) current_->AddRef();
-        return current_ ? S_OK : E_FAIL;
-    }
-private:
-    std::atomic<ULONG> references_{1};
-    IDWriteFactory* factory_;
-    std::vector<std::wstring> files_;
-    std::size_t index_=0;
-    IDWriteFontFile* current_=nullptr;
-};
-
-class FontLoader final : public IDWriteFontCollectionLoader {
-public:
-    explicit FontLoader(std::vector<std::wstring> files) : files_(std::move(files)) {}
-    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** result) override {
-        if (!result) return E_POINTER;
-        *result=nullptr;
-        if (iid==__uuidof(IUnknown) || iid==__uuidof(IDWriteFontCollectionLoader)) {
-            *result=static_cast<IDWriteFontCollectionLoader*>(this); AddRef(); return S_OK;
-        }
-        return E_NOINTERFACE;
-    }
-    ULONG STDMETHODCALLTYPE AddRef() override { return ++references_; }
-    ULONG STDMETHODCALLTYPE Release() override { const ULONG count=--references_; if (!count) delete this; return count; }
-    HRESULT STDMETHODCALLTYPE CreateEnumeratorFromKey(IDWriteFactory* factory, const void*, UINT32,
-                                                       IDWriteFontFileEnumerator** result) override {
-        if (!result) return E_POINTER;
-        *result=new FontEnumerator(factory,files_); return S_OK;
-    }
-private:
-    std::atomic<ULONG> references_{1};
-    std::vector<std::wstring> files_;
-};
-
-const wchar_t* const kFontFiles[]={L"GeosansLight.ttf",L"Ruthligos.ttf",L"Quicksand.otf",
-    L"Anurati.otf",L"Allura.otf",L"Futurist Fixed-width.ttf"};
-const wchar_t* const kFamilies[]={L"GeosansLight",L"Ruthligos",L"Quicksand",L"Anurati",L"Allura",L"Futurist Fixed-width"};
-
-std::filesystem::path FontDirectory() {
-    wchar_t module[32768]{};
-    const DWORD length=GetModuleFileNameW(nullptr,module,32768);
-    const auto adjacent=std::filesystem::path(std::wstring(module,length)).parent_path()/L"ui"/L"assets"/L"fonts";
-    if (std::filesystem::is_directory(adjacent)) return adjacent;
-    return std::filesystem::current_path()/L"ui"/L"assets"/L"fonts";
-}
-
 std::wstring Two(unsigned value) { wchar_t buffer[16]{}; std::swprintf(buffer,16,L"%02u",value); return buffer; }
-std::wstring Upper(std::wstring text) {
-    for (auto& character:text) if(character>=L'a' && character<=L'z') character-=L'a'-L'A';
-    return text;
-}
-const wchar_t* const kDays[]={L"Sunday",L"Monday",L"Tuesday",L"Wednesday",L"Thursday",L"Friday",L"Saturday"};
+const wchar_t* const kShortDays[]={L"SUN",L"MON",L"TUE",L"WED",L"THU",L"FRI",L"SAT"};
 const wchar_t* const kWeekdays[]={L"周日",L"周一",L"周二",L"周三",L"周四",L"周五",L"周六"};
-const wchar_t* const kMonths[]={L"January",L"February",L"March",L"April",L"May",L"June",L"July",L"August",L"September",L"October",L"November",L"December"};
-
 
 // The first city Windows names for the current time zone ("北京" for China
 // Standard Time), for the city card. Empty when Windows gives none.
@@ -121,17 +41,17 @@ std::wstring ZoneCity() {
     RegCloseKey(key);
     std::wstring text=display;
     if (const auto offset=text.find(L')'); offset!=std::wstring::npos) text.erase(0,offset+1);
-    if (const auto end=text.find_first_of(L",，、;；"); end!=std::wstring::npos) text.erase(end);
+    if (const auto end=text.find_first_of(L",，、;；(（"); end!=std::wstring::npos) text.erase(end);
     const auto first=text.find_first_not_of(L' ');
     if (first==std::wstring::npos) return {};
     return text.substr(first,text.find_last_not_of(L' ')-first+1);
 }
 
-// The dial and text share a square design. The caller centres that design
-// inside the independently sized panel and supplies its side in DIP.
-bool DrawCard(IDWriteFactory* write, ID2D1Factory* factory, ID2D1RenderTarget* target, clock::Style style,
+// Cards use a 170-unit square and the minute clocks a 400 x 190 strip.
+// The first three style keys remain stable for profiles saved by older builds.
+bool DrawFace(IDWriteFactory* write, ID2D1Factory* factory, ID2D1RenderTarget* target, clock::Style style,
               const clock::Appearance& appearance, const SYSTEMTIME& time, float size) {
-    const float unit=size/170.0f;
+    const float unit=size/(clock::IsCard(style) ? 170.0f : 400.0f);
     const int rgb=appearance.customColor ? appearance.color : 0xffffff;
     const float opacity=appearance.customColor ? static_cast<float>(appearance.alpha)/255.0f : 1.0f;
     const auto tint=[&](float alpha) {
@@ -162,6 +82,37 @@ bool DrawCard(IDWriteFactory* write, ID2D1Factory* factory, ID2D1RenderTarget* t
                                D2D1_DRAW_TEXT_OPTIONS_NONE);
         return true;
     };
+    if (!clock::IsCard(style)) {
+        const std::wstring weekday=kShortDays[time.wDayOfWeek];
+        const auto date=Two(time.wMonth)+L" / "+Two(time.wDay);
+        const auto year=std::to_wstring(time.wYear);
+        const auto time24=Two(time.wHour)+L":"+Two(time.wMinute);
+        const auto bar=[&](float x,float y,float w,float h,float alpha) {
+            brush->SetColor(tint(alpha));
+            const float r=std::min(w,h)*unit/2;
+            target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x*unit,y*unit,(x+w)*unit,(y+h)*unit),r,r),brush.get());
+        };
+        if (style==clock::Style::Welfare) {
+            bar(266,63,2,68,0.4f);
+            return text(time24,84,DWRITE_FONT_WEIGHT_SEMI_BOLD,141,92,245,1) &&
+                text(weekday,25,DWRITE_FONT_WEIGHT_BOLD,325,77,102,1) &&
+                text(date,19,DWRITE_FONT_WEIGHT_SEMI_BOLD,325,113,102,0.74f);
+        }
+        if (style==clock::Style::Mond) {
+            // One marker per hour of local time, with a taller current hour.
+            for (int i=0;i<24;++i) {
+                const bool current=i==time.wHour;
+                const float h=current ? 21.0f : (i%6==0 ? 14.0f : 9.0f);
+                bar(60.0f+i*12.0f,110-h/2,4,h,current ? 1.0f : i<time.wHour ? 0.72f : 0.24f);
+            }
+            return text(time24,72,DWRITE_FONT_WEIGHT_LIGHT,200,53,316,1) &&
+                text(weekday+L"   ·   "+year+L" / "+date,18,DWRITE_FONT_WEIGHT_SEMI_BOLD,200,145,332,0.86f);
+        }
+        const auto time12=Two(time.wHour%12==0 ? 12 : time.wHour%12)+L":"+Two(time.wMinute);
+        return text(weekday+L"   ·   "+year+L" / "+date,18,DWRITE_FONT_WEIGHT_SEMI_BOLD,200,44,336,0.76f) &&
+            text(time12,94,DWRITE_FONT_WEIGHT_BOLD,169,107,272,1) &&
+            text(time.wHour<12 ? L"AM" : L"PM",26,DWRITE_FONT_WEIGHT_SEMI_BOLD,336,131,60,0.86f);
+    }
     if (style==clock::Style::DigitalCard) {
         return text(std::to_wstring(time.wMonth)+L"月"+std::to_wstring(time.wDay)+L"日 "+kWeekdays[time.wDayOfWeek],
                     13,DWRITE_FONT_WEIGHT_SEMI_BOLD,85,50,170,0.72f,L"Microsoft YaHei UI") &&
@@ -246,13 +197,7 @@ struct ClockRenderer::State {
     Com<IDWriteFactory> write;
     Com<ID2D1Factory> draw;
     Com<IWICImagingFactory> wic;
-    Com<IDWriteFontCollection> collection;
-    FontLoader* loader=nullptr;
-    bool registered=false;
     ~State() {
-        collection.put();
-        if (registered) write->UnregisterFontCollectionLoader(loader);
-        if (loader) loader->Release();
         wic.put(); draw.put(); write.put();
         if (SUCCEEDED(apartment)) CoUninitialize();
     }
@@ -269,23 +214,6 @@ bool ClockRenderer::Initialize() {
         FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED,candidate->draw.put())) ||
         FAILED(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,
             __uuidof(IWICImagingFactory),reinterpret_cast<void**>(candidate->wic.put())))) return false;
-    std::vector<std::wstring> files;
-    const auto directory=FontDirectory();
-    for (const auto* name:kFontFiles) {
-        const auto path=directory/name;
-        if (!std::filesystem::is_regular_file(path)) return false;
-        files.push_back(path.wstring());
-    }
-    candidate->loader=new FontLoader(std::move(files));
-    if (FAILED(candidate->write->RegisterFontCollectionLoader(candidate->loader))) return false;
-    candidate->registered=true;
-    const int key=1;
-    if (FAILED(candidate->write->CreateCustomFontCollection(candidate->loader,&key,sizeof(key),candidate->collection.put()))) return false;
-    // DirectWrite otherwise silently substitutes a system face. Require every original family.
-    for (const auto* family:kFamilies) {
-        UINT32 index=0; BOOL exists=FALSE;
-        if (FAILED(candidate->collection->FindFamilyName(family,&index,&exists)) || !exists) return false;
-    }
     state_=std::move(candidate);
     return true;
 }
@@ -294,19 +222,15 @@ bool ClockRenderer::Render(clock::Style style, const clock::Appearance& appearan
                            const SYSTEMTIME& time, unsigned dpi, ClockBitmap& bitmap, bool interactive) {
     if (!clock::ValidAppearance(appearance) || clock::Index(style)>=clock::kStyleCount || dpi<48 || dpi>768 ||
         time.wMonth<1 || time.wMonth>12 || time.wDayOfWeek>6 || time.wHour>23 || time.wMinute>59 || time.wSecond>59 || !Initialize()) return false;
+    style=clock::Shown(style);
     const float scale=static_cast<float>(appearance.scale)/100.0f;
-    const bool modern=style==clock::Style::Simple || style==clock::Style::LargeDate;
+    const bool secondsStrip=style==clock::Style::Simple || style==clock::Style::LargeDate;
     const bool card=clock::IsCard(style);
-    // Each text style is designed on its own box and fitted into the strip:
-    // unit is the size of one design unit, width and height the fitted box.
-    // Mond was drawn 720 wide with its letters far apart; on the strip the
-    // letters close up so the weekday can be set large.
-    const float designWidth=style==clock::Style::Welfare ? 360.0f : style==clock::Style::Mond ? 430.0f : modern ? 440.0f : 520.0f;
-    const float designHeight=style==clock::Style::Welfare ? 150.0f : style==clock::Style::Mond ? 165.0f : modern ? 152.0f : 225.0f;
+    constexpr float designWidth=440,designHeight=152;
     const float baseWidth=appearance.legacySize ? 320.0f : 400.0f;
     const float baseHeight=appearance.legacySize ? 152.0f : 190.0f;
     const float stripWidth=baseWidth*scale,stripHeight=baseHeight*scale;
-    float unit=card ? scale : scale*std::min((baseWidth-32.0f)/designWidth,(baseHeight-28.0f)/designHeight);
+    float unit=scale*std::min((baseWidth-32.0f)/designWidth,(baseHeight-28.0f)/designHeight);
     float width=designWidth*unit;
     float height=designHeight*unit;
     struct Line { Com<IDWriteTextLayout> layout; D2D1_COLOR_F tint{}; float y=0; };
@@ -315,8 +239,6 @@ bool ClockRenderer::Render(clock::Style style, const clock::Appearance& appearan
     // where it stays inside. Measured, so the block is centred by what shows.
     constexpr float kNoInk=-1.0e9f;
     float left=kNoInk,top=kNoInk,right=kNoInk,bottom=kNoInk;
-    const auto day=std::wstring(kDays[time.wDayOfWeek]);
-    const auto month=std::wstring(kMonths[time.wMonth-1]);
     const auto time24=Two(time.wHour)+L":"+Two(time.wMinute);
     bool success=true;
     auto line=[&](const std::wstring& text,const wchar_t* family,float points,float y,float spacing,int color,int alpha,
@@ -328,14 +250,14 @@ bool ClockRenderer::Render(clock::Style style, const clock::Appearance& appearan
         const float opacity=static_cast<float>(alpha*(appearance.customColor ? appearance.alpha : 255))/(255.0f*255.0f);
         const auto tint=D2D1::ColorF(static_cast<float>((rgb>>16)&255)/255.0f,static_cast<float>((rgb>>8)&255)/255.0f,
                                     static_cast<float>(rgb&255)/255.0f,opacity);
-        if (FAILED(state_->write->CreateTextFormat(family,modern ? nullptr : state_->collection.get(),weight,
+        if (FAILED(state_->write->CreateTextFormat(family,nullptr,weight,
             DWRITE_FONT_STYLE_NORMAL,DWRITE_FONT_STRETCH_NORMAL,points*(4.0f/3.0f)*unit,L"en-US",format.put()))) { success=false; return; }
         format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
         format->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
         if (FAILED(state_->write->CreateTextLayout(text.c_str(),static_cast<UINT32>(text.size()),format.get(),width,height-y*unit,prepared->layout.put())) ||
             FAILED(prepared->layout->QueryInterface(__uuidof(IDWriteTextLayout1),reinterpret_cast<void**>(spaced.put())))) { success=false; return; }
         if (FAILED(spaced->SetCharacterSpacing(spacing*unit,spacing*unit,0,{0,static_cast<UINT32>(text.size())}))) { success=false; return; }
-        if(modern) {
+        {
             Com<IDWriteTypography> typography;
             if(FAILED(state_->write->CreateTypography(typography.put())) ||
                FAILED(typography->AddFontFeature({DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,1})) ||
@@ -352,23 +274,10 @@ bool ClockRenderer::Render(clock::Style style, const clock::Appearance& appearan
     };
     // Styles with seconds are measured with every digit a zero: the size and
     // place of the block then do not follow the shape of the passing digits.
-    bool reference=modern;
+    bool reference=true;
     const auto seconds=[&] { return reference ? std::wstring(L"00:00:00") : time24+L":"+Two(time.wSecond); };
     const auto compose=[&] {
-    if (style==clock::Style::Welfare) {
-        line(time24,L"GeosansLight",40,50,1,0xffffff,255);
-        line(Two(time.wDay)+L" "+month,L"GeosansLight",20,105,1,0xffffff,255);
-        line(day,L"Ruthligos",70,0,1,0xffffff,90);
-    } else if (style==clock::Style::Mond) {
-        line(Upper(day),L"Anurati",40*1.06f,0,5,0xffffff,255);
-        line(Upper(Two(time.wDay)+L"  "+month+L",  "+std::to_wstring(time.wYear)+L"."),L"Quicksand",19*1.06f,72*1.06f,0,0xffffff,255);
-        line(L"- "+time24+L" -",L"Quicksand",21*1.06f,116*1.06f,0,0xffffff,255);
-    } else if (style==clock::Style::InsideDream) {
-        line(day,L"Allura",480*0.2f,0,0,0xffffff,255);
-        line(Upper(Two(time.wDay)+L" "+month+L","+std::to_wstring(time.wYear)+L"."),L"Futurist Fixed-width",60*0.2f,800*0.2f,-1,0xa8b5db,255);
-        line(Two(time.wHour%12==0 ? 12 : time.wHour%12)+L":"+Two(time.wMinute)+(time.wHour<12 ? L"|AM" : L"|PM"),
-             L"Futurist Fixed-width",80*0.2f,910*0.2f,0,0xffffff,255);
-    } else if (style==clock::Style::Simple) {
+    if (style==clock::Style::Simple) {
         line(std::to_wstring(time.wMonth)+L"月"+std::to_wstring(time.wDay)+L"日 "+kWeekdays[time.wDayOfWeek],
              L"Microsoft YaHei UI",14,8,0,0xffffff,195,DWRITE_FONT_WEIGHT_SEMI_BOLD);
         line(seconds(),L"Segoe UI",60,36,0,0xffffff,255,DWRITE_FONT_WEIGHT_BOLD);
@@ -378,13 +287,9 @@ bool ClockRenderer::Render(clock::Style style, const clock::Appearance& appearan
              L"Segoe UI",18,116,0,0xffffff,255,DWRITE_FONT_WEIGHT_BOLD);
     }
     };
-    compose();
-    if (!success) return false;
-    if (!card) {
-        // Script faces have long swashes outside their advance widths. Where
-        // they would leave the strip, the whole block is set a little smaller.
-        // The ink is set to fill the strip less an even margin on every side,
-        // whatever the style's own box and however long the weekday is.
+    if (secondsStrip) {
+        compose();
+        if (!success) return false;
         const float needWidth=width+left+right,needHeight=height+top+bottom;
         const float fit=std::clamp(std::min((stripWidth-64.0f*scale)/needWidth,(stripHeight-52.0f*scale)/needHeight),0.4f,1.6f);
         if (std::abs(fit-1.0f)>0.01f) {
@@ -403,13 +308,11 @@ bool ClockRenderer::Render(clock::Style style, const clock::Appearance& appearan
         }
     }
     const bool panel=appearance.material!=clock::kMaterialNone;
-    // The window is the strip itself (or the card); the text block is centred
-    // on it by its ink, so a swash on one side does not push it off centre.
     const float pixelScale=static_cast<float>(dpi)/96.0f;
     const float fullWidth=card ? clock::CardWidth(appearance) : stripWidth;
     const float fullHeight=card ? clock::CardHeight(appearance) : stripHeight;
-    const float drawX=card ? 0.0f : std::round(((fullWidth-width)/2+(left-right)/2)*pixelScale)/pixelScale;
-    const float drawY=card ? 0.0f : std::round(((fullHeight-height)/2+(top-bottom)/2)*pixelScale)/pixelScale;
+    const float drawX=!secondsStrip ? 0.0f : std::round(((fullWidth-width)/2+(left-right)/2)*pixelScale)/pixelScale;
+    const float drawY=!secondsStrip ? 0.0f : std::round(((fullHeight-height)/2+(top-bottom)/2)*pixelScale)/pixelScale;
     bitmap.originX=0;
     bitmap.originY=0;
     bitmap.width=static_cast<unsigned>(std::ceil(fullWidth*pixelScale));
@@ -430,10 +333,10 @@ bool ClockRenderer::Render(clock::Style style, const clock::Appearance& appearan
     target->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
     target->BeginDraw();
     target->Clear(D2D1::ColorF(0,0,0,0));
-    if (card) {
-        const float side=std::min(fullWidth,fullHeight);
-        target->SetTransform(D2D1::Matrix3x2F::Translation((fullWidth-side)/2,(fullHeight-side)/2));
-        success=DrawCard(state_->write.get(),state_->draw.get(),target.get(),style,appearance,time,side);
+    if (!secondsStrip) {
+        const float faceWidth=card ? std::min(fullWidth,fullHeight) : fullWidth;
+        if (card) target->SetTransform(D2D1::Matrix3x2F::Translation((fullWidth-faceWidth)/2,(fullHeight-faceWidth)/2));
+        success=DrawFace(state_->write.get(),state_->draw.get(),target.get(),style,appearance,time,faceWidth);
     }
     for (const auto& prepared:lines) {
         Com<ID2D1SolidColorBrush> brush;

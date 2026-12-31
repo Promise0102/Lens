@@ -189,6 +189,9 @@ lume_enable_native_warnings(lume-spectrum-view)
 
 add_library(lume-weather-view STATIC platform/windows/weather/weather_view.cpp platform/windows/weather/weather_styles.cpp)
 target_sources(lume-weather-view INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/platform/windows/weather/weather_assets.rc")
+# The resource compiler does not report PNG dependencies to Ninja.
+file(GLOB weather_pngs CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/platform/windows/weather/assets/*.png")
+set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/platform/windows/weather/weather_assets.rc" APPEND PROPERTY OBJECT_DEPENDS "${weather_pngs}")
 target_include_directories(lume-weather-view PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_definitions(lume-weather-view PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_link_libraries(lume-weather-view PUBLIC lume-widget-ui lume-core)

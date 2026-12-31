@@ -52,6 +52,42 @@ void BalancedGames(){
     Check(!balancedIdle && IsWindowVisible(widget),"turning off balanced mode restores immediately");
     Stop();contextReader={};DestroyWindow(widget);
 }
+void ShellGamePause(){
+    using namespace window_layer;
+    HWND widget=Make(L"LensGameWidget",{20,20,220,180});
+    HWND island=Make(L"LensGameIsland",{280,10,510,55});
+    constexpr RECT screen{0,0,800,600};
+    Context simulated;
+    ULONGLONG now=100;
+    lume::shell::BalancedGamePolicy policy;
+    contextReader=[&]{return simulated;};
+    balancedPolicy=[&](const Context& c){return policy.Observe(c,now);};
+    Start(false); // Production keeps the independent capture-overlay bypass.
+    Register(widget,Kind::Desktop);
+    Register(island,Kind::Island,nullptr,true,true);
+    simulated.foreground=widget;
+    simulated.foreignForeground=true;
+    simulated.fullscreen.push_back(screen);
+    Refresh();Pump();
+    Check(!balancedIdle&&IsWindowVisible(widget)&&IsWindowVisible(island),
+          "transparent fullscreen selection does not park the desktop");
+    simulated.foregroundBounds=screen;
+    Refresh();Pump();
+    Check(balancedIdle&&Suppressed(widget)&&Suppressed(island),
+          "opaque foreground game pauses the desktop and hidden island");
+    ConfigureIsland(island,true,false);Pump();
+    Check(IsWindowVisible(island)&&!Suppressed(island)&&Suppressed(widget),
+          "opted-in fullscreen content keeps the island only");
+    ConfigureIsland(island,true,true);Pump();
+    Check(Suppressed(island),"pause resumes when fullscreen captions end");
+    simulated={};now+=900;Refresh();Pump();
+    Check(Suppressed(widget)&&Suppressed(island),"do not restart on a short Alt+Tab");
+    now+=1200;Refresh();Pump();
+    Check(!balancedIdle&&IsWindowVisible(widget)&&IsWindowVisible(island),
+          "all residents resume after the game");
+    Stop();contextReader={};
+    DestroyWindow(island);DestroyWindow(widget);
+}
 void FullscreenProtectionDisabled(){
     using namespace window_layer;
     HWND widget=Make(L"LumeCaptureWidget",{30,30,230,200});
@@ -615,7 +651,7 @@ int main(){
     wchar_t name[80]{};swprintf_s(name,L"LumeLayerPolicy-%lu",GetCurrentProcessId());
     HDESK desktop=CreateDesktopW(name,nullptr,nullptr,0,GENERIC_ALL,nullptr);
     if(!desktop)return 2;
-    std::thread test([&]{if(!SetThreadDesktop(desktop)){++failures;return;}BalancedGames();FullscreenProtectionDisabled();PopupContentOcclusion();DesktopPeekScenario();BlockedMaterialRestackScenario();ShellTransitionScenario();MaximizedWorkAreaTransitionScenario();FullscreenInputReleaseScenario();Scenario();DesktopRestoreScenario();DesktopMenuScenario();ImmediateRestackScenario();});test.join();CloseDesktop(desktop);
+    std::thread test([&]{if(!SetThreadDesktop(desktop)){++failures;return;}BalancedGames();ShellGamePause();FullscreenProtectionDisabled();PopupContentOcclusion();DesktopPeekScenario();BlockedMaterialRestackScenario();ShellTransitionScenario();MaximizedWorkAreaTransitionScenario();FullscreenInputReleaseScenario();Scenario();DesktopRestoreScenario();DesktopMenuScenario();ImmediateRestackScenario();});test.join();CloseDesktop(desktop);
     if(!failures)std::puts("PASS isolated display policy: fullscreen, multimonitor, families, late callbacks and application ceilings");
     return failures?1:0;
 }

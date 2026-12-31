@@ -45,6 +45,7 @@ constexpr UINT kApplicationCommandMessage = WM_APP + 26;
 constexpr UINT kLifecycleCleanupMessage = WM_APP + 27;
 constexpr UINT kMusicDropMessage = WM_APP + 28;
 constexpr UINT kDesktopStillReady = WM_APP + 29;
+constexpr UINT kReleaseFailedBrowser = WM_APP + 30;
 constexpr UINT_PTR kDesktopStillTimer = 4;
 constexpr UINT_PTR kIdleHomeTimer = 5;
 constexpr UINT kIdleHomeDelayMs = 12000;
@@ -319,11 +320,12 @@ struct WebViewPageWindow::State : std::enable_shared_from_this<State> {
     ~State() { Close(); if (loader) FreeLibrary(loader); }
     void Close() {
         if (closing) return;
+        closing = true;
+        ready = false;
         wallpaperCommands.clear();
         wallpaperDrops.clear();
         musicDrops.clear();
         applicationCommands.clear();
-        closing = true;
         ReleaseBrowser();
         handler = {};
         wallpaperHandler = {};
@@ -349,6 +351,9 @@ struct WebViewPageWindow::State : std::enable_shared_from_this<State> {
             if (completedRegistered) view->remove_NavigationCompleted(completedToken);
             if (fontResourceRegistered) view->remove_WebResourceRequested(fontResourceToken);
             if (fontFilterRegistered) view->RemoveWebResourceRequestedFilter(kMusicFontFilter, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+            // Cancel outstanding navigation after removing callbacks. Notes may
+            // still need the shared browser process, so close only this view.
+            view->Stop();
         }
         if (controller) controller->Close();
         suspendInFlight = false;
@@ -364,7 +369,7 @@ struct WebViewPageWindow::State : std::enable_shared_from_this<State> {
     }
     void Fail(const wchar_t* description, HRESULT code,
         const wchar_t* hint=L"请检查 Microsoft Edge WebView2 Runtime 和安装包内的 ui 目录。") {
-        if (closing) return;
+        if (closing || !error.empty()) return;
         result = 1;
         wchar_t hex[24]{};
         swprintf(hex, 24, L" (0x%08lX)", static_cast<unsigned long>(code));
@@ -374,6 +379,9 @@ struct WebViewPageWindow::State : std::enable_shared_from_this<State> {
         if (controller) controller->put_IsVisible(FALSE);
         if (hwnd) {
             KillTimer(hwnd, kStartupTimeout);
+            // A failed navigation may call us from a WebView event. Unwind it
+            // before closing the controller, keeping the native error UI alive.
+            PostMessageW(hwnd, kReleaseFailedBrowser, 0, 0);
             InvalidateRect(hwnd, nullptr, TRUE);
             if (verification) PostMessageW(hwnd, WM_CLOSE, 0, 0);
             else { ShowWindow(hwnd, SW_SHOWNORMAL); UpdateWindow(hwnd); }
@@ -557,7 +565,7 @@ struct WebViewPageWindow::State : std::enable_shared_from_this<State> {
         if (!PostMessageW(hwnd,message,0,0)) drops.pop_back();
     }
     void Command(ui::PageCommand command) {
-        if (closing || command == ui::PageCommand::Invalid) return;
+        if (closing || !error.empty() || command == ui::PageCommand::Invalid) return;
         using C = ui::PageCommand;
         switch (command) {
         case C::Minimize: ShowWindow(hwnd, SW_MINIMIZE); return;
@@ -810,13 +818,16 @@ struct WebViewPageWindow::State : std::enable_shared_from_this<State> {
         // Strong ownership during asynchronous creation; event subscriptions below use weak ownership.
         auto environmentReady = Handler<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler, HRESULT, ICoreWebView2Environment*>(
             L"{4e8a3389-c9d8-4bd2-b6b5-124fee6cc14d}", [self = shared_from_this()](HRESULT result, ICoreWebView2Environment* created) {
-                if (self->closing) return S_OK;
+                if (self->closing || !self->error.empty()) return S_OK;
                 if (FAILED(result) || !created) { self->Fail(L"WebView2 Runtime 启动失败", result); return S_OK; }
                 self->environment.CopyFrom(created);
                 self->Startup("environment-ready");
                 auto controllerReady = Handler<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler, HRESULT, ICoreWebView2Controller*>(
                     L"{6c4819f3-c9b7-4260-8127-c9f5bde7f68c}", [self](HRESULT hr, ICoreWebView2Controller* controller) {
-                        if (self->closing) { if (controller) controller->Close(); return S_OK; }
+                        if (self->closing || !self->error.empty()) {
+                            if (controller) controller->Close();
+                            return S_OK;
+                        }
                         if (FAILED(hr) || !controller) self->Fail(L"页面窗口创建失败", hr);
                         else self->AttachController(controller);
                         return S_OK;
@@ -944,7 +955,8 @@ LRESULT CALLBACK WebViewPageWindow::WindowProc(HWND hwnd, UINT message, WPARAM w
         buffer.Present(state->fullscreen?0.f:static_cast<float>(34*zoom*dpi));
         EndPaint(hwnd, &paint); return 0;
     }
-    case WM_CLOSE: DestroyWindow(hwnd); return 0;
+    case kReleaseFailedBrowser: if (!state->error.empty()) state->Close(); return 0;
+    case WM_CLOSE: state->Close(); DestroyWindow(hwnd); return 0;
     case WM_DESTROY: state->Close(); if(!state->ending)PostQuitMessage(state->result); return 0;
     case WM_NCDESTROY: state->hwnd = nullptr; SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0); break;
     }
@@ -1027,8 +1039,9 @@ int WebViewPageWindow::Run(HINSTANCE instance,CommandHandler handler,bool verifi
     // External quit can end Run while its HWND still exists. Destroy it without
     // posting another low-priority quit into the caller's background loop.
     state_->ending=true;
+    state_->Close();
     if(state_->hwnd)DestroyWindow(state_->hwnd);
-    state_->Close(); state_.reset(); CoUninitialize();
+    state_.reset(); CoUninitialize();
     return result;
 }
 void WebViewPageWindow::ConfigureThreadWake(UINT message,std::function<void()> handler) {

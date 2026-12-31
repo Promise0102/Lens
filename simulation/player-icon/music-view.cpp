@@ -61,7 +61,7 @@ void Save(const WidgetBitmap& pixels,const std::filesystem::path& file){
         reinterpret_cast<BYTE*>(const_cast<std::uint32_t*>(pixels.pixels.data())));
     Require(image.Save(file.c_str(),&png,nullptr)==Gdiplus::Ok,"PNG preview");
 }
-WidgetBitmap Render(float width,unsigned dpi,bool timed,bool hasCover,bool english=false){
+WidgetBitmap Render(float width,unsigned dpi,bool timed,bool hasCover,bool english=false,bool compact=false){
     constexpr float height=236;
     Frame p(GetModuleHandleW(nullptr),{});
     p.canvas=std::make_unique<WidgetCanvas>();
@@ -81,6 +81,7 @@ WidgetBitmap Render(float width,unsigned dpi,bool timed,bool hasCover,bool engli
     m.canSeek=m.canRepeat=timed;m.repeatMode=2;m.liked=timed?1:-1;
     p.seekHandler=[](const dynamic_island::Media&,double){throw std::runtime_error("draw must not send playback commands");};
     if(timed)m.lyrics=Cues();else if(hasCover)m.untimedPreview=Cues();
+    else m.localLyricsMissing=true;
     m.lyricFontSize=15;
     if(hasCover)p.cover=Art();
     p.accent=AlbumAccent(p.cover);
@@ -92,11 +93,34 @@ WidgetBitmap Render(float width,unsigned dpi,bool timed,bool hasCover,bool engli
     for(int i=0;i<250&&!p.playerIcon.Complete();++i)std::this_thread::sleep_for(std::chrono::milliseconds(2));
     Require(p.playerIcon.Image()!=nullptr,"synthetic player icon");
     p.mediaAt=GetTickCount64();p.animationChecked=p.mediaAt;p.lyricMotion=false;
+    if(compact){
+        constexpr float h=36;
+        p.expanded=false;p.height.Snap(h);m.lyrics.reset();
+        Require(p.canvas->Begin(width,h,dpi),"compact canvas");
+        p.canvas->Rounded({0,0,width,h},h/2,0x000000);
+        p.Compact(width,h,1.f);
+        WidgetBitmap out;
+        Require(p.canvas->Finish(out),"compact finish");
+        return out;
+    }
     Require(p.canvas->Begin(width,height,dpi),"music canvas");
     Require(p.MusicHit(width-23,14,width)==Frame::MusicSettings,"header settings hit");
     Require(p.MusicHit(width/2,164,width)==(timed?Frame::MusicSeek:299),"seek limited to measured timeline");
     for(int id:{1,2,3,Frame::MusicRepeat,Frame::MusicLike}){
         Require(p.MusicHit(Frame::MusicX(width,id),205,width)==(timed?id:299),"transport hit area and enabled state");
+    }
+    if(timed){
+        const auto old=m.app;
+        m.estimatedPosition=true;
+        Require(!p.MusicEnabled(Frame::MusicSeek),"no seek for an unrelated estimated clock");
+        m.app="LumaDesk:caption";
+        Require(!p.MusicEnabled(Frame::MusicSeek),"unknown recording must not seek");
+        m.neteaseSongId="netease:100";
+        Require(p.MusicHit(width/2,164,width)==Frame::MusicSeek,"Orpheus accepts log-backed seek");
+        for(int id:{1,2,3})Require(p.MusicHit(Frame::MusicX(width,id),205,width)==id,"Orpheus transport hit");
+        p.scrubUntil=GetTickCount64()+1500;
+        Require(p.ShowScrub(),"retain seek feedback before the player acknowledges");
+        p.scrubUntil=0;m.app=old;m.estimatedPosition=false;m.neteaseSongId.clear();
     }
     p.canvas->Rounded({0,0,width,height},30,0x333438);
     p.canvas->Rounded({.8f,.8f,width-1.6f,height-1.6f},29.2f,0x000000);
@@ -124,6 +148,13 @@ int wmain(int argc,wchar_t** argv){
     int code=0;
     try{
         const std::filesystem::path dir=argv[1];
+        auto thumbnail=Render(256,160,true,true,false,true);
+        auto fallback=Render(256,160,true,false,false,true);
+        unsigned changed=0;
+        for(unsigned y=11;y<48;++y)for(unsigned x=14;x<52;++x)
+            if(thumbnail.pixels[y*thumbnail.width+x]!=fallback.pixels[y*fallback.width+x])++changed;
+        Require(changed>800,"compact mode prefers the cover over the application badge");
+        Save(thumbnail,dir/L"music-compact.png");
         Save(Render(540,144,true,true),dir/L"music-standard.png");
         Save(Render(350,144,true,true),dir/L"music-narrow.png");
         Save(Render(540,120,true,true,true),dir/L"music-large.png");

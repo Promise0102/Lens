@@ -71,7 +71,12 @@ int main(){
     next.Style(media);
     const auto line=dynamic_island::CurrentLyric(media,1.6);
     verify(line.text==L"第二行测试"&&line.next==L"第三行测试","synchronized current/next and offset");
+    verify(dynamic_island::CurrentLyric(media,1.3,line.start).text==line.text,"ignore coarse player rollback at a line boundary");
+    verify(dynamic_island::CurrentLyric(media,0.,line.start).text==L"第一行测试","restart always releases hold even with a positive offset");
+    verify(dynamic_island::CurrentLyric(media,1.9,4.).text==line.text,"1.5s backward seek releases lyric hold");
+    verify(dynamic_island::CurrentLyric(media,1.3).text==L"第一行测试","scrubbing bypasses hold");
     media.playing=false;
+    verify(dynamic_island::CurrentLyric(media,1.3,line.start).text==L"第一行测试","paused timeline remains exact");
     verify(dynamic_island::CurrentLyric(media,1.6).text==line.text,"pause");
     verify(dynamic_island::CurrentLyric(media,.2).text==L"第一行测试","seek");
     media.id="next";media.title=L"无匹配";media.lyrics=local.Lookup(media);

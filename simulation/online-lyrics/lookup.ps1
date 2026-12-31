@@ -16,4 +16,10 @@ try{
         & (Join-Path $tmp "$name.exe")
         if($LASTEXITCODE){throw "Offline test failed: $name"}
     }
+    $brim=Join-Path $native '..\build-artifacts\native-rebuild\release\Brim'
+    if(Test-Path -LiteralPath "$brim\Lens.Brim.dll"){
+        Copy-Item -LiteralPath $brim -Destination "$tmp\Brim" -Recurse
+        & .\lookup.exe --brim
+        if($LASTEXITCODE){throw "BrimDeck native bridge test failed ($LASTEXITCODE)"}
+    }
 }finally{Pop-Location}

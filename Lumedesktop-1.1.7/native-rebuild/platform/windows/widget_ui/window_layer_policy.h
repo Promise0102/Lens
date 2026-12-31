@@ -135,7 +135,8 @@ struct Entry {
     bool aboveApplications = false, hideFullscreen = true;
     bool contentOccluded = false;
     bool fullscreenBypass = false;
-    bool islandCaptions = false;
+    RECT coverageBounds{};
+    bool covered = false;
 };
 inline thread_local std::unordered_map<HWND, Entry> windows;
 inline const Entry* IslandPolicy(const Entry& entry) {
@@ -193,9 +194,8 @@ inline bool Blocked(HWND window, const Entry& entry, const Context& state, const
     RECT bounds{}; if(proposed)bounds=*proposed;else GetWindowRect(window, &bounds);
     if (IsRectEmpty(&bounds) && entry.owner) GetWindowRect(entry.owner, &bounds);
     const auto* island=IslandPolicy(entry);
-    // Only the active island caption is exempt from the idle budget. Apps,
-    // presentation mode, exclusive fullscreen and other popups keep their rules.
-    if (balancedIdle && entry.kind!=Kind::Editor && !(entry.kind==Kind::Island&&entry.islandCaptions)) return true;
+    // An active caption or an island explicitly kept above games must stay usable.
+    if (balancedIdle && entry.kind!=Kind::Editor && !(entry.kind==Kind::Island&&!entry.hideFullscreen)) return true;
     return Protected(bounds,state,island?island->hideFullscreen:true);
 }
 inline void HideCompanions(HWND owner) {
@@ -215,11 +215,94 @@ inline void HideCompanions(HWND owner) {
 inline UINT RestackMessage() { static const UINT value = RegisterWindowMessageW(L"Lume.DesktopLevel.v1"); return value; }
 inline UINT PolicyMessage() { static const UINT value = RegisterWindowMessageW(L"Lume.DisplayPolicy.v1"); return value; }
 inline UINT ContentVisibilityMessage() { static const UINT value = RegisterWindowMessageW(L"Lume.ContentVisibility.v1"); return value; }
+// Sample the Z order once per policy tick. A window contributes only to
+// surfaces below it. Preserve holes in custom window regions and ignore
+// layered, click-through, cloaked and shell surfaces when opacity is unknown.
+inline thread_local bool allDesktopCovered = false;
+inline void SampleDesktopCoverage() {
+    struct Scan {
+        unsigned remaining = 0, covered = 0;
+        RECT extent{};
+        DWORD shell = 0;
+        HRGN mask = nullptr, part = nullptr, frame = nullptr;
+    } scan;
+    allDesktopCovered = false;
+    for (auto& [hwnd, entry] : windows) {
+        entry.coverageBounds = {};
+        entry.covered = false;
+        if (entry.kind != Kind::Desktop || entry.owner || entry.fullscreenBypass ||
+            !IsWindowVisible(hwnd) || IsIconic(hwnd)) continue;
+        RECT rect{};
+        if (!GetWindowRect(hwnd, &rect) || IsRectEmpty(&rect)) continue;
+        entry.coverageBounds = rect;
+        UnionRect(&scan.extent, &scan.extent, &rect);
+        ++scan.remaining;
+    }
+    if (!scan.remaining) return;
+    const auto total = scan.remaining;
+    GetWindowThreadProcessId(GetShellWindow(), &scan.shell);
+    scan.mask = CreateRectRgn(0,0,0,0);
+    scan.part = CreateRectRgn(0,0,0,0);
+    scan.frame = CreateRectRgn(0,0,0,0);
+    if (scan.mask && scan.part && scan.frame) {
+        EnumWindows([](HWND hwnd, LPARAM data) -> BOOL {
+            auto& s = *reinterpret_cast<Scan*>(data);
+            const auto found = windows.find(hwnd);
+            if (found != windows.end()) {
+                auto& entry = found->second;
+                const RECT& r = entry.coverageBounds;
+                if (!IsRectEmpty(&r)) {
+                    if (SetRectRgn(s.part, r.left, r.top, r.right, r.bottom) &&
+                        CombineRgn(s.part, s.part, s.mask, RGN_DIFF) == NULLREGION) {
+                        entry.covered = true;
+                        ++s.covered;
+                    }
+                    if (!--s.remaining) return FALSE;
+                }
+                return TRUE;
+            }
+            if (!IsWindowVisible(hwnd) || IsIconic(hwnd) ||
+                !ForegroundCanOccludeContent(static_cast<DWORD>(GetWindowLongPtrW(hwnd,GWL_EXSTYLE)))) return TRUE;
+            RECT rect{};
+            if (!GetWindowRect(hwnd, &rect) || !Intersects(rect, s.extent)) return TRUE;
+            DWORD pid = 0, cloaked = 0;
+            GetWindowThreadProcessId(hwnd, &pid);
+            if (!pid || (pid == s.shell && ShellSurface(hwnd))) return TRUE;
+            if (pid == GetCurrentProcessId() && (Registered(hwnd) ||
+                GetPropW(hwnd, lume::window_ids::GlassSurfaceOwnerProp) ||
+                GetPropW(hwnd, lume::window_ids::DesktopCompanionOwnerProp))) return TRUE;
+            if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked)
+                return TRUE;
+            RECT bounds{};
+            if (FAILED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &bounds, sizeof(bounds))))
+                bounds = rect;
+            if (!IntersectRect(&bounds, &bounds, &s.extent) ||
+                !SetRectRgn(s.frame, bounds.left, bounds.top, bounds.right, bounds.bottom)) return TRUE;
+            HRGN shape = s.frame;
+            if (GetWindowRgn(hwnd, s.part) != ERROR) {
+                if (OffsetRgn(s.part, rect.left, rect.top) == ERROR ||
+                    CombineRgn(s.part, s.part, s.frame, RGN_AND) == ERROR) return TRUE;
+                shape = s.part;
+            }
+            return CombineRgn(s.mask, s.mask, shape, RGN_OR) != ERROR;
+        }, reinterpret_cast<LPARAM>(&scan));
+    }
+    if (scan.mask) DeleteObject(scan.mask);
+    if (scan.part) DeleteObject(scan.part);
+    if (scan.frame) DeleteObject(scan.frame);
+    allDesktopCovered = scan.covered == total;
+}
 inline bool ContentOccluded(HWND window) {
-    if (!enabled || !context.foreignForeground || IsRectEmpty(&context.foregroundBounds)) return false;
+    if (!enabled) return false;
     const auto found = windows.find(window);
     if (found == windows.end()) return false;
     const Entry* entry=&found->second;
+    if (entry->kind == Kind::Desktop && !IsRectEmpty(&entry->coverageBounds)) {
+        RECT current{};
+        return entry->covered && !entry->fullscreenBypass && GetWindowRect(window, &current) &&
+            EqualRect(&current, &entry->coverageBounds);
+    }
+    if (!context.foreignForeground || IsRectEmpty(&context.foregroundBounds)) return false;
     for(unsigned depth=0;entry->owner&&depth<8;++depth) {
         const auto owner=windows.find(entry->owner);if(owner==windows.end())return false;entry=&owner->second;
     }
@@ -251,6 +334,8 @@ inline void Apply(HWND window) {
     if (blocked == previous.suppressed && !(Suppressed(window) && !blocked) &&
         !(blocked && IsWindowVisible(window))) return;
     found->second.suppressed = blocked;
+    if (previous.kind == Kind::Desktop && previous.suppressed != blocked)
+        PostMessageW(window, ContentVisibilityMessage(), 0, 0);
     const bool wasApplying = applying; applying = true;
     if (blocked) {
         SetPropW(window, lume::window_ids::LayerSuppressedProp, reinterpret_cast<HANDLE>(1));
@@ -277,8 +362,13 @@ inline void Apply(HWND window) {
     applying = wasApplying;
     if (observer) observer(window, previous.kind, blocked);
 }
-inline void Update(const Context& next) {
+inline void Update(const Context& next, bool sampleDesktop = false) {
     context = next;
+    if (enabled && sampleDesktop) SampleDesktopCoverage();
+    else {
+        allDesktopCovered = false;
+        for (auto& pair : windows) pair.second.coverageBounds = {};
+    }
     std::vector<HWND> roots, children;
     for (const auto& pair : windows) (pair.second.owner ? children : roots).push_back(pair.first);
     for (const auto window : roots) Apply(window);
@@ -288,8 +378,14 @@ inline void Refresh() {
     if (!enabled) return;
     auto next=ReadContext();
     balancedPolicyIdle=balancedPolicy && balancedPolicy(next);
-    balancedIdle=fullscreenProtection && balancedPolicyIdle;
-    Update(next);
+    // The shell disables blanket fullscreen hiding for capture overlays.
+    // An opaque game still needs to park its widgets. Keep that decision
+    // during the policy's short Alt+Tab grace period.
+    const bool opaqueApp = next.foreignForeground && !IsRectEmpty(&next.foregroundBounds);
+    balancedIdle = balancedPolicyIdle && (fullscreenProtection || balancedIdle || opaqueApp ||
+        (next.foreground && next.foreignForeground && next.exclusive));
+    // Parked widgets are already suppressed. No need to enumerate the desktop.
+    Update(next, !contextReader && !balancedIdle);
 }
 inline void WantVisible(HWND window) {
     const auto i=windows.find(window);if(i==windows.end())return;
@@ -385,11 +481,10 @@ inline bool Register(HWND window, Kind kind, HWND owner = nullptr, bool aboveApp
     if (enabled) { context = ReadContext(); Apply(window); }
     return true;
 }
-inline void ConfigureIsland(HWND window,bool aboveApplications,bool hideFullscreen,bool captions=false) {
+inline void ConfigureIsland(HWND window,bool aboveApplications,bool hideFullscreen) {
     const auto found=windows.find(window);
     if(found==windows.end()||found->second.kind!=Kind::Island)return;
     found->second.aboveApplications=aboveApplications;found->second.hideFullscreen=hideFullscreen;
-    found->second.islandCaptions=captions&&aboveApplications&&!hideFullscreen;
     if(enabled){context=ReadContext();Apply(window);}
 }
 inline bool SetFullscreenBypass(HWND window,bool bypass) {

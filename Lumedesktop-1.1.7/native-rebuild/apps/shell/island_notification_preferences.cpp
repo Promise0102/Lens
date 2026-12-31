@@ -18,14 +18,18 @@ constexpr std::array Flags{
     Flag{"messagesQQ", &Preferences::messagesQQ},
     Flag{"messagesWeChat", &Preferences::messagesWeChat}, Flag{"messagePreview", &Preferences::messagePreview},
     Flag{"updateEnabled", &Preferences::updateEnabled},
-    Flag{"wechatSummaries", &Preferences::wechatSummaries}};
-struct Number { const char* key; int Preferences::* member; int minimum, maximum; };
+    Flag{"wechatSummaries", &Preferences::wechatSummaries},
+    Flag{"messagesAI", &Preferences::messagesAI}, Flag{"codexTasks", &Preferences::codexTasks}};
+struct Number { const char* key; int Preferences::* member; int minimum, maximum; bool history = false; };
 constexpr std::array Numbers{
     Number{"waterIntervalMinutes", &Preferences::waterIntervalMinutes, 15, 240},
     Number{"waterGoal", &Preferences::waterGoal, 1, 20},
     Number{"standIntervalMinutes", &Preferences::standIntervalMinutes, 15, 240},
     Number{"sleepLeadMinutes", &Preferences::sleepLeadMinutes, 0, 120},
-    Number{"temperatureDropDegrees", &Preferences::temperatureDropDegrees, 1, 15}};
+    Number{"temperatureDropDegrees", &Preferences::temperatureDropDegrees, 1, 15},
+    Number{"historyWeChatLimit", &Preferences::historyWeChatLimit, 1, 15, true},
+    Number{"historyQQLimit", &Preferences::historyQQLimit, 1, 15, true},
+    Number{"historyAILimit", &Preferences::historyAILimit, 1, 15, true}};
 bool Time(const std::string& value) {
     if (value.size() != 5 || value[2] != ':') return false;
     for (const auto index : {0, 1, 3, 4}) if (value[index] < '0' || value[index] > '9') return false;
@@ -51,7 +55,7 @@ bool Set(Preferences& next, const std::string& key, const Json& value) {
         next.*field.member = value.get<int>(); return true;
     }
     if (key == "offWorkStyle") {
-        if (!value.is_string() || (value != "default" && value != "squidward")) return false;
+        if (!value.is_string() || (value != "default" && value != "countdown")) return false;
         next.offWorkStyle = value.get<std::string>(); return true;
     }
     if ((key != "sleepTime" && key != "offWorkTime") || !value.is_string() || !Time(value.get<std::string>())) return false;
@@ -63,15 +67,23 @@ bool DecodeCurrent(const Json& json, Preferences& result) {
     if (!json.is_object()) return false;
     const bool legacy = !json.contains("updateEnabled");
     const bool prior = !json.contains("wechatSummaries");
-    if (legacy && !prior) return false;
-    if (json.size() != Flags.size() + Numbers.size() + 3 - (legacy ? 1 : 0) - (prior ? 1 : 0)) return false;
+    const bool beforeAI = !json.contains("messagesAI");
+    const bool beforeLimits = !json.contains("historyWeChatLimit");
+    if ((beforeAI && !beforeLimits) || (legacy && !prior) || (prior && !beforeAI) || beforeAI != !json.contains("codexTasks")) return false;
+    if (json.size() != Flags.size() + Numbers.size() + 3 - (legacy ? 1 : 0) -
+                       (prior ? 1 : 0) - (beforeAI ? 2 : 0) - (beforeLimits ? 3 : 0)) return false;
     for (const auto& field : Flags)
         if (!json.contains(field.key) && !(legacy && field.member == &Preferences::updateEnabled) &&
-            !(prior && field.member == &Preferences::wechatSummaries)) return false;
-    for (const auto& field : Numbers) if (!json.contains(field.key)) return false;
+            !(prior && field.member == &Preferences::wechatSummaries) &&
+            !(beforeAI && (field.member == &Preferences::messagesAI || field.member == &Preferences::codexTasks))) return false;
+    for (const auto& field : Numbers) if (!json.contains(field.key) && !(beforeLimits && field.history)) return false;
     if (!json.contains("sleepTime") || !json.contains("offWorkTime") || !json.contains("offWorkStyle")) return false;
     Preferences next;
-    for (const auto& item : json.items()) if (!Set(next, item.key(), item.value())) return false;
+    for (const auto& item : json.items()) {
+        // Upgrade the retired sound style only when reading an existing file.
+        if (item.key() == "offWorkStyle" && item.value() == "squidward") next.offWorkStyle = "countdown";
+        else if (!Set(next, item.key(), item.value())) return false;
+    }
     next.updateEnabled = false;
     if (!next.messagesWeChat || !next.messagePreview) next.wechatSummaries = false;
     result = std::move(next); return true;
@@ -118,7 +130,11 @@ void IslandNotificationPreferences::Load() {
     if (files_.ReadBounded(path_, MaxFileBytes, data)) {
         const auto value = Json::parse(data, nullptr, false);
         if (value.is_object() && value.size() == 2 && value.contains("version") && value.contains("preferences") &&
-            VersionOne(value["version"]) && Decode(value["preferences"], preferences_)) {
+            value["version"].is_number_integer() && (value["version"]==1 || value["version"]==2) &&
+            Decode(value["preferences"], preferences_)) {
+            // Prior consent covered a single visible top row only. BrimDeck
+            // can read the visible list for each account, so ask again.
+            if (value["version"]==1) preferences_.wechatSummaries = false;
             loaded_ = "loaded"; return;
         }
     }
@@ -128,7 +144,7 @@ void IslandNotificationPreferences::Load() {
 }
 bool IslandNotificationPreferences::Commit(const Preferences& next) {
     if (path_.empty()) { error_ = "save"; return false; }
-    const auto data = Json{{"version", 1}, {"preferences", Encode(next)}}.dump();
+    const auto data = Json{{"version", 2}, {"preferences", Encode(next)}}.dump();
     const auto temporary = path_ + ".tmp";
     if (data.size() <= MaxFileBytes && files_.Write(temporary, data) && files_.Rename(temporary, path_)) {
         preferences_ = next; loaded_ = "loaded"; error_.clear(); return true;

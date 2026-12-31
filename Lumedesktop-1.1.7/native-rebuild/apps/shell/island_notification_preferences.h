@@ -27,6 +27,11 @@ struct IslandNotificationSettings {
     bool messagePreview = false;
     bool updateEnabled = false;
     bool wechatSummaries = false;
+    bool messagesAI = false;
+    bool codexTasks = false;
+    int historyWeChatLimit = 5;
+    int historyQQLimit = 5;
+    int historyAILimit = 5;
 };
 
 // Page preferences only. Reading or saving these settings never grants access,

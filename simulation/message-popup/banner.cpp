@@ -109,7 +109,7 @@ struct Harness {
     }
     void Verify(){
         NotificationIconCache icons;
-        Check(static_cast<bool>(icons.Load("wechat")),"bundled WeChat icon");
+        Check(static_cast<bool>(icons.Load("wechat")),"local or fallback WeChat icon");
         const std::wstring brief=L"明天早上八点在南门集合，沿湖边走到观景台。\n记得带水和轻便的雨衣，山顶可能有风。";
         const auto first=Message("test:1",brief);
         Check(island.ShowNotification(first),"present test message");
@@ -154,11 +154,15 @@ struct Harness {
         Click(detailWidth-29,31);ExpectClosed();
         Check(activated==1,"detail controls are local");
         auto timeout=Message("test:4",brief);
-        timeout.durationMs=1000;
+        const auto started=GetTickCount64();
         Check(island.ShowNotification(timeout),"timeout message");
         island.Settle();
-        SendMessageW(Window(),WM_MOUSELEAVE,0,0);
-        std::this_thread::sleep_for(std::chrono::milliseconds(1075));
+        SendMessageW(Window(),WM_MOUSEMOVE,0,MAKELPARAM(Pixel(110),Pixel(58)));
+        std::this_thread::sleep_for(std::chrono::milliseconds(2650));
+        MSG early{};
+        for(unsigned i=0;i<20&&PeekMessageW(&early,Window(),WM_TIMER,WM_TIMER,PM_REMOVE);++i)
+            Check(early.wParam!=7,"message must stay up until the three-second timeout");
+        while(GetTickCount64()-started<3075)Sleep(5);
         // Dispatch only the real timer belonging to the test island.
         MSG timer{};bool expired=false;
         for(unsigned round=0;round<24&&!expired;++round){
@@ -166,12 +170,18 @@ struct Harness {
                 if(timer.wParam==7){DispatchMessageW(&timer);expired=true;}
             }else Sleep(10);
         }
-        Check(expired,"expiry timer delivered");
+        Check(expired,"three-second expiry timer delivered while hovering");
         FinishExit();ExpectClosed();
         Check(activated==1&&shown==4,"timeout is silent");
         Check(island.ShowNotification(Message("test:5",brief)),"explicit dismiss message");
         SettleText();Click(360,23);FinishExit();ExpectClosed();
         Check(activated==1&&shown==5,"close button is silent");
+        IslandNotification ai{"codex-local:demo",L"Codex",L"需要你选择，请在 Codex 中查看",{},"ai","ai"};
+        ai.app=L"Codex";
+        Check(island.ShowNotification(ai),"AI task popup");
+        SettleText();Save(L"banner-ai.png");
+        Check(Dimensions().cy==banner.cy,"same layout for AI and chat messages");
+        island.ClearMessageNotifications(false,false,true);island.Settle();ExpectClosed();
         auto history=std::make_shared<std::vector<IslandHistoryEntry>>();
         const auto add=[&](std::uint64_t id,std::string app,const wchar_t* title,const std::wstring& body,const wchar_t* time){
             IslandHistoryEntry row;row.source=app=="qq"?L"QQ":app=="wechat"?L"微信":L"待办";
@@ -202,24 +212,31 @@ struct Harness {
         columns.Choose(notice_columns::Kind::All,*history);
         columns.Choose(notice_columns::Kind::ReadAll,*history);
         Check(!columns.HasUnread(*history),"read all");
-        island.SetHistorySource(history,[this](std::uint64_t id){if(id==201||id==204)++historyOpens;return true;},
-            [this](std::uint64_t id){if(id==201)++deleted;});
+        const auto read=std::make_shared<std::set<std::uint64_t>>();
+        island.SetHistorySource(history,[this](std::uint64_t id){if(id==201)++historyOpens;return true;},
+            [this](std::uint64_t id){if(id==201)++deleted;},read);
         island.Expand(true);island.Settle();
         Click(54,14);Check(island.Page()==IslandPage::History,"history tab");
-        Check(std::abs(Dimensions().cx-Pixel(720))<3,"two-column view width");
-        Click(533,91);Check(island.Page()==IslandPage::History&&island.Expanded(),"history keeps inline details");
+        constexpr float width=notice_columns::Width,height=notice_columns::Height;
+        const auto panel=Dimensions();
+        Check(std::abs(panel.cx-Pixel(width))<3&&std::abs(panel.cy-Pixel(height))<3,"two-column view dimensions");
+        constexpr float rowX=width-175,firstRow=99,footer=height-31;
+        Click(rowX,firstRow);Check(island.Page()==IslandPage::History&&island.Expanded(),"history keeps inline details");
+        Check(read->count(201)&&read->count(203)&&!read->count(202),"grouped WeChat conversation selected");
         SettleText();Save(L"history-detail.png");const auto list=island.Frame();
-        Click(536,186);SettleText();Save(L"history-long.png");
+        Click(rowX,firstRow+2*notice_columns::RowStep);SettleText();Save(L"history-long.png");
+        Check(read->count(204)&&!read->count(202),"long WeChat conversation selected");
         const auto view=island.Frame();Check(view.pixels!=list.pixels,"history detail opened");
         Wheel(-WHEEL_DELTA);
         Check(island.Frame().pixels!=view.pixels,"long history scrolls");
         Wheel(20*WHEEL_DELTA);
-        Click(650,15);SettleText();Save(L"history-qq.png");
+        Click(width-132,18);SettleText();Save(L"history-qq.png");
+        Check(read->count(202)&&read->count(205)&&!read->count(206),"QQ filter selects only its first conversation");
         Check(island.Page()==IslandPage::History&&!deleted&&activated==1,"filter does not activate apps");
         Check(historyOpens==0,"reading history must not open a real app");
-        Click(550,15);Click(535,91);
-        Click(35,280);Check(deleted==1&&historyOpens==0,"delete invokes only the matching simulated action");
-        Click(367,280);Check(historyOpens==1&&!island.Expanded(),"explicit simulated app activation once");
+        Click(width-218,18);Click(rowX,firstRow);
+        Click(36,footer);Check(deleted==1&&historyOpens==0,"delete invokes only the matching simulated action");
+        Click(391,footer);Check(historyOpens==1&&!island.Expanded(),"explicit simulated app activation once");
         island.Expand(false);island.Settle();ExpectClosed();
         island.Stop();
     }

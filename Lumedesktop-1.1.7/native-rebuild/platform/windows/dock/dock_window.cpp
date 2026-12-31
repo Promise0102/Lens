@@ -555,12 +555,16 @@ struct DockWindow::Impl {
         desktopLayer.Place();
         if (desktopLayer.Covered() == wasCovered) return;
         if (desktopLayer.Covered()) {
-            // Fullscreen protection: release the glass too.
+            // No vblank waits or software frames behind a fullscreen game.
+            clock.Pause();
             hovering = false;
             HidePreview();
             material.Detach();
             lastMaterial = {};
-        } else if (Paint()) desktopLayer.Place();  // The new glass surface joins the pair.
+        } else if (Paint()) {
+            desktopLayer.Place();  // The new glass surface joins the pair.
+            Animate();  // Finish any springs interrupted by fullscreen.
+        }
     }
     bool Show(std::vector<dock::Item> next, const DockAppearance& nextLook) {
         if (!Create()) return false;
@@ -648,7 +652,7 @@ struct DockWindow::Impl {
         return true;
     }
     void Animate() {
-        if (!icons || clock.Running()) return;
+        if (!icons || desktopLayer.Covered() || clock.Running()) return;
         lastFrame = AnimationSeconds();
         clock.Start(icons, FrameMessage);
     }
@@ -709,6 +713,7 @@ struct DockWindow::Impl {
     }
     bool Paint() {
         if (!icons || !visible || !iconCanvas) return false;
+        if (desktopLayer.Covered()) return true;
         if (look.reflection) {
             for (auto it = mirrors.begin(); it != mirrors.end();)
                 it = it->second.first.expired() ? mirrors.erase(it) : std::next(it);
@@ -1768,7 +1773,7 @@ struct DockWindow::Impl {
             return 0;
         case FrameMessage: {
             self->clock.Consumed();
-            if (!self->visible) { self->clock.Pause(); return 0; }
+            if (!self->visible || self->desktopLayer.Covered()) { self->clock.Pause(); return 0; }
             // The bitmap path does a software draw, readback and layered-window
             // update. On high-refresh displays, skip surplus vblanks.
             if (AnimationSeconds() - self->lastFrame < MinFrameInterval) return 0;

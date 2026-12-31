@@ -35,6 +35,7 @@ struct NativeWidgetWindow::State {
         // The presented DIB survives for immediate restoration and printing.
         // A hidden/covered window does not also need its previous WIC target.
         if(!next&&canvas)canvas->ReleaseSurface();
+        if(next&&repaintPending&&!configuring)Paint();
         if(ports.contentVisibilityChanged)ports.contentVisibilityChanged(next);
     }
     widget::Preferences Bounds()const{
@@ -204,6 +205,10 @@ struct NativeWidgetWindow::State {
     bool CloseAt(float x,float y)const{return ports.showCloseButton&&x>=Width()-26&&x<Width()-6&&y>=4&&y<24;}
     bool Paint(){
         if(!window||!canvas||stopping)return false;
+        // Keep the last presented frame. Coalesce model updates into one
+        // redraw on exposure, without blocking initial placement or resizing.
+        if(!configuring&&visibilityKnown&&!ContentVisible()){repaintPending=true;return true;}
+        repaintPending=false;
         const auto w=Width(),h=Height();
         if(!canvas->Begin(w,h,dpi))return false;
         // Where a layered window takes the mouse is decided here, by alpha:
@@ -529,7 +534,7 @@ struct NativeWidgetWindow::State {
     HWND display=nullptr;LayeredSurface displaySurface;bool hitDirty=true;
     bool configuring=false,stopping=false,hover=false,closeHover=false,pressed=false,menu=false,resizing=false;
     bool placementFailed=false;
-    bool visibilityKnown=false,contentVisible=false;
+    bool visibilityKnown=false,contentVisible=false,repaintPending=false;
 };
 NativeWidgetWindow::NativeWidgetWindow(HINSTANCE instance,std::wstring title,widget::Limits limits,WidgetWindowPorts ports):
     state_(std::make_unique<State>(instance,std::move(title),limits,std::move(ports))){}

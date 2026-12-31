@@ -8,6 +8,7 @@
 #include "core/widget/widget_preferences.h"
 #include "apps/shell/island_reminder_scheduler.h"
 #include "platform/windows/dynamic_island/island_window.h"
+#include "platform/windows/dynamic_island/island_batteries.h"
 #include <windows.h>
 #include <functional>
 #include <memory>
@@ -72,6 +73,8 @@ struct DynamicIslandSessionOptions {
     std::function<void(bool)> reminderVoice;
     std::function<float()> reminderVoiceLevel;
     std::function<std::optional<unsigned>()> reminderVoicePosition;
+    // Production reads the shared asynchronous cache. Omitted in isolated verification.
+    std::function<platform::windows::IslandBatteries()> batterySnapshot;
 };
 
 class DynamicIslandSession final {
@@ -104,6 +107,7 @@ public:
     const widget::Preferences& Snapshot() const;
     void Shutdown();
     bool Running() const;
+    bool HideFullscreen() const;
     // Atomic consumer state, safe for the music worker to query.
     bool AnalysisActive() const;
     HWND Handle() const;

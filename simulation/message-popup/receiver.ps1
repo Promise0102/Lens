@@ -10,11 +10,21 @@ try {
     if($LASTEXITCODE){throw 'Receiver test compile failed'}
     & .\receiver.exe
     if($LASTEXITCODE){throw 'Receiver tests failed'}
+    $brim=Join-Path $native '..\build-artifacts\native-rebuild\release\Brim'
+    if(Test-Path -LiteralPath "$brim\Lens.Brim.dll"){
+        [void](New-Item -Path "$tmp\Brim" -ItemType Directory)
+        foreach($f in 'Lens.Brim.dll','Lens.Brim.runtimeconfig.json','Lens.Brim.deps.json'){
+            Copy-Item -LiteralPath "$brim\$f" -Destination "$tmp\Brim"
+        }
+        & .\receiver.exe --brim
+        if($LASTEXITCODE){throw 'BrimDeck integration tests failed'}
+    }
 }finally{
     Pop-Location
-    foreach($name in 'receiver.exe','receiver.obj'){
+    foreach($name in 'receiver.exe','receiver.obj','Brim\Lens.Brim.dll','Brim\Lens.Brim.runtimeconfig.json','Brim\Lens.Brim.deps.json'){
         $path=Join-Path $tmp $name
         if(Test-Path -LiteralPath $path){Remove-Item -LiteralPath $path}
     }
+    if(Test-Path -LiteralPath "$tmp\Brim"){[IO.Directory]::Delete("$tmp\Brim",$false)}
     [IO.Directory]::Delete($tmp,$false)
 }

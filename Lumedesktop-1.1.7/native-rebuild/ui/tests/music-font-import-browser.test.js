@@ -13,9 +13,9 @@ test('production app imports native font assets, hands off leases and restores c
   const ui=path.resolve(fileURLToPath(new URL('..',import.meta.url)));
   const {chromium}=createRequire(import.meta.url)(process.env.LUME_PLAYWRIGHT_DIR||
     path.join(homedir(),'.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright'));
-  const bytes=await readFile(path.join(ui,'assets/fonts/Quicksand.otf'));
+  const bytes=await readFile(path.join(ui,'vendor/notes-math/fonts/KaTeX_Main-Regular.woff2'));
   const id='a'.repeat(32),badId='b'.repeat(32);
-  const asset={id,family:`LumeImportedFont_${id}`,label:'Original Quicksand',extension:'otf',size:bytes.length};
+  const asset={id,family:`LumeImportedFont_${id}`,label:'KaTeX Main',extension:'woff2',size:bytes.length};
   const badAsset={id:badId,family:`LumeImportedFont_${badId}`,label:'Invalid font',extension:'woff2',size:4};
   const server=createServer(async(req,res)=>{
     const pathname=new URL(req.url,'http://localhost').pathname;
@@ -24,7 +24,7 @@ test('production app imports native font assets, hands off leases and restores c
     if(!file.startsWith(ui+path.sep))return res.writeHead(403).end();
     try {
       res.setHeader('Content-Type',({'.html':'text/html; charset=utf-8','.js':'text/javascript',
-        '.css':'text/css','.webp':'image/webp','.otf':'font/otf'})[path.extname(file)]||'application/octet-stream');
+        '.css':'text/css','.webp':'image/webp','.woff2':'font/woff2'})[path.extname(file)]||'application/octet-stream');
       res.end(await readFile(file));
     } catch {res.writeHead(404).end();}
   });
@@ -111,9 +111,9 @@ test('production app imports native font assets, hands off leases and restores c
     const childPending=new Promise(resolve=>releaseChild=resolve);
     await page.route('https://lume-fonts.local/**',async route=>{
       const filename=new URL(route.request().url()).pathname;
-      assert.ok([`/${id}.otf`,`/${badId}.woff2`].includes(filename),'only metadata-derived native font URLs');
-      const body=filename===`/${id}.otf`?bytes:Buffer.alloc(4);
-      if(filename===`/${id}.otf`&&++fontRequests===2)await childPending;
+      assert.ok([`/${id}.woff2`,`/${badId}.woff2`].includes(filename),'only metadata-derived native font URLs');
+      const body=filename===`/${id}.woff2`?bytes:Buffer.alloc(4);
+      if(filename===`/${id}.woff2`&&++fontRequests===2)await childPending;
       await route.fulfill({status:200,headers:{'access-control-allow-origin':'*',
         'content-type':'application/octet-stream','content-length':String(body.length)},body});
     });

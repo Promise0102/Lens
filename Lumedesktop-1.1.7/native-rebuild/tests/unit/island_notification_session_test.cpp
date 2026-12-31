@@ -176,7 +176,7 @@ void CheckNotificationDispatcher() {
     }
     Check(NotificationDispatchers().empty(), "ordinary session destruction also releases its notification dispatcher");
 }
-void CheckSquidwardPresentation(layer::Context& policy) {
+void CheckCountdownPresentation(layer::Context& policy) {
     Check(IslandWindows().empty(), "earlier session leaves no island windows before voice verification");
     auto connected = platform::windows::ConnectedIslandMonitors();
     Check(!connected.empty(), "read one actual monitor for isolated mirror geometry");
@@ -205,7 +205,7 @@ void CheckSquidwardPresentation(layer::Context& policy) {
     shell::DynamicIslandSession session(GetModuleHandleW(nullptr), options, &files);
     Check(session.Restore(), "restore isolated voice session without enabling it");
     session.HandlePage(PageCommand::IslandScreenFirst);
-    Saved(session, "offWorkStyle", "squidward"); Saved(session, "offWorkEnabled", true);
+    Saved(session, "offWorkStyle", "countdown"); Saved(session, "offWorkEnabled", true);
     Check(!session.Running() && voiceStarts == 0, "saved voice choices alone create no island or audio");
     session.HandlePage(PageCommand::IslandEnable); session.HandlePage(PageCommand::IslandAutoHideOff);
     const auto mirrored = [&](bool overlay, const char* stage) {
@@ -222,7 +222,7 @@ void CheckSquidwardPresentation(layer::Context& policy) {
         }
     };
     mirrored(false, "before-trigger");
-    Check(voiceStarts == 0, "17:59:54 remains silent before an 18:00 squidward reminder");
+    Check(voiceStarts == 0, "17:59:54 remains silent before an 18:00 countdown reminder");
     const auto foreground = GetForegroundWindow();
     context.nowMs += 1000; context.secondOfMinute = 55; session.PollNotifications();
     mirrored(true, "first-trigger");
@@ -232,12 +232,12 @@ void CheckSquidwardPresentation(layer::Context& policy) {
     Check(voiceStarts == 1 && levelReads > 0 && GetForegroundWindow() == foreground,
         "repeated polls do not restart voice and native rendering reads its PCM level without activation");
     const auto readsBeforeAdvance=positionReads;
-    audioPosition=1367;Pump(80);
+    audioPosition=2000;Pump(80);
     Check(positionReads>=readsBeforeAdvance+2 && voiceStarts==1,
         "both native mirrors read the shared recording position without starting another voice");
     audioPosition.reset();Pump(45);
     Check(voiceStarts==1&&voicePlaying,"an unavailable device-position sample does not stop or restart shared voice");
-    audioPosition=3720;Pump(45);
+    audioPosition=5000;Pump(45);
     NoMessaging(Notifications(session));
     Saved(session, "offWorkEnabled", false);
     mirrored(false, "reminder-disabled");
@@ -333,40 +333,37 @@ void CheckReminderHistory() {
     shell::IslandReminderTick context;
     context.localDay = 20000;
     context.minuteOfDay = 12 * 60;
-    unsigned opened = 0;
+    unsigned countdownStarts = 0;
     std::string openedTask;
     shell::DynamicIslandSessionOptions options;
     options.preferencesPath = "history-island.json";
     options.notificationContext = [&] { return context; };
     options.monotonicMillis = [&] { return context.nowMs; };
     options.notificationAllowed = [&] { return !context.locked; };
-    options.openUpdateSettings = [&] { ++opened; };
+    options.reminderVoice = [&](bool playing) { if (playing) ++countdownStarts; };
     options.todos.openTask = [&](const std::string& task) { openedTask = task; };
     const std::string path = "history-island-reminder-history.json";
     {
         shell::DynamicIslandSession session(GetModuleHandleW(nullptr), options, &files);
-        Check(session.Restore() && !session.ShowUpdateNotice("9.3.0") && !files.Exists(path),
-            "the disabled island neither displays nor records an update");
+        Check(session.Restore() && !files.Exists(path), "the disabled island starts with no reminder history");
+        Check(Set(session,"updateEnabled",true)["saved"] == false, "retired update reminders cannot be enabled");
+        Saved(session, "offWorkTime", "12:01");
+        Saved(session, "offWorkStyle", "countdown");
+        Saved(session, "offWorkEnabled", true);
+        context.secondOfMinute = 54;
         session.HandlePage(PageCommand::IslandEnable);
         session.HandlePage(PageCommand::IslandAutoHideOff);
-        context.locked = true;
-        Check(!session.ShowUpdateNotice("9.3.0") && !files.Exists(path),
-            "a locked session cannot consume an update reminder");
-        context.locked = false;
-        Check(session.UpdateRemindersEnabled() && session.ShowUpdateNotice("9.3.0"),
-            "an enabled island presents update reminders by default");
+        session.PollNotifications();
+        Check(!files.Exists(path) && countdownStarts == 0, "arming a countdown does not record a reminder");
+        context.nowMs += 1000;
+        context.secondOfMinute = 55;
+        session.PollNotifications();
+        session.PollNotifications();
         const auto history = Json::parse(files.values.at(path));
-        Check(history["entries"].size() == 1 && history["entries"][0]["kind"] == "update" &&
-            history["entries"][0]["body"].get<std::string>().find("9.3.0") != std::string::npos,
-            "one actual update popup creates one durable history row");
-        Check(!session.ShowUpdateNotice("9.3.1") && Json::parse(files.values.at(path)) == history,
-            "a busy island defers the next update without recording it");
-        Pump(200);
-        ClickMiddle(session.Handle());
-        Check(opened == 1, "clicking the update popup opens the update settings callback once");
-        Saved(session, "updateEnabled", false);
-        Check(!session.UpdateRemindersEnabled() && !session.ShowUpdateNotice("9.3.1"),
-            "turning off update reminders blocks future popups");
+        Check(countdownStarts == 1 && history["entries"].size() == 1 &&
+            history["entries"][0]["kind"] == "off-work" && !history["entries"][0]["body"].empty(),
+            "a presented countdown creates one durable off-work reminder");
+        Saved(session, "offWorkEnabled", false);
         Saved(session, "waterIntervalMinutes", 15);
         Saved(session, "waterEnabled", true);
         Advance(session, context, 15);
@@ -376,12 +373,12 @@ void CheckReminderHistory() {
     }
     {
         shell::DynamicIslandSession session(GetModuleHandleW(nullptr), options, &files);
-        Check(session.Restore() && !session.UpdateRemindersEnabled(), "restart restores the reminder preferences");
+        Check(session.Restore() && Notifications(session)["preferences"]["offWorkStyle"] == "countdown",
+            "restart restores the countdown style without replaying the sound");
         const auto history = Json::parse(files.values.at(path));
-        Saved(session, "updateEnabled", true);
-        Check(session.ShowUpdateNotice("9.3.1"), "enabling update reminders allows the next popup");
+        session.RecordTodoReminder(L"Follow up", L"12:20", "task-16");
         const auto updated = Json::parse(files.values.at(path));
-        Check(updated["entries"].size() == 3 && updated["entries"][0]["kind"] == "update" &&
+        Check(countdownStarts == 1 && updated["entries"].size() == 3 && updated["entries"][0]["kind"] == "todo" &&
             updated["entries"][1] == history["entries"][0] && updated["entries"][2] == history["entries"][1],
             "reopening the island reloads history and keeps it when appending a new reminder");
         session.HandlePage(PageCommand::IslandDisable);
@@ -411,30 +408,71 @@ void CheckReminderHistory() {
             "adding a twenty-first reminder evicts the oldest");
         session.Open();
         Pump(320);
-        ClickHistory(session.Handle(), 110, 14);
+        ClickHistory(session.Handle(), 82, 14); // Default file tab precedes the notification bell.
         Pump(250);
         RECT client{};
         Check(GetClientRect(session.Handle(), &client) != FALSE, "expanded history has a client area");
         const auto dpi = static_cast<int>(std::lround(GetDpiForWindow(session.Handle()) * 1.2f));
         const int panelWidth = MulDiv(client.right, 96, dpi);
+        const int footer = MulDiv(client.bottom, 96, dpi) - 31;
         files.fail = true;
-        ClickHistory(session.Handle(), panelWidth - 39, 92);
+        ClickHistory(session.Handle(), 36, footer);
         Check(Json::parse(files.values.at(path))["entries"] == appended && openedTask.empty(),
             "a failed deletion leaves the record in storage and does not open it");
         files.fail = false;
-        ClickHistory(session.Handle(), panelWidth - 39, 92);
+        ClickHistory(session.Handle(), 36, footer);
         const auto remaining = Json::parse(files.values.at(path))["entries"];
         Check(remaining.size() == 19 && remaining[0]["taskId"] == "task-17" && openedTask.empty(),
             "deleting one row removes just that entry durably");
         Pump(200);
-        ClickHistory(session.Handle(), 100, 92);
+        ClickHistory(session.Handle(), panelWidth - 160, 99);
         Check(openedTask == "task-17", "clicking the remaining to-do opens the task restored from history");
     }
+}
+void CheckGamePolling(layer::Context& policy) {
+    using namespace platform::windows;
+    Files files;
+    shell::IslandReminderTick tick{};
+    unsigned screens = 0, batteries = 0, checks = 0;
+    const RECT bounds{0,0,1920,1080};
+    shell::DynamicIslandSessionOptions options;
+    options.preferencesPath = "game-session.json";
+    options.monitors = [&] {
+        ++screens;
+        return std::vector<IslandMonitor>{{L"game-monitor",bounds,bounds,true}};
+    };
+    options.notificationContext = [&] { ++checks; return tick; };
+    options.monotonicMillis = [&] { return tick.nowMs; };
+    options.batterySnapshot = [&] { ++batteries; return IslandBatteries{}; };
+    shell::DynamicIslandSession session(GetModuleHandleW(nullptr),options,&files);
+    Check(session.Restore(), "restore game fixture");
+    session.HandlePage(PageCommand::IslandEnable);
+    Check(session.HideFullscreen() && session.Running(), "default island hides during games");
+    auto pulse = [&] { tick.nowMs += 1000; SendMessageW(session.Handle(), WM_TIMER, 1, 0); };
+    policy.fullscreen = {bounds}; layer::balancedIdle = true; layer::Update(policy);
+    Check(layer::Suppressed(session.Handle()), "game hides default island");
+    screens = batteries = checks = 0;
+    for (unsigned i=0;i<61;++i) pulse();
+    Check(!screens && !batteries && checks==61, "game suspends display and battery scans while preserving reminder checks");
+    dynamic_island::Media media;
+    media.available=media.playing=media.lyricsFullscreen=true;
+    media.session=1; media.id="game"; media.liveLyric=L"synthetic";
+    session.UpdateExternal(media);
+    pulse();
+    Check(!layer::Suppressed(session.Handle())&&!screens&&!batteries, "allowed captions work without hardware polling");
+    session.UpdateExternal({});
+    session.HandlePage(PageCommand::IslandHideFullscreenOff);
+    pulse();
+    Check(!session.HideFullscreen()&&!layer::Suppressed(session.Handle())&&!screens, "always-visible island remains available in-game");
+    layer::balancedIdle=false; policy.fullscreen.clear(); layer::Update(policy);
+    pulse();
+    Check(screens==1 && batteries==1, "deferred display and battery scans resume after a game");
 }
 void Scenario() {
     Check(SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)), "initialize isolated COM apartment");
     layer::Context policy; policy.foreignForeground = true;
     layer::contextReader = [&] { return policy; }; layer::Start();
+    CheckGamePolling(policy);
     Files files; shell::IslandReminderTick context; context.localDay = 20000; context.minuteOfDay = 12 * 60;
     std::vector<bool> weatherConsumers; unsigned weatherSettings = 0, todoFinds = 0, todoMutations = 0, defaultVoiceCalls = 0;
     shell::DynamicIslandSessionOptions options; options.preferencesPath = "notification-session.json";
@@ -582,7 +620,7 @@ void Scenario() {
             "shutdown cannot restart notification delivery");
     }
     Check(defaultVoiceCalls == 0, "ordinary care, weather and default work reminders never request voice playback");
-    CheckSquidwardPresentation(policy);
+    CheckCountdownPresentation(policy);
     CheckNotificationDispatcher();
     CheckReminderHistory();
     layer::Stop(); layer::contextReader = {}; CoUninitialize();

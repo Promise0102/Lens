@@ -11,7 +11,7 @@ namespace LumaSetup
 {
     internal static class Files
     {
-        internal const string Product = "Lens", Executable = "Lens.exe", Icon = "Lens.ico", Version = "1.1.7.17";
+        internal const string Product = "Lens", Executable = "Lens.exe", Icon = "Lens.ico", Version = "1.1.7.20";
         internal const string LegacyProduct = "棱光桌面", LegacyExecutable = "LumaDesk.exe";
         static readonly StringComparer CI = StringComparer.OrdinalIgnoreCase;
         static readonly string[] Reserved = {"Data","Wallpapers","Lyrics","安装备份"};
@@ -155,6 +155,29 @@ namespace LumaSetup
             {@"Data\native-taskbar-runtime\2026.1\x64\LumeTaskbarCore.exe","31052166251094514661C6790F18E477ACE1AC995973999AAA8A4E60857C51D3"},
             {@"Data\native-taskbar-runtime\2026.1\arm64\LumeTaskbarCore.exe","4BBEECB10F9CCBB6D09994B3D882531C127D0A94A69974927ACF1BC725CBBBA1"}
         };
+        static Files()
+        {
+            // Both UI trees shipped the same assets. Retire only exact previous copies.
+            var retiredAssets = new Dictionary<string,string> {
+                {@"assets\notifications\qq.png","C6F10317D639A544C798EB04FBFBB45C7127DCD95F9083BE480697329C8265E7"},
+                {@"assets\notifications\wechat.png","604BD4215A07827D139901EC35D39DDCD216C21A5603642E03633C395F2CFE00"},
+                {@"assets\fonts\Allura.otf","6010068F94A534FB57E95B7D8200E90694B8600BDFEAD400CB1E795C7DA680B7"},
+                {@"assets\fonts\Anurati.otf","9B6C41CB089EA9F682F177D2A5DC21E1828C39E6F20B9A4C11D999DE912E00C3"},
+                {@"assets\fonts\Futurist Fixed-width.ttf","FA56B33C155DA968B982129F945A985637BBDE3C6A132930D1F2CA21857F902A"},
+                {@"assets\fonts\GeosansLight.ttf","EA0832B1A549C82AB2A0945FF456C41D134478A8337E1CF0201806BF84A96F40"},
+                {@"assets\fonts\Quicksand.otf","2C81DD94EBAB720F768B88DE0E4EC953A5528685B64B1B9A0902835F39FACF83"},
+                {@"assets\fonts\Ruthligos.ttf","3F080183223F55CC36EAEE935541EFA906386724F8DF69E1A2CEB3FC24F7AD99"},
+                {@"assets\sources\Welfare.md","D0A748FB37ACC3FA64BC0F7B092FB83EC32B8741D1514FEE329C83F7B7969649"},
+                {@"assets\sources\Mond.md","2A1AD9D28C78B97501F936A0FBA067BC7CB5A719332217564FB9A775C0CA8FBA"},
+                {@"assets\sources\Inside Dream.md","9C28C959586EB30181FBACD27CE7F30153161E27B4E256AB84BFBDCED2F842CB"},
+                {@"assets\notifications\off-work-squidward.png","17D67FA370C9D46EB83371B586FF97C33B6CC2111BC73AD5099859E0B6702A88"},
+                {@"assets\notifications\off-work-squidward.wav","F388DE714B023581CE957B60AB5BF13E160E8F6DFBCDD834BA31230E4D884AB1"},
+            };
+            foreach (var asset in retiredAssets) {
+                RetiredFiles.Add(@"ui\" + asset.Key, asset.Value);
+                RetiredFiles.Add(@"ui-recovery\" + asset.Key, asset.Value);
+            }
+        }
         static bool MatchesRelease(string path,string digest)
         {
             using(var file=File.OpenRead(path))

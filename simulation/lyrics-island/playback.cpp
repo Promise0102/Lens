@@ -13,9 +13,21 @@ BOOL WINAPI EmptyPlaybackWindows(WNDENUMPROC,LPARAM){
     return TRUE;
 }
 }
+#include "platform/windows/brim_bridge.h"
+namespace lume::platform::windows {
+std::atomic<int> recordMs{-1};
+nlohmann::json FixtureRecord(const nlohmann::json& request){
+    const int ms=recordMs.load();
+    if(ms<0||request.at("op")!="track")return nlohmann::json::object();
+    return {{"pid",82},{"title","Test"},{"artist","Sample"},{"songId","netease:100"},
+            {"playing",ms<59500},{"durationMs",302100},{"positionMs",ms}};
+}
+}
+#define InvokeBrim FixtureRecord
 #define EnumWindows EmptyPlaybackWindows
 #include "apps/shell/netease_local_playback.cpp"
 #undef EnumWindows
+#undef InvokeBrim
 using namespace lume::shell::local_playback;
 int main(){
     auto track=ParseTitle(L"  单元测试 - 艺人甲 - 网易云音乐 ");
@@ -118,6 +130,19 @@ int main(){
     sample.canPause=false;sample.canPlay=true;
     auto paused=ticker.Update(sample,10460);
     assert(!paused->playing&&ticker.Get(11000)->position==31);
+    // BrimDeck events keep running even when the optional UIA bar freezes.
+    auto record=*playing;
+    record.neteaseSongId="netease:100";
+    record.position=41.5;
+    record.estimatedPosition=true;
+    auto resumed=Combine(paused,record,500);
+    assert(resumed&&resumed->playing&&resumed->position==42&&resumed->estimatedPosition);
+    auto noBar=Combine({},record,1000);
+    assert(noBar&&noBar->available&&noBar->playing&&noBar->position==42.5);
+    assert(!Combine({},record,Expiry+1));
+    record.playing=false;record.position=59.5;
+    auto frozen=Combine({},record,1500);
+    assert(frozen&&!frozen->playing&&frozen->position==59.5);
     sample.canPlay=false;sample.time={32,201};
     assert(ticker.Update(sample,11300)->playing);
     assert(!ticker.Update(sample,13200)->playing);
@@ -229,6 +254,19 @@ int main(){
         for(int i=0;i<10;++i)assert(!service.Snapshot());
         for(int i=0;i<100&&lookups.load()==0;++i)Sleep(10);
         assert(lookups.load()==1);
+        // Keep the UIA worker blocked while the log resumes and pauses.
+        lume::platform::windows::recordMs=41500;
+        OptionalMedia live;
+        for(int i=0;i<180&&!(live=service.Snapshot());++i)Sleep(10);
+        assert(live&&live->playing&&live->position>=41.5&&live->positionKnown);
+        lume::platform::windows::recordMs=59500;
+        for(int i=0;i<180;++i){
+            live=service.Snapshot();
+            if(live&&!live->playing)break;
+            Sleep(10);
+        }
+        assert(live&&!live->playing&&live->position==59.5&&lookups.load()==1);
+        lume::platform::windows::recordMs=-1;
         const auto at=GetTickCount64();service.Clear();assert(!service.Snapshot());
         assert(GetTickCount64()-at<100);
         blocked=false;
@@ -236,6 +274,28 @@ int main(){
         assert(lookups.load()==2);
         for(int i=0;i<50;++i)assert(!service.Snapshot());
         Sleep(30);assert(lookups.load()==2);
+        service.Clear();
+    }
+    {
+        // While a valid clock is advancing, a fullscreen game should not
+        // trigger another UI Automation walk when the old absent delay expires.
+        lume::platform::windows::recordMs=42000;
+        lume::shell::NeteaseLocalPlayback service;
+        const auto first=lookups.load();
+        OptionalMedia live;
+        for(int i=0;i<100;++i) {
+            live=service.Snapshot(true);
+            if(live&&live->playing&&lookups.load()>first)break;
+            Sleep(10);
+        }
+        assert(live&&live->playing&&live->positionKnown);
+        const auto scans=lookups.load();
+        lume::platform::windows::recordMs=44000;
+        for(int i=0;i<30;++i){Sleep(100);live=service.Snapshot(true);}
+        assert(live&&live->position>=44&&lookups.load()==scans);
+        service.Snapshot(false);
+        for(int i=0;i<100&&lookups.load()==scans;++i)Sleep(10);
+        assert(lookups.load()>scans);
         service.Clear();
     }
     std::puts("PASS: changing title, delayed bar, bounded title gap, paused, process/window change, exit, duration cache, minimized metadata, range/ARIA/clock, no guessed progress, same-image audio, verified favorite and stale intent rejection. Synthetic only.");

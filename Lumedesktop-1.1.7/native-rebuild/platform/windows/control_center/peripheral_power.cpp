@@ -1,6 +1,7 @@
 #include "platform/windows/control_center/peripheral_power.h"
 #include "vendor/wireless-battery/src/drivers/drivers.h"
 #include <algorithm>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -42,13 +43,16 @@ void ApplyStatus(Accessory& device,const DeviceStatus& status){
 // stream of a mouse/keyboard or call the upstream generic probe routine.
 void Collect(Reader& cache,PeripheralPower& result) {
     auto inventory=EnumHidInventory();
-    std::vector<HidColl> mice,keys;
+    std::vector<HidColl> mice,vgn,keys;
     bool hasMouse=false,hasKeyboard=false;
     for (const auto& c:inventory.colls) {
         if(c.vid==0x3837 && c.pid==0x1001) {
             hasMouse=true;
             if(c.iface==2 && c.page()==0xff01 && c.usage()==1 && c.featLen()==65 &&
                HidProduct(c)==L"MCHOSE K7 Ultra")mice.push_back(c);
+        } else if(c.vid==0x3554 && c.pid==0xfb49) {
+            hasMouse=true;
+            if(IsVgnF2Receiver(c))vgn.push_back(c);
         } else if(c.vid==0x3554 && c.pid==0xfa09) {
             hasKeyboard=true;
             if(c.iface==1 && c.page()==0xff02 && c.usage()==2 && c.inLen()==20 &&
@@ -67,7 +71,8 @@ void Collect(Reader& cache,PeripheralPower& result) {
         const auto& item=devices.front();
         if(previous!=item.path){row=Accessory{};previous=item.path;}
         ResetForRead(row);
-        row.name=keyboard?L"AULA F75":L"MCHOSE K7 Ultra";
+        row.sourceId=std::hash<std::wstring>{}(item.path);
+        row.name=keyboard?L"AULA F75":HidProduct(item);
         if(keyboard){
             HidDev descriptor;
             if(!descriptor.OpenFeatureOnly(item) || !descriptor.HasInputOutputReport(0x13)){
@@ -76,12 +81,15 @@ void Collect(Reader& cache,PeripheralPower& result) {
         }
         context.colls.push_back(item);
     };
-    prepare(result.mouse,mice,hasMouse,cache.mouseTransport,false);
+    // The panel has a single mouse slot. Do not mix readings across receivers.
+    prepare(result.mouse,vgn.empty()?mice:vgn,hasMouse,cache.mouseTransport,false);
     prepare(result.keyboard,keys,hasKeyboard,cache.keyboardTransport,true);
     PollMchose(context);
     PollAula(context);
+    PollVgnClient(context);
     for(const auto& item:context.out) {
-        if(item.kind==DeviceKind::Mouse && item.vid==0x3837 && item.pid==0x1001)
+        if(item.kind==DeviceKind::Mouse && ((item.vid==0x3837 && item.pid==0x1001)||
+            (item.vid==0x3554 && item.pid==0xfb49)))
             ApplyStatus(result.mouse,item);
         if(item.kind==DeviceKind::Keyboard && item.vid==0x3554 && item.pid==0xfa09){
             if(!item.name.empty() && item.name!=L"AULA wireless keyboard")result.keyboard.name=item.name;

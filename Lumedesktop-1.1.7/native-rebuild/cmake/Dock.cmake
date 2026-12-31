@@ -18,6 +18,7 @@ lume_enable_native_warnings(lume-dock-session)
 set(_wdbm "${CMAKE_CURRENT_SOURCE_DIR}/vendor/wireless-battery/src")
 add_library(lumadesk-device-battery STATIC
   "${_wdbm}/hid.cpp" "${_wdbm}/drivers/mchose.cpp" "${_wdbm}/drivers/aula.cpp"
+  "${_wdbm}/drivers/vgn_client.cpp"
   platform/windows/control_center/peripheral_power.cpp)
 target_include_directories(lumadesk-device-battery PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(lumadesk-device-battery PRIVATE cxx_std_17)

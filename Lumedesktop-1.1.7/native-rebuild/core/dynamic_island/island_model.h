@@ -49,9 +49,13 @@ struct Media {
     int liked = -1;
     bool canPrevious = false, canNext = false, canToggle = false;
     LyricCues untimedPreview;
+    bool localLyricsMissing = false;
+    // Exact recording identity from BrimDeck. Do not replace the Windows
+    // session ID or command-routing key with a catalogue identifier.
+    std::string neteaseSongId, neteaseCover;
 };
 inline bool LyricSettingsChanged(const Media& a,const Media& b){
-    return a.app!=b.app||a.positionKnown!=b.positionKnown||a.canSeek!=b.canSeek||a.liked!=b.liked||a.canControl!=b.canControl||
+    return a.app!=b.app||a.neteaseSongId!=b.neteaseSongId||a.localLyricsMissing!=b.localLyricsMissing||a.positionKnown!=b.positionKnown||a.canSeek!=b.canSeek||a.liked!=b.liked||a.canControl!=b.canControl||
            a.canPrevious!=b.canPrevious||a.canNext!=b.canNext||a.canToggle!=b.canToggle||a.untimedPreview!=b.untimedPreview||
            a.canRepeat!=b.canRepeat||a.repeatMode!=b.repeatMode||a.estimatedPosition!=b.estimatedPosition||
            a.lyrics!=b.lyrics||a.liveLyric!=b.liveLyric||a.liveLyricNext!=b.liveLyricNext||
@@ -64,7 +68,9 @@ struct LyricLine {
     const LyricCue* cue = nullptr;
 };
 // Views borrow the supplied media. Never cache them across a media update.
-LyricLine CurrentLyric(const Media& media,double playhead);
+// Pass the previous start only during continuous playback of the same cue list.
+inline constexpr double LyricStepBack = 1.5;
+LyricLine CurrentLyric(const Media& media,double playhead,double previousStart=-1);
 inline bool HasLyrics(const Media& media) {
     return media.available&&(!media.liveLyric.empty()||(media.lyrics&&!media.lyrics->empty()));
 }
@@ -95,7 +101,7 @@ struct Weather {
 };
 class Model final {
 public:
-    void Update(Media);
+    bool Update(Media); // True when the rendered playback state changed.
     const Media& Playback() const { return media_; }
     void StartFocus(std::uint64_t now);
     void CancelFocus();

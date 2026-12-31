@@ -158,8 +158,8 @@ test('shared settings choices: real Edge popups, native acknowledgements and key
             const style=control('offWorkStyle'),time=control('offWorkTime'),styleTrigger=triggerOf(style),timeTrigger=triggerOf(time);
             let popup=await openChoice(page,style);await inspectPopup(page,popup,report,'work-style-open');
             let writes=(await notificationWrites(page)).length;
-            await popup.locator('[data-settings-choice-value="squidward"]').click();await waitClosed(page);
-            assert.deepEqual((await notificationWrites(page)).at(-1),{version:1,scope:'island-notifications',action:'set',key:'offWorkStyle',value:'squidward'});
+            await popup.locator('[data-settings-choice-value="countdown"]').click();await waitClosed(page);
+            assert.deepEqual((await notificationWrites(page)).at(-1),{version:1,scope:'island-notifications',action:'set',key:'offWorkStyle',value:'countdown'});
             assert.equal((await notificationWrites(page)).length,writes+1,'one visible option selection sends one native write');
             assert.equal(await styleTrigger.getAttribute('aria-disabled'),'true','pending native save disables its proxy trigger');
             await page.evaluate(()=>choiceFixture.notificationReply(true));
@@ -168,8 +168,8 @@ test('shared settings choices: real Edge popups, native acknowledgements and key
             await styleTrigger.focus();await styleTrigger.press('ArrowDown');
             await page.locator(popupSelector).waitFor();await page.keyboard.press('End');await page.keyboard.press('Enter');await waitClosed(page);
             assert.equal((await notificationWrites(page)).length,writes+2,'keyboard selection sends one additional write');
-            await page.evaluate(()=>choiceFixture.notificationReply());assert.equal(await style.inputValue(),'squidward');
-            popup=await openChoice(page,style);await inspectPopup(page,popup,report,'work-style-squidward');
+            await page.evaluate(()=>choiceFixture.notificationReply());assert.equal(await style.inputValue(),'countdown');
+            popup=await openChoice(page,style);await inspectPopup(page,popup,report,'work-style-countdown');
             await page.keyboard.press('Escape');await waitClosed(page);
             assert.equal(await styleTrigger.evaluate(node=>node===document.activeElement),true,'Escape restores trigger focus');
             assert.equal((await notificationWrites(page)).length,writes+2,'Escape does not save');
@@ -242,9 +242,9 @@ test('shared settings choices: real Edge popups, native acknowledgements and key
             assert.notEqual(await body.evaluate(node=>node.scrollTop),beforeScroll,'real parent scrolling closes the floating menu');
             await page.setViewportSize({width,height});
             await page.reload();await page.locator('[data-tab="notifications"]').click();
-            assert.equal(await control('offWorkStyle').inputValue(),'squidward');assert.equal(await control('offWorkTime').inputValue(),'18:45');
+            assert.equal(await control('offWorkStyle').inputValue(),'countdown');assert.equal(await control('offWorkTime').inputValue(),'18:45');
             await root.locator('[data-island-notification-editor="off-work"]').click();
-            assert.match(await triggerOf(control('offWorkStyle')).textContent(),/章鱼哥|Squidward/);
+            assert.match(await triggerOf(control('offWorkStyle')).textContent(),/倒计时音效|Countdown/);
             assert.match(await triggerOf(control('offWorkTime')).textContent(),/18:45/);
             report.cases.push('resize/real parent scroll close the popup; saved style/time reopen with confirmed proxy text');
 

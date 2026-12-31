@@ -606,6 +606,18 @@ int Scenario() {
         Check(!IsWindowVisible(dock.Handle())&&!IsWindowVisible(dock.BarHandle()),"exclusive fullscreen protection remains active");
         policy={};Update(policy);SendMessageW(dock.Handle(),desktop_level::Message(),0,0);
         Check(IsWindowVisible(dock.Handle())&&IsWindowVisible(dock.BarHandle()),"exclusive protection exit restores Dock");
+        for (int pass=0; pass<2; ++pass) {
+            balancedIdle=true; Update(policy); dock.RefreshDesktopLayer();
+            dock.RequestPaint(); Pump(25);
+            Check(!dock.Animating() && !IsWindowVisible(dock.Handle()) && !IsWindowVisible(dock.BarHandle()),
+                  "game idle suspends both Dock layers and the frame clock");
+            Check(dock.SummonTemporarily() && IsWindowVisible(dock.Handle()),"shortcut summon remains available in games");
+            dock.RestoreDesktopLayer(); Pump(25);
+            Check(!dock.Animating() && !IsWindowVisible(dock.Handle()),"dismiss returns to game idle");
+            balancedIdle=false; Update(policy); dock.RefreshDesktopLayer();
+            Check(IsWindowVisible(dock.Handle()) && IsWindowVisible(dock.BarHandle()),
+                  "game exit restores both layers without waiting for another window event");
+        }
         Stop();contextReader={};
     }
     Check(WaitFor([&] { return Surface(dock.BarHandle())!=nullptr; },3000),

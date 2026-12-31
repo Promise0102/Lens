@@ -35,6 +35,23 @@ test('the retired seven-segment and pixel styles are neither offered nor accepte
   assert.deepEqual(sent,[]);
 });
 
+test('stored minute profiles show the Lens split date, day scale and 12-hour display',()=>{
+  const host={classList:{toggle(){}},style:{setProperty(){}},innerHTML:''};
+  const date=new Date(2026,11,30,21,36);
+  updateClockPreview(host,'welfare',date);
+  assert.match(host.innerHTML,/21:36.*WED.*12 \/ 30/);
+  updateClockPreview(host,'mond',date);
+  assert.equal(host.innerHTML.match(/<i /g).length,24);
+  assert.equal(host.innerHTML.match(/class="past"/g).length,21);
+  assert.equal(host.innerHTML.match(/class="current"/g).length,1);
+  assert.match(host.innerHTML,/WED.*2026 \/ 12 \/ 30/);
+  for(const [hour,expected] of [[0,/12:36.*AM/],[12,/12:36.*PM/],[21,/09:36.*PM/]]) {
+    date.setHours(hour);
+    updateClockPreview(host,'insideDream',date);
+    assert.match(host.innerHTML,expected);
+  }
+});
+
 test('simple and large-date styles have distinct date placement and native commands',()=>{
   const sent=[]; const bridge=createBridge({postMessage:value=>sent.push(value)});
   for(const style of ['simple','largeDate']) {
@@ -66,10 +83,10 @@ test('all five card clocks offer a selectable no-material option',()=>{
 
 test('size, position and colour are sent from the settings page',()=>{
   const sent=[]; const bridge=createBridge({postMessage:value=>sent.push(value)});
-  for(const command of [['scale',50],['scale',137],['scale',300],['color'],['position'],['center'],['centerHorizontal']])
+  for(const command of [['scale',40],['scale',50],['scale',137],['scale',300],['color'],['position'],['center'],['centerHorizontal']])
     assert.equal(bridge.send('clock',...command),true,command.join('|'));
-  assert.deepEqual(sent,['v1|clock|scale|50','v1|clock|scale|137','v1|clock|scale|300','v1|clock|color','v1|clock|position','v1|clock|center','v1|clock|centerHorizontal']);
-  for(const command of [['scale',49],['scale',301],['scale','100'],['scale'],['color',1],['position',0,0],['center',true]])
+  assert.deepEqual(sent,['v1|clock|scale|40','v1|clock|scale|50','v1|clock|scale|137','v1|clock|scale|300','v1|clock|color','v1|clock|position','v1|clock|center','v1|clock|centerHorizontal']);
+  for(const command of [['scale',39],['scale',301],['scale','100'],['scale'],['color',1],['position',0,0],['center',true]])
     assert.equal(bridge.send('clock',...command),false,command.join('|'));
   const page=clockPage({clock:{...initialState().clock,scale:120,x:10,y:20,color:0x58b3ff},status:'saved'});
   for(const text of ['id="clock-scale"','data-action="clock-position"','data-action="clock-center"','data-action="clock-centerHorizontal"','data-action="clock-color"','#58B3FF','X 10 · Y 20'])

@@ -649,7 +649,8 @@ int SplitHitRegression(){
     WidgetWindowPorts ports;ports.glass=false;ports.hoverPane=false;ports.bottom=true;ports.showCloseButton=false;
     std::vector<bool> visibility;
     ports.contentVisibilityChanged=[&](bool value){visibility.push_back(value);};
-    ports.draw=[](WidgetCanvas& canvas,float w,float h){canvas.Rounded({0,0,w,h},0,0xff3366,1);};
+    unsigned draws=0;
+    ports.draw=[&](WidgetCanvas& canvas,float w,float h){++draws;canvas.Rounded({0,0,w,h},0,0xff3366,1);};
     ports.hitShape=[](float w,float h){return std::vector<WidgetRect>{{20,h-30,w-40,20}};};
     NativeWidgetWindow widget(GetModuleHandleW(nullptr),L"Split hit",limits,ports);
     auto preferences=lume::widget::Defaults(limits);preferences.placed=true;preferences.x=160;preferences.y=180;
@@ -678,10 +679,13 @@ int SplitHitRegression(){
     window_layer::contextReader=[&]{return policy;};window_layer::Start();pumpVisibility();
     Expect(!widget.ContentVisible()&&!visibility.back()&&IsWindowVisible(widget.Handle()),
            "full foreground coverage suspends content while preserving the desktop HWND");
+    const auto coveredDraws=draws;
+    Expect(widget.Paint()&&widget.Paint()&&draws==coveredDraws,"occluded redraws skip the paint port");
     const auto coveredEvents=visibility.size();window_layer::Update(policy);pumpVisibility();
     Expect(visibility.size()==coveredEvents,"unchanged coverage does not repeatedly notify the sampler");
     ++policy.foregroundBounds.left;window_layer::Update(policy);pumpVisibility();
     Expect(widget.ContentVisible()&&visibility.back(),"partial uncover resumes without a sampler update message");
+    Expect(draws==coveredDraws+1,"exposure presents the latest model exactly once");
     policy.foregroundBounds={};window_layer::Stop();window_layer::contextReader={};pumpVisibility();
     ShowWindow(widget.Handle(),SW_HIDE);
     const bool hidden=!IsWindowVisible(display);

@@ -7,6 +7,13 @@ add_executable(LumeLauncher WIN32 apps/launcher/main.cpp platform/windows/lume_a
 add_executable(LumeShell WIN32 apps/shell/main.cpp platform/windows/lume_app.rc)
 set_target_properties(LumeShell PROPERTIES OUTPUT_NAME "Lens")
 
+# Build the actual BrimDeck sources separately from the C++ rendering layer.
+add_custom_target(lens-brim
+  COMMAND dotnet build "${CMAKE_CURRENT_SOURCE_DIR}/brim/Lens.Brim.csproj"
+    -c Release -o "${CMAKE_CURRENT_BINARY_DIR}/Brim" -p:UseSharedCompilation=false
+  VERBATIM)
+add_dependencies(LumeShell lens-brim)
+
 # Metadata alone does not register identity. A trusted signed identity package
 # can be supplied to the installer for normal per-user registration.
 option(LUME_NOTIFICATION_IDENTITY "Build optional desktop notification identity metadata" ON)

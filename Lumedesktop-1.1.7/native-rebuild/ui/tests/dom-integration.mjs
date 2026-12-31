@@ -158,7 +158,7 @@ try {
   assert.equal(document.querySelector('#clock-style-options').hidden,false);
   success.click('[data-select-value="mond"]');
   await Promise.resolve();
-  assert.match(document.querySelector('#clock-style').textContent,/Mond/);
+  assert.match(document.querySelector('#clock-style').textContent,/样式二/);
   success.click('[data-action="reset"]');
   await Promise.resolve();
   assert.equal(success.commands.at(-1),'v1|clock|reset');

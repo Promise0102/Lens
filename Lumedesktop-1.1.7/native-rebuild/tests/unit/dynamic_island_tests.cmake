@@ -53,7 +53,7 @@ set_target_properties(lume-island-notification-audio-test PROPERTIES RUNTIME_OUT
 add_dependencies(lume-island-notification-audio-test lume-ui-assets)
 lume_enable_native_warnings(lume-island-notification-audio-test)
 add_test(NAME lume-island-notification-audio-test COMMAND lume-island-notification-audio-test
-  "${CMAKE_BINARY_DIR}/ui/assets/notifications/off-work-squidward.wav")
+  "${CMAKE_BINARY_DIR}/ui/assets/notifications/off-work-countdown.wav")
 set_tests_properties(lume-island-notification-audio-test PROPERTIES TIMEOUT 10 LABELS "isolated;dynamic-island")
 
 add_executable(lume-island-notification-session-test island_notification_session_test.cpp)

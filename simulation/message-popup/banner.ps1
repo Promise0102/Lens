@@ -12,12 +12,12 @@ $res=(Resolve-Path -LiteralPath "$lib\CMakeFiles\LumeShell.dir\platform\windows\
 $tmp=Join-Path ([IO.Path]::GetTempPath()) ('Lens-Banner-'+[guid]::NewGuid().ToString('N'))
 [void](New-Item -Path $tmp -ItemType Directory)
 # The native notification decoder resolves bundled assets beside the test exe.
-# Use only the built-in application icon, never any real contact avatar.
+# Copy only fallback artwork. The renderer never reads any contact avatar.
 $assets=Join-Path $tmp 'ui\assets\notifications'
 [void][IO.Directory]::CreateDirectory($assets)
-$icon=Join-Path $lib 'ui\assets\notifications\wechat.png'
+$icon=Join-Path $lib 'ui\assets\notifications\chat-green.png'
 if(!(Test-Path -LiteralPath $icon -PathType Leaf)){throw 'Missing release notification icon.'}
-Copy-Item -LiteralPath $icon -Destination $assets
+Copy-Item -LiteralPath $icon,"$lib\ui\assets\notifications\ai-codex.png" -Destination $assets
 $flags=@('/nologo','/W4','/WX','/DWIN32','/D_WINDOWS','/EHsc','/O2','/std:c++17','/MT','/utf-8','/DNOMINMAX','/DUNICODE','/DWIN32_LEAN_AND_MEAN','/DWINVER=0x0A00','/D_CRT_SECURE_NO_WARNINGS','/D_UNICODE','/D_WIN32_WINNT=0x0A00',"/I$native")
 Push-Location -LiteralPath $lib
 try {
@@ -30,7 +30,7 @@ try {
     }finally{Pop-Location}
 }finally{Pop-Location}
 
-foreach($item in 'banner.obj','banner.exe','ui\assets\notifications\wechat.png'){
+foreach($item in 'banner.obj','banner.exe','ui\assets\notifications\chat-green.png','ui\assets\notifications\ai-codex.png'){
     $file=Join-Path $tmp $item
     if(Test-Path -LiteralPath $file -PathType Leaf){Remove-Item -LiteralPath $file}
 }

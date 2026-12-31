@@ -53,6 +53,19 @@ void Tester(){
     ConfigureIslandLink([&]{return rows;},[&](const auto& id,const auto&){++sends;selected=id;return accept;},[&]{return enabled;});
     r.UpdateLinkTargets();Check(r.linkEnabled,"can accept a drop");
     s.Drag(1,true);Draw(s,L"drag.png",s.Width());
+    Check(s.TracksDevices()&&s.paired&&s.devices.size()==2&&s.paths.empty(),"drag previews both phones without paths");
+    Check(!s.CanSend()&&!s.CanStage()&&s.Hit(60,75,s.Width(),s.Height())==Sheet::Blank,"drag is read only");
+    r.ClickLink(Sheet::FirstPhone);r.ClickLink(Sheet::Local);
+    Check(!sends&&r.tools->files.empty(),"drag has no side effects");
+    const auto saved=rows;
+    rows[0].online=false;r.UpdateLinkTargets();
+    Check(s.devices.size()==1&&s.devices[0].id=="b"&&s.Height()<Sheet::PhoneRect(s.Width(),1).y+43,"only online");
+    rows[1].online=false;r.UpdateLinkTargets();Draw(s,L"drag-offline.png");
+    Check(s.devices.empty()&&s.paired,"all paired devices offline");
+    rows.clear();r.UpdateLinkTargets();Draw(s,L"drag-unpaired.png");
+    Check(s.devices.empty()&&!s.paired,"unpaired is distinct");
+    rows=saved;r.UpdateLinkTargets();Draw(s,L"drag-en.png",280,120,true);
+    Check(s.devices.size()==2&&!sends&&s.mode==Sheet::Mode::Drag,"reconnect while dragging");
     Check(r.DropFiles(apk)&&s.mode==Sheet::Mode::Pick&&s.devices.size()==2&&s.extension==L"APK","apk drop");
     Check(s.paths==apk&&s.filename==L"棱光互联-安卓端.apk"&&!sends&&r.tools->files.empty(),"no transfer or stash without a click");
     Check(!r.DropFiles(exe)&&s.paths==apk,"second drop cannot replace first");
@@ -70,7 +83,7 @@ void Tester(){
     Draw(s,L"queued.png",s.Width());r.ClickLink(Sheet::FirstPhone);Check(sends==1,"no duplicate");
     r.CloseLink();rows[1].online=false;
     Check(r.DropFiles(exe)&&s.extension==L"EXE","exe label");
-    Draw(s,L"offline.png");Check(s.Hit(40,125,s.Width(),s.Height())==Sheet::Blank,"offline hit");
+    Draw(s,L"offline.png");Check(s.devices.size()==1&&s.DeviceAt(Sheet::FirstPhone+1).empty(),"offline hidden");
     r.ClickLink(Sheet::FirstPhone+1);Check(sends==1,"offline blocked");
     rows[0].online=false;r.ClickLink(Sheet::FirstPhone);Check(sends==1&&s.problem==Sheet::Problem::Send,"stale blocked");
     rows[0].online=true;accept=false;r.UpdateLinkTargets();r.ClickLink(Sheet::FirstPhone);
@@ -89,7 +102,7 @@ void Tester(){
     r.ClickLink(Sheet::Cancel);r.DropFiles({L"X:\\mock\\folder"});Check(!s.CanSend(),"folders");r.CloseLink();
     r.DropFiles(std::vector<std::wstring>(33,L"X:\\mock\\item"));Check(!s.CanSend()&&s.paths.empty(),"limits");r.CloseLink();
     ConfigureIslandLink();Check(!IslandLinkAvailable()&&LinkTargets().empty(),"cleanup");
-    std::puts("PASS link dispatch, identity gates, offline, cancel, stash, queue, 12 DPI sizes, animation frames");
+    std::puts("PASS live drag preview, link dispatch, identity gates, offline, cancel, stash, queue, 12 DPI sizes, animation frames");
 }
 }
 int main(){

@@ -42,4 +42,4 @@
 
 卸载器在删除文件前执行相同检查，不操作其他安装目录或其他用户。若卸载器使用另一管理员账户，原用户需自行执行移除脚本。不删除用户设置、通知或聊天数据。
 
-PNG 直接从现有 `packaging/lume.ico` 提取/缩放，44、150、50 像素；未引入新品牌资源。
+三张 PNG 由 tools/render-lumadesk-identity.mjs 按 44、150、50 像素从 Lens 的 packaging/LumaDesk.svg 生成。

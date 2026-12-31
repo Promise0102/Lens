@@ -1,4 +1,6 @@
 #include "apps/shell/dynamic_island_session.h"
+#include "apps/shell/codex_notices.h"
+#include "apps/shell/island_battery_reminder.h"
 #include "platform/windows/dynamic_island/off_work_voice_captions.h"
 #include "apps/shell/island_notification_preferences.h"
 #include "apps/shell/island_tools_preferences.h"
@@ -28,11 +30,12 @@
 namespace lume::shell {
 using namespace platform::windows;
 namespace {
-constexpr std::size_t MaxHistoryEntries = 20;
+constexpr std::size_t MaxSavedReminders = 20;
+constexpr std::size_t MaxQueuedPopups = 20;
 constexpr std::size_t MaxHistoryBytes = 2 * 1024 * 1024;
-bool MessageKind(std::string_view kind) {return kind=="qq" || kind=="wechat";}
-constexpr const char* RedactedTitle = "收到一条新消息";
-enum class MessageHistory { Live, PriorSession, Hidden };
+bool MessageKind(std::string_view kind) {return kind=="qq" || kind=="wechat" || kind=="ai";}
+bool SessionOnly(std::string_view kind) {return MessageKind(kind) || kind=="battery";}
+enum class MessageHistory { Live, Hidden };
 struct SavedReminder {
     std::string kind;
     std::wstring title, body;
@@ -42,6 +45,7 @@ struct SavedReminder {
     MessageHistory privacy = MessageHistory::Live;
     // Used only to update an existing in-memory row. SaveHistory omits it.
     std::string messageKey{};
+    std::wstring conversation{},app{};
 };
 struct HistorySourceName {
     std::string_view kind;
@@ -56,12 +60,13 @@ constexpr HistorySourceName HistorySources[] = {
     {"stand", L"久坐", L"Stand"},
     {"sleep", L"睡眠", L"Sleep"},
     {"off-work", L"下班", L"Off work"},
-    {"off-work-squidward", L"下班", L"Off work"},
     {"severe", L"恶劣天气", L"Severe weather"},
     {"rain", L"降雨", L"Rain"},
     {"temperature", L"降温", L"Temperature drop"},
+    {"battery", L"外设电量", L"Peripheral battery"},
     {"qq", L"QQ", L"QQ"},
     {"wechat", L"微信", L"WeChat"},
+    {"ai", L"AI 消息", L"AI messages"},
 };
 const HistorySourceName* FindHistorySource(std::string_view kind) {
     const auto found = std::find_if(std::begin(HistorySources), std::end(HistorySources),
@@ -111,12 +116,14 @@ struct ReminderVoice {
     std::function<float()> level;
     std::function<std::optional<unsigned>()> position;
     mutable unsigned lastPositionMs = 0;
+    ULONGLONG startedAt = 0;
     unsigned viewers = 0;
     bool played = false, playing = false;
     void Present(bool visible) {
         if (visible) {
             if (viewers++ == 0 && !played) {
                 played = true;
+                startedAt = GetTickCount64();
                 if (playback) { playback(true); playing = true; }
                 else playing = audio.PlayOffWork();
                 diag::Log("island-notifications", playing ? "off-work-voice=start" : "off-work-voice=unavailable");
@@ -130,10 +137,16 @@ struct ReminderVoice {
         else audio.Stop();
     }
     float Level() const { return playing && viewers ? (level ? level() : audio.Level()) : 0.f; }
-    bool Playing() const { return playing && viewers && (playback || audio.Playing()); }
+    bool Playing() const {
+        if (!played || !viewers) return false;
+        return playing ? (playback || audio.Playing()) : GetTickCount64() - startedAt < NotificationAudio::DurationMilliseconds;
+    }
     std::wstring Caption(bool english) const {
         if (!played) return {}; // Folding can draw once before its playback lease starts.
-        if (played && (!playing || !viewers || (!playback && !audio.Playing())))
+        // A missing audio device must not skip straight to the end of the countdown.
+        if (!playing && viewers)
+            lastPositionMs = static_cast<unsigned>(std::min<ULONGLONG>(GetTickCount64()-startedAt, NotificationAudio::DurationMilliseconds));
+        else if (!viewers || (!playback && !audio.Playing()))
             lastPositionMs = NotificationAudio::DurationMilliseconds;
         else if (playing && viewers) {
             const auto actual = position ? position() : (playback ? std::nullopt : audio.PositionMilliseconds());
@@ -157,7 +170,10 @@ struct DynamicIslandSession::Impl {
     IslandWindow::ReadMarkers historyRead=std::make_shared<std::set<std::uint64_t>>();
     IslandToolsPreferences toolsPreferences;
     IslandReminderScheduler reminderScheduler;
+    IslandBatteryReminder batteryReminder;
+    std::uint64_t batteryNoticeId = 0;
     IslandNotificationReceiver notificationReceiver;
+    CodexNotices codexNotices;
     RemoteIslandMessageReceiver remoteMessageReceiver;
     struct PendingNotification { IslandNotification notice; std::uint64_t expires=0; bool deferredLogged=false; };
     std::deque<PendingNotification> pendingNotifications;
@@ -166,7 +182,14 @@ struct DynamicIslandSession::Impl {
     NotificationReceiverState lastReceiverState;
     bool notificationsEnabled=false,redactedWhileLocked=false;
     bool qqSource=false,wechatSource=false,previewSource=false,summarySource=false;
-    std::uint64_t qqGeneration=0,wechatGeneration=0;
+    bool aiSource=false,taskSource=false;
+    std::uint64_t qqGeneration=0,wechatGeneration=0,aiGeneration=0;
+    std::uint64_t MessageGeneration(std::string_view kind) const {
+        return kind=="ai"?aiGeneration:kind=="qq"?qqGeneration:wechatGeneration;
+    }
+    bool SourceActive(std::string_view kind) const {
+        return kind=="ai"?(aiSource||taskSource):kind=="qq"?qqSource:kind=="wechat"&&wechatSource;
+    }
     std::string lastRemoteMessageId;
     static constexpr UINT NotificationWakeMessage=WM_APP+0x362;
     static constexpr UINT_PTR OffWorkTimer=1;
@@ -316,15 +339,10 @@ struct DynamicIslandSession::Impl {
             const auto kind=row["kind"].get<std::string>();
             const auto timestamp=row["displayedAt"].get<std::int64_t>();
             if(!FindHistorySource(kind)||HistoryTime(timestamp).empty())continue;
-            if(reminderHistory.size()==MaxHistoryEntries){rewrite=true;break;}
-            if(MessageKind(kind)){
-                // Previous builds could store a sender as the title. Never project
-                // that field into a new session, even if previews are enabled.
-                if(row.size()!=4||!row.contains("title")||row["title"]!=RedactedTitle||
-                   !row.contains("body")||row["body"]!="")rewrite=true;
-                reminderHistory.push_back({kind,{}, {},timestamp,{},++nextReminderId,MessageHistory::PriorSession});
-                continue;
-            }
+            // Chat history is session-only. Remove the empty stubs left by
+            // earlier releases instead of restoring them as unread messages.
+            if(SessionOnly(kind)){rewrite=true;continue;}
+            if(reminderHistory.size()==MaxSavedReminders){rewrite=true;continue;}
             if(!row.contains("title")||!row["title"].is_string()||
                !row.contains("body")||!row["body"].is_string())continue;
             const auto title=lume::text::Wide(row["title"].get_ref<const std::string&>());
@@ -345,12 +363,7 @@ struct DynamicIslandSession::Impl {
         if (path.empty()) return false;
         auto entries = nlohmann::json::array();
         for (const auto& row : reminderHistory) {
-            if(MessageKind(row.kind)){
-                // Notification text, sender, thread identity and external message IDs
-                // must not enter either the temporary or final JSON document.
-                entries.push_back({{"kind",row.kind},{"title",RedactedTitle},{"body",""},{"displayedAt",row.displayedAt}});
-                continue;
-            }
+            if(SessionOnly(row.kind))continue;
             entries.push_back({{"kind", row.kind}, {"title", lume::text::Utf8(row.title)},
                 {"body", lume::text::Utf8(row.body)}, {"displayedAt", row.displayedAt}});
             if (!row.taskId.empty()) entries.back()["taskId"] = row.taskId;
@@ -371,6 +384,7 @@ struct DynamicIslandSession::Impl {
         const auto found = FindHistoryEntry(id);
         if (found == reminderHistory.end()) return false;
         const auto kind = found->kind;
+        if (kind == "ai") return false;
         if (kind == "qq" || kind == "wechat") return notificationReceiver.OpenApp(kind, NotificationOpenOrigin::History);
         if (kind == "todo" && !found->taskId.empty() && options.todos.openTask) {
             const auto taskId = found->taskId;
@@ -380,6 +394,7 @@ struct DynamicIslandSession::Impl {
         std::function<void()> launch;
         if (kind == "todo") launch = options.todos.openCalendar;
         else if (kind == "pomodoro") launch = options.openPomodoroSettings;
+        else if (kind == "battery") launch = options.openPerformanceSettings;
         else if (kind == "countdown") launch = options.openCountdownSettings;
         else if (kind == "severe" || kind == "rain" || kind == "temperature") launch = options.openWeatherSettings;
         else launch = options.openReminderSettings;
@@ -394,18 +409,37 @@ struct DynamicIslandSession::Impl {
         const auto index = found - reminderHistory.begin();
         auto row = std::move(*found);
         reminderHistory.erase(found);
-        if (!SaveHistory()) {
+        if (!SessionOnly(row.kind) && !SaveHistory()) {
             reminderHistory.insert(reminderHistory.begin() + index, std::move(row));
             return;
         }
+        historyRead->erase(id);
         SyncHistory();
+    }
+    std::array<int,3> MessageLimits()const{
+        const auto& p=notificationPreferences.Snapshot();
+        return {p.historyWeChatLimit,p.historyQQLimit,p.historyAILimit};
+    }
+    void TrimHistory(){
+        // Newest first. Each actual message counts, including those in the
+        // same conversation. "All" is a view over the union, not a quota.
+        const auto caps=MessageLimits();
+        std::array<int,3> used{};
+        std::size_t reminders=0;
+        reminderHistory.erase(std::remove_if(reminderHistory.begin(),reminderHistory.end(),[&](const auto& row){
+            const auto slot=row.kind=="wechat"?0u:row.kind=="qq"?1u:2u;
+            const bool drop=MessageKind(row.kind)?++used[slot]>caps[slot]:++reminders>MaxSavedReminders;
+            if(drop)historyRead->erase(row.id);
+            return drop;
+        }),reminderHistory.end());
     }
     void AttachHistory(IslandWindow& target) {
         target.SetHistorySource(reminderHistoryView,
             [this](std::uint64_t id) { return OpenHistoryEntry(id); },
-            [this](std::uint64_t id) { DeleteHistoryEntry(id); },historyRead);
+            [this](std::uint64_t id) { DeleteHistoryEntry(id); },historyRead,MessageLimits());
     }
     void SyncHistory() {
+        TrimHistory();
         auto rows = std::make_shared<std::vector<IslandHistoryEntry>>();
         rows->reserve(reminderHistory.size());
         for (const auto& row : reminderHistory) {
@@ -414,29 +448,30 @@ struct DynamicIslandSession::Impl {
             auto title=row.title,body=row.body;
             if(MessageKind(row.kind)&&row.privacy!=MessageHistory::Live){
                 title=MessageTitle(english);
-                body=row.privacy==MessageHistory::PriorSession?
-                    (english?L"Message text was not retained from the previous session.":L"上次会话的正文未保留"):HiddenMessage(english);
+                body=HiddenMessage(english);
             }
             rows->push_back({english ? source->english : source->chinese,
-                std::move(title),std::move(body),HistoryTime(row.displayedAt),false,row.id,row.kind});
+                std::move(title),std::move(body),HistoryTime(row.displayedAt),false,row.id,row.kind,
+                row.conversation,row.displayedAt,row.app});
         }
         reminderHistoryView = std::move(rows);
         EachWindow([&](auto& target) { AttachHistory(target); });
     }
     std::function<void()> RecordWhenShown(std::string kind, std::wstring_view title, std::wstring_view body,
-                                         std::string_view taskId = {},std::string_view eventId = {}) {
+                                         std::string_view taskId = {},std::string_view eventId = {},
+                                         std::wstring_view conversation={},std::wstring_view appName={}) {
         const bool message=MessageKind(kind);
         const auto savedTitle=HistoryText(title,message?256:128);
         if(!FindHistorySource(kind)||savedTitle.empty())return {};
-        const auto generation=kind=="qq"?qqGeneration:wechatGeneration;
+        const auto generation=MessageGeneration(kind);
         auto first=std::make_shared<bool>(true);
         return [this,first,generation,message,kind=std::move(kind),savedTitle,
                 savedBody=HistoryText(body,message?8192:512),savedTaskId=message?std::string{}:BoundedTaskId(taskId),
+                threadKey=HistoryText(conversation,300),application=HistoryText(appName,100),
                 messageKey=message&&eventId.size()<=256?std::string(eventId):std::string{}] {
             if(stopped||!std::exchange(*first,false))return;
             if(message){
-                const bool qq=kind=="qq";
-                if(!(qq?qqSource:wechatSource)||generation!=(qq?qqGeneration:wechatGeneration))return;
+                if(!SourceActive(kind)||generation!=MessageGeneration(kind))return;
                 if(previewSource&&!messageKey.empty()){
                     const auto existing=std::find_if(reminderHistory.begin(),reminderHistory.end(),[&](const auto& row){
                         return row.kind==kind&&row.privacy==MessageHistory::Live&&row.messageKey==messageKey;
@@ -444,7 +479,9 @@ struct DynamicIslandSession::Impl {
                     if(existing!=reminderHistory.end()){
                         if(existing->title!=savedTitle||existing->body!=savedBody){
                             existing->title=savedTitle;existing->body=savedBody;
+                            existing->conversation=threadKey;existing->app=application;
                             historyRead->erase(existing->id);
+                            std::rotate(reminderHistory.begin(),existing,std::next(existing));
                             SyncHistory();
                         }
                         return;
@@ -455,14 +492,14 @@ struct DynamicIslandSession::Impl {
                 std::chrono::system_clock::now().time_since_epoch()).count();
             if(message&&!previewSource)
                 reminderHistory.push_front({kind,{}, {},shownAt,{},++nextReminderId,MessageHistory::Hidden});
-            else reminderHistory.push_front({kind,savedTitle,savedBody,shownAt,savedTaskId,++nextReminderId,MessageHistory::Live,messageKey});
-            if (reminderHistory.size() > MaxHistoryEntries) reminderHistory.pop_back();
-            SaveHistory();
+            else reminderHistory.push_front({kind,savedTitle,savedBody,shownAt,savedTaskId,++nextReminderId,
+                                             MessageHistory::Live,messageKey,threadKey,application});
             SyncHistory();
+            if(!SessionOnly(kind))SaveHistory();
         };
     }
     bool PresentNotification(IslandNotification notice) {
-        notice.shown = RecordWhenShown(notice.icon,notice.title,notice.body,{},notice.id);
+        if(!MessageKind(notice.icon))notice.shown=RecordWhenShown(notice.icon,notice.title,notice.body);
         bool accepted = false;
         EachWindow([&](auto& target) { accepted = target.ShowNotification(notice) || accepted; });
         return accepted;
@@ -728,20 +765,22 @@ struct DynamicIslandSession::Impl {
         if(tick.weatherRevision&&utc>=0&&tick.weatherRevision<=static_cast<std::uint64_t>(utc))tick.weatherAgeMs=static_cast<std::uint64_t>(utc)-tick.weatherRevision;
         return tick;
     }
-    nlohmann::json NotificationRuntime() const {
-        const auto& p=notificationPreferences.Snapshot();const auto context=NotificationContext();const auto receiver=notificationReceiver.Snapshot();
+    nlohmann::json NotificationRuntime(const IslandReminderTick& context) const {
+        const auto& p=notificationPreferences.Snapshot();const auto receiver=notificationReceiver.Snapshot();
         const bool care=p.waterEnabled||p.standEnabled||p.sleepEnabled||p.offWorkEnabled;
         const bool weather=p.weatherSevere||p.weatherRain||p.weatherTemperatureDrop;
         return {{"islandEnabled",notificationsEnabled},{"care",!care?"off":notificationsEnabled?"active":"island-off"},
             {"weather",!weather?"off":!notificationsEnabled?"island-off":context.weather.available&&!context.weather.failed&&context.weatherAgeMs<=IslandReminderScheduler::MaxWeatherAgeMillis?"active":"waiting"},
-            {"qq",receiver.qq},{"wechat",receiver.wechat},{"qqRealtime",notificationsEnabled&&receiver.qqRealtime},
+            {"qq",receiver.qq},{"wechat",receiver.wechat},{"ai",receiver.ai},
+            {"codexReady",notificationsEnabled&&p.codexTasks&&codexNotices.Ready()},{"qqRealtime",notificationsEnabled&&receiver.qqRealtime},
             {"summaryAvailable",notificationsEnabled&&receiver.summaryAvailable}};
     }
     std::wstring NotificationsState(std::wstring_view base={}) const {
         const auto text=base.empty()?notificationPreferences.State():std::wstring(base);
-        auto state=nlohmann::json::parse(text);const auto runtime=NotificationRuntime();
+        auto state=nlohmann::json::parse(text);const auto runtime=NotificationRuntime(NotificationContext());
         const auto& p=notificationPreferences.Snapshot();
-        const bool receiving=notificationsEnabled&&((p.messagesQQ&&(runtime["qq"]=="connected"||runtime["qq"]=="attention"))||(p.messagesWeChat&&runtime["wechat"]=="listening"));
+        const bool receiving=notificationsEnabled&&((p.messagesQQ&&(runtime["qq"]=="connected"||runtime["qq"]=="attention"))||
+            (p.messagesWeChat&&runtime["wechat"]=="listening")||(p.messagesAI&&runtime["ai"]=="connected")||runtime["codexReady"]==true);
         state["runtime"]=runtime;state["receiving"]=receiving;state["availability"]=receiving?"ready":"not-connected";
         const auto encoded=state.dump(-1,' ',true);return {encoded.begin(),encoded.end()};
     }
@@ -870,12 +909,13 @@ struct DynamicIslandSession::Impl {
         if(!removed)toolsError="missing";
         return ToolsState(result,removed);
     }
-    void NotifyNotificationRuntime(){
-        const auto runtime=NotificationRuntime();const auto encoded=runtime.dump();
+    void NotifyNotificationRuntime(const IslandReminderTick& tick){
+        const auto runtime=NotificationRuntime(tick);const auto encoded=runtime.dump();
         if(encoded==lastNotificationRuntime)return;
         lastNotificationRuntime=encoded;
         diag::Log("island-notifications","runtime enabled="+std::string(notificationsEnabled?"true":"false")+
             " qq="+runtime["qq"].get<std::string>()+" wechat="+runtime["wechat"].get<std::string>()+
+            " ai="+runtime["ai"].get<std::string>()+" wechatList="+(runtime["summaryAvailable"]==true?"ready":"off-or-waiting")+
             " qqMode="+(runtime["qqRealtime"].get<bool>()?std::string("events"):std::string("polling")));
         if(options.notify)options.notify(NotificationsState());
     }
@@ -927,7 +967,7 @@ struct DynamicIslandSession::Impl {
     void ScheduleOffWorkTimer(){
         if(!notificationWakeWindow)return;
         const auto& p=notificationPreferences.Snapshot();
-        if(!notificationsEnabled||!p.offWorkEnabled||p.offWorkStyle!="squidward"||options.notificationContext){
+        if(!notificationsEnabled||!p.offWorkEnabled||p.offWorkStyle!="countdown"||options.notificationContext){
             KillTimer(notificationWakeWindow,OffWorkTimer);offWorkTimerDue=0;return;
         }
         SYSTEMTIME clockTime{};GetLocalTime(&clockTime);
@@ -941,60 +981,87 @@ struct DynamicIslandSession::Impl {
         if(SetTimer(notificationWakeWindow,OffWorkTimer,delay,nullptr))offWorkTimerDue=due;
         else offWorkTimerDue=0;
     }
-    void ForgetMessages(bool qq,bool wechat){
-        if(!qq&&!wechat)return;
+    void ForgetMessages(bool qq,bool wechat,bool ai=false){
+        if(!qq&&!wechat&&!ai)return;
         const auto affected=[&](const std::string& kind){
-            return (qq&&kind=="qq")||(wechat&&kind=="wechat");
+            return (qq&&kind=="qq")||(wechat&&kind=="wechat")||(ai&&kind=="ai");
         };
         // A late shown callback from another monitor must not resurrect an
         // old sender when previews are re-enabled.
         if(qq)++qqGeneration;
         if(wechat)++wechatGeneration;
+        if(ai)++aiGeneration;
         pendingNotifications.erase(std::remove_if(pendingNotifications.begin(),pendingNotifications.end(),
             [&](const auto& entry){return affected(entry.notice.icon);}),pendingNotifications.end());
-        EachWindow([&](auto& target){target.ClearMessageNotifications(qq,wechat);});
+        EachWindow([&](auto& target){target.ClearMessageNotifications(qq,wechat,ai);});
         bool changed=false;
         for(auto& row:reminderHistory)if(affected(row.kind)&&row.privacy==MessageHistory::Live){
-            row.title={};row.body={};row.messageKey.clear();row.privacy=MessageHistory::Hidden;
+            row.title={};row.body={};row.messageKey.clear();row.conversation.clear();row.app.clear();row.privacy=MessageHistory::Hidden;
             changed=true;
         }
-        if(changed)SyncHistory(); // The stored rows were already redacted.
+        if(changed)SyncHistory();
+    }
+    void ReceiveMessage(ReceivedIslandNotification message){
+        const auto source=message.source;
+        if(redactedWhileLocked||!SourceActive(source))return;
+        if(english&&source=="ai"&&message.id.rfind("codex-local:",0)==0){
+            if(message.title==L"Codex")message.body=message.body==L"任务已完成"?L"Task completed":L"Choose an option in Codex";
+            else if(message.title==L"Codex · 任务已完成")message.title=L"Codex · Task completed";
+            else if(message.title==L"Codex · 需要你选择")message.title=L"Codex · Input needed";
+        }
+        if(previewSource&&MessageKind(source)){
+            // Report availability only. Never log titles, bodies or identities.
+            diag::Log("island-receiver",source+std::string(message.body.empty()?" preview=missing":" preview=available"));
+        }
+        FormatIncoming(message,previewSource,english);
+        // A long burst can outlive the popup queue. Keep the inbox current
+        // even while a user reads an earlier message or a popup is suppressed.
+        if(auto record=RecordWhenShown(source,message.title,message.body,{},message.id,message.conversation,message.app))record();
+        IslandNotification notice{std::move(message.id),std::move(message.title),std::move(message.body),{},source,source};
+        if(previewSource&&source=="ai")notice.app=std::move(message.app);
+        if(source!="ai")notice.activate=[this,source]{notificationReceiver.OpenApp(source);};
+        QueueNotification(std::move(notice));
     }
     void DrainMessages(const IslandNotificationSettings& p){
         for(auto& message:notificationReceiver.Drain()){
-            if(!MessageKind(message.source)||(message.source=="qq"?!p.messagesQQ:!p.messagesWeChat))continue;
-            const auto source=message.source;
-            FormatIncoming(message,p.messagePreview,english);
-            QueueNotification({std::move(message.id),std::move(message.title),std::move(message.body),
-                [this,source]{notificationReceiver.OpenApp(source);},source,source});
+            if((message.source=="qq"&&p.messagesQQ)||(message.source=="wechat"&&p.messagesWeChat)||
+               (message.source=="ai"&&p.messagesAI))ReceiveMessage(std::move(message));
         }
+        if(p.codexTasks)for(auto& message:codexNotices.Drain())ReceiveMessage(std::move(message));
     }
     void SyncNotifications(bool enabled,bool clear=false){
         notificationsEnabled=enabled;
         const auto& p=notificationPreferences.Snapshot();
         const bool remoteMessages=enabled&&options.remoteMessagesEnabled;
         remoteMessageReceiver.Configure(remoteMessages);
-        SyncNotificationWake(enabled&&(p.messagesQQ||p.messagesWeChat||(p.offWorkEnabled&&p.offWorkStyle=="squidward")||remoteMessages));
+        SyncNotificationWake(enabled&&(p.messagesQQ||p.messagesWeChat||p.messagesAI||p.codexTasks||(p.offWorkEnabled&&p.offWorkStyle=="countdown")||remoteMessages));
         const bool activeQQ=enabled&&p.messagesQQ,activeWechat=enabled&&p.messagesWeChat;
+        const bool activeAI=enabled&&p.messagesAI,activeTasks=enabled&&p.codexTasks;
         const bool activePreview=enabled&&p.messagePreview;
         const bool previewOff=previewSource&&!activePreview;
         const bool summaries=activeWechat&&activePreview&&p.wechatSummaries;
         const bool sourceChange=qqSource!=activeQQ||wechatSource!=activeWechat||activePreview!=previewSource||
-                                summarySource!=summaries;
-        if(sourceChange&&enabled&&activePreview==previewSource)DrainMessages(p);
-        ForgetMessages(qqSource&&(!activeQQ||previewOff),wechatSource&&(!activeWechat||previewOff||(summarySource&&!summaries)));
+                                summarySource!=summaries||aiSource!=activeAI||taskSource!=activeTasks;
+        if(sourceChange&&enabled&&activePreview==previewSource&&!NotificationContext().locked)DrainMessages(p);
+        ForgetMessages(qqSource&&(!activeQQ||previewOff),wechatSource&&(!activeWechat||previewOff||(summarySource&&!summaries)),
+                       (aiSource&&(!activeAI||previewOff))||(taskSource&&(!activeTasks||previewOff)));
         qqSource=activeQQ;wechatSource=activeWechat;previewSource=activePreview;summarySource=summaries;
-        notificationReceiver.Configure({enabled,p.messagesQQ,p.messagesWeChat,p.messagePreview,summaries});
+        aiSource=activeAI;taskSource=activeTasks;
+        if(!activeTasks||previewOff)codexNotices.Configure(false);
+        notificationReceiver.Configure({enabled,p.messagesQQ,p.messagesWeChat,p.messagePreview,summaries,p.messagesAI});
         if(!enabled)ClearNotifications();
         else if(clear&&!sourceChange){
             // A change to reminder styling must not drop unread chat notifications.
             pendingNotifications.erase(std::remove_if(pendingNotifications.begin(),pendingNotifications.end(),
                 [](const auto& entry){return !MessageKind(entry.notice.icon);}),pendingNotifications.end());
         }
-        if(!enabled){auto configured=p;configured.waterEnabled=configured.standEnabled=configured.sleepEnabled=configured.offWorkEnabled=false;
-            configured.weatherSevere=configured.weatherRain=configured.weatherTemperatureDrop=false;reminderScheduler.Tick(configured,NotificationContext());}
-        else PollNotifications();
-        NotifyNotificationRuntime();
+        if(enabled){PollNotifications();return;}
+        auto configured=p;
+        configured.waterEnabled=configured.standEnabled=configured.sleepEnabled=configured.offWorkEnabled=false;
+        configured.weatherSevere=configured.weatherRain=configured.weatherTemperatureDrop=false;
+        const auto tick=NotificationContext();
+        reminderScheduler.Tick(configured,tick);
+        NotifyNotificationRuntime(tick);
     }
     void QueueNotification(IslandNotification notice,std::uint64_t lifetimeMs=120000){
         const bool message=MessageKind(notice.icon);
@@ -1006,7 +1073,7 @@ struct DynamicIslandSession::Impl {
                 (!message&&!notice.coalesceKey.empty()&&entry.notice.coalesceKey==notice.coalesceKey);
         }),pendingNotifications.end());
         const auto queued=static_cast<std::size_t>(std::count_if(pendingNotifications.begin(),pendingNotifications.end(),sameClass));
-        if(queued>=(message?MaxHistoryEntries:10u)){
+        if(queued>=(message?MaxQueuedPopups:10u)){
             const auto oldest=std::find_if(pendingNotifications.begin(),pendingNotifications.end(),[&](const auto& entry){
                 return sameClass(entry)&&!entry.notice.immediate;
             });
@@ -1030,8 +1097,10 @@ struct DynamicIslandSession::Impl {
         const bool revoked=receiverState.contentEpoch!=lastReceiverState.contentEpoch;
         const bool newlyLocked=locked&&!redactedWhileLocked;
         redactedWhileLocked=locked;
-        if(revoked||newlyLocked)ForgetMessages(qqSource,wechatSource);
-        else if(lostQQ||lostWechat)ForgetMessages(lostQQ,lostWechat);
+        const bool lostAI=aiSource&&lastReceiverState.ai=="connected"&&
+            (receiverState.ai=="error"||receiverState.ai=="denied"||receiverState.ai=="disabled");
+        if(revoked||newlyLocked)ForgetMessages(qqSource,wechatSource,aiSource||taskSource);
+        else if(lostQQ||lostWechat||lostAI)ForgetMessages(lostQQ,lostWechat,lostAI);
         lastReceiverState=receiverState;
     }
     void PollNotifications(){
@@ -1040,14 +1109,15 @@ struct DynamicIslandSession::Impl {
         if(!notificationsEnabled)return;
         ScheduleOffWorkTimer();
         auto tick=NotificationContext();
+        codexNotices.Configure(taskSource&&!tick.locked,p.messagePreview);
         SyncMessagePrivacy(notificationReceiver.Snapshot(),tick.locked);
         for(auto& reminder:reminderScheduler.Tick(p,tick)){
             constexpr const char* reminderIcons[]={"water","stand","sleep","severe","rain","temperature","off-work"};
             IslandNotification notice{std::move(reminder.id),std::move(reminder.title),std::move(reminder.body),{},reminderIcons[static_cast<std::size_t>(reminder.kind)]};
-            if(reminder.kind==IslandReminderKind::OffWork&&reminder.style=="squidward"){
+            if(reminder.kind==IslandReminderKind::OffWork&&reminder.style=="countdown"){
                 auto voice=std::make_shared<ReminderVoice>();voice->playback=options.reminderVoice;voice->level=options.reminderVoiceLevel;
                 voice->position=options.reminderVoicePosition;
-                notice.icon="off-work-squidward";notice.immediate=true;notice.durationMs=18000;
+                notice.immediate=true;notice.durationMs=8000; // Five ticks, then three seconds for the final message.
                 notice.presented=[voice](bool visible){voice->Present(visible);};
                 notice.audioLevel=[voice]{return voice->Level();};
                 notice.audioPlaying=[voice]{return voice->Playing();};
@@ -1115,7 +1185,18 @@ struct DynamicIslandSession::Impl {
             const bool shown=PresentNotification(std::move(notice));
             if(shown){lastCountdownNoticeDay=display.countdownDate;SaveDisplay(display);}
         }
-        NotifyNotificationRuntime();
+        // Do not wake Bluetooth and HID workers for a popup hidden during games.
+        if (!window_layer::balancedIdle && !tick.locked && options.batterySnapshot) {
+            batteryReminder.Poll(now, options.batterySnapshot, [this](const IslandBattery& row, bool critical) {
+                const auto title = critical ? (english ? L"Critically low battery" : L"外设电量严重不足")
+                                            : (english ? L"Low peripheral battery" : L"外设电量低");
+                const auto body = std::to_wstring(row.percent) + L"%  ·  " + HistoryText(row.name, 80);
+                IslandNotification notice{"battery-" + std::to_string(++batteryNoticeId), title, body, {}, "battery"};
+                notice.durationMs = 3000;
+                return PresentNotification(std::move(notice));
+            });
+        }
+        if(!window_layer::balancedIdle || toolsVisible)NotifyNotificationRuntime(tick);
     }
     std::optional<std::wstring> HandleNotifications(std::wstring_view raw){
         if(stopped||raw.size()>1024||raw.find(L"island-notifications")==std::wstring_view::npos)return {};
@@ -1124,15 +1205,29 @@ struct DynamicIslandSession::Impl {
             command.value("scope",nlohmann::json{})=="island-notifications"&&command.contains("action")&&command["action"].is_string()){
             const auto action=command["action"].get<std::string>();
             if(action=="authorize"||action=="open-system-settings"){
-                // Older pages may still send these commands. Acknowledge them
-                // without opening consent or Settings UI.
+                const auto& prefsNow=notificationPreferences.Snapshot();
+                if(notificationsEnabled&&(prefsNow.messagesQQ||prefsNow.messagesAI)){
+                    if(action=="authorize")notificationReceiver.RequestAccess(true);
+                    else ShellExecuteW(nullptr,L"open",L"ms-settings:privacy-notifications",nullptr,nullptr,SW_SHOWNORMAL);
+                }
                 auto reply=nlohmann::json::parse(NotificationsState());reply["result"]="applied";reply["saved"]=false;
                 const auto encoded=reply.dump(-1,' ',true);return std::wstring(encoded.begin(),encoded.end());
             }
         }
+        const auto previousLimits=MessageLimits();
+        const auto previous=notificationPreferences.Snapshot();
         auto reply=notificationPreferences.Handle(raw);if(!reply)return {};
         const auto result=nlohmann::json::parse(*reply);
-        if(result.value("saved",false)){SyncNotifications(prefs.enabled,true);SyncWeatherConsumer(prefs.enabled);}
+        if(result.value("saved",false)){
+            const auto& current=notificationPreferences.Snapshot();
+            if(previous.offWorkEnabled && previous.offWorkStyle=="countdown" &&
+               (!current.offWorkEnabled || current.offWorkStyle!=previous.offWorkStyle || current.offWorkTime!=previous.offWorkTime))
+                EachWindow([](auto& target){target.CancelOffWorkCountdown();});
+            if(previousLimits!=MessageLimits())SyncHistory();
+            if(previousLimits==MessageLimits()||command.value("action","")=="reset"){
+                SyncNotifications(prefs.enabled,true);SyncWeatherConsumer(prefs.enabled);
+            }
+        }
         return NotificationsState(*reply);
     }
     const char* LoadStatus()const {
@@ -1175,8 +1270,9 @@ struct DynamicIslandSession::Impl {
         wchar_t clock[16]{},date[96]{};
         swprintf_s(clock,L"%02u:%02u",time.wHour,time.wMinute);
         GetDateFormatEx(english?L"en-US":L"zh-CN",DATE_LONGDATE,&time,nullptr,date,96,nullptr);
-        const IslandPresentation view{model.Playback(),clock,date,model.RemainingSeconds(),model.Focusing(),model.Finished(),english};
-        EachWindow([&](auto& target){target.Update(view);});
+        IslandPresentation view{model.Playback(),clock,date,model.RemainingSeconds(),model.Focusing(),model.Finished(),english};
+        for(const auto& mirror:mirrors)mirror->Update(view);
+        window.Update(std::move(view));
     }
     bool Runtime(const widget::Preferences& next) {
         if(!ProjectDisplay(next,display))return false;
@@ -1196,13 +1292,7 @@ struct DynamicIslandSession::Impl {
         }
         external=true;
         Expect(media);
-        const auto old=model.Playback();
-        model.Update(std::move(media));
-        const auto& next=model.Playback();
-        if(old.session!=next.session||old.id!=next.id||old.artwork!=next.artwork||old.title!=next.title||old.artist!=next.artist||
-           old.playing!=next.playing||old.available!=next.available||old.duration!=next.duration||dynamic_island::LyricSettingsChanged(old,next)||
-           static_cast<std::uint64_t>(old.position)!=static_cast<std::uint64_t>(next.position)||
-           old.energy!=next.energy||old.spectrum!=next.spectrum)Paint();
+        if(model.Update(std::move(media)))Paint();
     }
     bool Commit(widget::Preferences next) {
         if(stopped)return false;
@@ -1228,9 +1318,10 @@ struct DynamicIslandSession::Impl {
             RefreshAnalysisVisibility();
             PollNotifications();
             const bool focusChanged=model.Tick(Now());
-            if (window_layer::balancedIdle&&!(model.Playback().lyricsFullscreen&&
-                dynamic_island::HasLyrics(model.Playback())&&model.Playback().playing)) return;
-            RefreshScreens();
+            // Reuse the active monitor inventory during a game. The normal tick
+            // reconciles hot-plug changes on return without querying the GPU each second.
+            if (!window_layer::balancedIdle) RefreshScreens();
+            else if (!analysisVisible.load(std::memory_order_relaxed)) return;
             if(focusChanged)Paint();
             if(!analysisVisible.load(std::memory_order_relaxed))return;
             // Lume Music has priority; otherwise follow the current Windows media
@@ -1483,7 +1574,9 @@ struct DynamicIslandSession::Impl {
     void Open() {if(stopped)return;auto next=prefs;next.enabled=true;if(Commit(next))EachWindow([](auto& target){target.Expand(true);});Notify();}
     void ReleasePreview(){previewRenderer.reset();window.ReleasePreview();previewActive=false;SyncWeatherConsumer(prefs.enabled);}
     void Shutdown() {if(stopped)return;tools->onChanged={};SetToolsVisible(false);ClearNotifications();
-        qqSource=wechatSource=previewSource=summarySource=false;++qqGeneration;++wechatGeneration;
+        qqSource=wechatSource=previewSource=summarySource=aiSource=taskSource=false;
+        ++qqGeneration;++wechatGeneration;++aiGeneration;
+        codexNotices.Shutdown();
         reminderHistory.clear();reminderHistoryView.reset();EachWindow([](auto& target){target.SetHistorySource({});});
         notificationReceiver.SetWakeTarget(nullptr,0,0);remoteMessageReceiver.SetWakeTarget(nullptr,0,0);notificationReceiver.Shutdown();remoteMessageReceiver.Shutdown();SyncNotificationWake(false);notificationsEnabled=false;ReleasePreview();EachWindow([](auto& target){target.SetTodoSource({});});StopWindows();SyncWeatherConsumer(false);stopped=true;model.CancelFocus();options.notify={};options.control={};options.openSettings={};options.editWidget={};options.weatherActive={};}
     ~Impl(){Shutdown();}
@@ -1509,12 +1602,7 @@ void DynamicIslandSession::Update(dynamic_island::Media media){
     if(!media.available&&impl_->external)return;
     if(media.available)impl_->external=false;
     impl_->Expect(media);
-    const auto old=impl_->model.Playback();impl_->model.Update(std::move(media));
-    const auto& next=impl_->model.Playback();
-    if(old.session!=next.session||old.id!=next.id||old.artwork!=next.artwork||old.title!=next.title||old.artist!=next.artist||
-       old.playing!=next.playing||old.available!=next.available||old.duration!=next.duration||dynamic_island::LyricSettingsChanged(old,next)||
-       static_cast<std::uint64_t>(old.position)!=static_cast<std::uint64_t>(next.position)||
-       old.energy!=next.energy||old.spectrum!=next.spectrum)impl_->Paint();
+    if(impl_->model.Update(std::move(media)))impl_->Paint();
 }
 void DynamicIslandSession::UpdateExternal(dynamic_island::Media media){impl_->UpdateExternalMedia(std::move(media));}
 void DynamicIslandSession::SetEnglish(bool english){
@@ -1568,6 +1656,7 @@ bool DynamicIslandSession::SaveCountdownSettings(IslandCountdownSettings setting
 }
 void DynamicIslandSession::ReleasePreview(){impl_->ReleasePreview();}
 bool DynamicIslandSession::Running()const{return impl_->window.Handle()!=nullptr;}
+bool DynamicIslandSession::HideFullscreen()const{return impl_->display.hideFullscreen;}
 bool DynamicIslandSession::AnalysisActive()const{return impl_->analysisVisible.load(std::memory_order_relaxed);}
 HWND DynamicIslandSession::Handle()const{return impl_->window.Handle();}
 const widget::Preferences& DynamicIslandSession::Snapshot()const{return impl_->prefs;}

@@ -5,7 +5,7 @@
 #error OutputDir must be supplied by package-original-pages.ps1
 #endif
 #ifndef OutputBaseFilename
-#define OutputBaseFilename "LumeSetup-1.1.7"
+#define OutputBaseFilename "LensSetup-1.1.7"
 #endif
 #ifndef IconFile
 #error IconFile must be supplied by package-original-pages.ps1
@@ -36,18 +36,18 @@ SignedUninstaller=yes
 SignedUninstallerDir={#SignedUninstallerDirectory}
 SignToolRetryCount=1
 #endif
-AppId={{8B29B016-65A4-4F35-8F0A-F6D7B9C10101}
-AppName=Lume
+AppId={{C0472CA3-725F-481A-910B-6B948C0C3F2B}
+AppName=Lens
 AppVersion=1.1.7
-AppPublisher=Lume
-AppPublisherURL=https://lumedesktop.com/
-AppSupportURL=https://lumedesktop.com/
-AppUpdatesURL=https://lumedesktop.com/
-DefaultDirName=D:\lume
+AppPublisher=Lens
+AppPublisherURL=https://github.com/Promise0102/Lens
+AppSupportURL=https://github.com/Promise0102/Lens
+AppUpdatesURL=https://github.com/Promise0102/Lens
+DefaultDirName=D:\Codex\Apps\Lens-Inno
 UsePreviousAppDir=yes
 UsePreviousTasks=yes
 UninstallLogMode=overwrite
-DefaultGroupName=Lume
+DefaultGroupName=Lens
 DisableProgramGroupPage=yes
 OutputDir={#OutputDir}
 OutputBaseFilename={#OutputBaseFilename}
@@ -75,9 +75,9 @@ RestartApplications=no
 LanguageDetectionMethod=uilanguage
 ShowLanguageDialog=yes
 VersionInfoVersion=1.1.7
-VersionInfoCompany=Lume
-VersionInfoDescription=Lume Setup
-VersionInfoProductName=Lume
+VersionInfoCompany=Lens
+VersionInfoDescription=Lens Setup
+VersionInfoProductName=Lens
 VersionInfoProductVersion=1.1.7
 
 [Languages]
@@ -157,11 +157,11 @@ Root: HKLM; Subkey: "Software\Classes\lume\shell\open\command"; ValueType: strin
 Type: files; Name: "{app}\LumeMinimizeHook*.dll.*.old"
 
 [Icons]
-Name: "{group}\Lume"; Filename: "{app}\LumeShell.exe"; WorkingDir: "{app}"; IconFilename: "{app}\LumeShell.exe"
-Name: "{autodesktop}\Lume"; Filename: "{app}\LumeShell.exe"; WorkingDir: "{app}"; IconFilename: "{app}\LumeShell.exe"; Tasks: desktopicon
+Name: "{group}\Lens"; Filename: "{app}\LumeShell.exe"; WorkingDir: "{app}"; IconFilename: "{app}\LumeShell.exe"
+Name: "{autodesktop}\Lens"; Filename: "{app}\LumeShell.exe"; WorkingDir: "{app}"; IconFilename: "{app}\LumeShell.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\LumeShell.exe"; Description: "运行 Lume"; Flags: postinstall nowait skipifsilent; Check: IsVerifiedLumeStart
+Filename: "{app}\LumeShell.exe"; Description: "运行 Lens"; Flags: postinstall nowait skipifsilent; Check: IsVerifiedLumeStart
 Filename: "{app}\LumeShell.exe"; Flags: nowait skipifnotsilent runasoriginaluser; Check: IsVerifiedLumeUpdate
 
 [Code]
@@ -197,7 +197,7 @@ begin
   #ifdef SignedNotificationIdentity
   PackageFile := ExpandConstant('{app}\notification-identity\Lume.NotificationIdentity.msix');
   if CompareText(GetSHA256OfFile(PackageFile), '{#NotificationIdentityPackageSha256}') <> 0 then
-    RaiseException('通知身份安装文件校验失败，Lume 尚未启动。请重新下载安装包。');
+    RaiseException('通知身份安装文件校验失败，Lens 尚未启动。请重新下载安装包。');
   Log('Registering the verified signed notification identity as the original user before Shell launch.');
   if not ExecAsOriginalUser(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
     '-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "' +

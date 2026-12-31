@@ -8,6 +8,7 @@
 #include "platform/windows/dynamic_island/notification_display_policy.h"
 #include "platform/windows/dynamic_island/island_performance_card.h"
 #include "platform/windows/dynamic_island/island_clock_card.h"
+#include "platform/windows/dynamic_island/island_countdown_card.h"
 #include "core/calendar/calendar_date.h"
 #include "vendor/nlohmann/json.hpp"
 #include <objbase.h>
@@ -780,37 +781,33 @@ void CheckExpandedWidgets(){
     const auto countdownPreview=window.Preview(display,true);
     const auto countdownScene=renderer.Render(countdownPreview,display,{});
     SaveFrame(countdownScene,L"expanded-countdown-preview.png");
-    const auto referenceBluePixels=std::count_if(countdownScene.pixels.begin(),countdownScene.pixels.end(),[](std::uint32_t p){
-        return (p&0x00ffffff)==0x2183c0;
+    const auto accentPixels=std::count_if(countdownScene.pixels.begin(),countdownScene.pixels.end(),[](std::uint32_t p){
+        return (p&0x00ffffff)==0xff7868;
     });
-    Check(referenceBluePixels>500,"countdown default header matches the supplied blue in the native preview");
+    Check(accentPixels>30,"the native preview includes the calendar mark and event heading");
     window.ReleasePreview();
-    for(const auto style:{IslandCountdownStyle::Violet}){
-        display.countdownStyle=style;
-        window.SetDisplay(display);window.Settle();
-        const auto frame=window.Frame();
-        const std::uint32_t background=0xf0ecf4;
-        std::uint32_t left=frame.width,top=frame.height,right=0,bottom=0;bool found=false;
-        for(std::uint32_t y=0;y<frame.height;++y)for(std::uint32_t x=0;x<frame.width;++x){
-            if((frame.pixels[static_cast<std::size_t>(y)*frame.width+x]&0xffffff)!=background)continue;
-            found=true;left=std::min(left,x);right=std::max(right,x);top=std::min(top,y);bottom=std::max(bottom,y);
-        }
-        const auto cardWidth=right-left+1,cardHeight=bottom-top+1;
-        Check(found&&cardWidth*100>=cardHeight*210&&cardWidth*100<=cardHeight*235,
-              "horizontal countdown style renders at the compact 20:9 ratio");
-        const auto colored=std::count_if(frame.pixels.begin(),frame.pixels.end(),[background](std::uint32_t pixel){return (pixel&0xffffff)==background;});
-        Check(colored>500,"each horizontal style draws its own native background");
-        SaveFrame(frame,L"expanded-countdown-violet.png");
-    }
-    display.countdownStyle=IslandCountdownStyle::Standard;display.countdownTextColor=0xc00089;display.countdownBackgroundColor=0x388561;
+    display.countdownStyle=IslandCountdownStyle::Violet;
     window.SetDisplay(display);window.Settle();
-    const auto recolored=window.Frame();
-    for(const auto color:{display.countdownTextColor,display.countdownBackgroundColor})
-        Check(std::count_if(recolored.pixels.begin(),recolored.pixels.end(),[color](std::uint32_t pixel){return (pixel&0xffffff)==color;})>100,
-            "saved countdown font and header colors reach the native card");
-    SaveFrame(recolored,L"expanded-countdown-colors.png");
-    display.countdownStyle=IslandCountdownStyle::Violet;display.countdownSolidColor=0xc00089;window.SetDisplay(display);window.Settle();
-    SaveFrame(window.Frame(),L"expanded-countdown-solid-pink.png");
+    RECT legacy{};GetClientRect(before,&legacy);
+    Check(legacy.right==rect.right&&legacy.bottom==rect.bottom,"both legacy choices share the compact geometry");
+    const calendar::Date sampleDay{2026,12,6};
+    display.countdownDate=calendar::DaysSinceUnixEpoch({2027,1,1});
+    auto counter=ReadIslandCountdown(display,sampleDay,false);
+    Check(counter.number==L"26"&&counter.unit==L"天"&&counter.date==L"2027.01.01  ·  周五",
+          "the countdown reports the target day instead of the current day");
+    display.countdownDate=calendar::DaysSinceUnixEpoch(sampleDay)+1;
+    Check(ReadIslandCountdown(display,sampleDay,true).unit==L"day","one remaining day uses singular English");
+    --display.countdownDate;
+    Check(ReadIslandCountdown(display,sampleDay,true).number==L"0","today is zero days away");
+    display.countdownDate-=25;
+    Check(ReadIslandCountdown(display,sampleDay,true).number==L"0","an expired countdown stops at zero");
+    display.countdownCountUp=true;
+    Check(ReadIslandCountdown(display,sampleDay,true).number==L"25","count-up events retain elapsed days");
+    display.countdownDate+=30;
+    counter=ReadIslandCountdown(display,sampleDay,true);
+    Check(counter.number==L"5"&&counter.date.find(L"Starts")==0,"a future count-up distinguishes days before the start");
+    display.countdownDate=0;
+    Check(ReadIslandCountdown(display,sampleDay,false).unit.empty(),"an unset event cannot report a number of days");
     window.Stop();
 }
 void CheckClockRendering(){
@@ -1041,37 +1038,50 @@ void CheckClockRendering(){
 void CheckPerformanceRendering(){
     using namespace platform::windows;
     using W=dynamic_island::ExpandedWidget;
-    WidgetCanvas canvas;WidgetBitmap laptop,desktop,unknown;
+    WidgetCanvas canvas;WidgetBitmap connected,empty,unknown;
     performance::Snapshot readings;readings.cpu=13;readings.gpu=77;readings.memory=57;
-    CompactData battery;battery.hasBattery=true;battery.battery=81;
-    const auto draw=[&](const std::optional<performance::Snapshot>& sample,const CompactData& power,WidgetBitmap& frame){
+    IslandBatteries batteries;
+    batteries.devices={{IslandBattery::Kind::Mouse,L"VGN DragonFly F2 Ultra+",76},{IslandBattery::Kind::Keyboard,L"AULA F75",26}};
+    const auto draw=[&](const std::optional<performance::Snapshot>& sample,const IslandBatteries& power,WidgetBitmap& frame){
         Check(canvas.Begin(276,144,192),"performance comparison canvas starts");
         canvas.Rounded({0,0,276,144},16,0x161a22);
         DrawIslandPerformanceCard(canvas,{0,0,276,144},sample,power,false,1);
         Check(canvas.Finish(frame),"performance card rasterizes real metric projection");
     };
-    draw(readings,battery,laptop);SaveFrame(laptop,L"expanded-performance-laptop-sample.png");
-    SaveFrame(laptop,L"expanded-performance-battery-unplugged.png");
-    CompactData charging=battery;charging.plugged=true;charging.charging=true;
-    WidgetBitmap chargingFrame;draw(readings,charging,chargingFrame);
-    SaveFrame(chargingFrame,L"expanded-performance-battery-charging.png");
-    Check(chargingFrame.pixels!=laptop.pixels,"charging has a distinct visible status and color from battery power");
-    CompactData plugged=battery;plugged.plugged=true;
-    WidgetBitmap pluggedFrame;draw(readings,plugged,pluggedFrame);
-    SaveFrame(pluggedFrame,L"expanded-performance-battery-plugged.png");
-    Check(pluggedFrame.pixels!=chargingFrame.pixels&&pluggedFrame.pixels!=laptop.pixels,
-          "connected power without actual charging is not labelled charging or battery-powered");
-    CompactData full=plugged;full.battery=100;
-    WidgetBitmap fullFrame;draw(readings,full,fullFrame);SaveFrame(fullFrame,L"expanded-performance-battery-full.png");
-    Check(fullFrame.pixels!=pluggedFrame.pixels,"fully charged state is distinguished");
-    CompactData noBattery;draw(readings,noBattery,desktop);SaveFrame(desktop,L"expanded-performance-desktop-sample.png");
-    draw({},battery,unknown);SaveFrame(unknown,L"expanded-performance-unknown-sample.png");
-    Check(laptop.pixels!=desktop.pixels&&laptop.pixels!=unknown.pixels,"battery presence and unavailable telemetry have distinct renderings");
-    CompactData ignoredBattery;ignoredBattery.battery=81;ignoredBattery.plugged=true;
-    WidgetBitmap noBatteryWithValue;draw(readings,ignoredBattery,noBatteryWithValue);
-    Check(noBatteryWithValue.pixels==desktop.pixels,"desktops never draw a battery row from a stale percentage without a physical battery");
+    draw(readings,batteries,connected);SaveFrame(connected,L"expanded-performance-accessories.png");
+    draw(readings,{},empty);SaveFrame(empty,L"expanded-performance-no-accessories.png");
+    draw({},batteries,unknown);SaveFrame(unknown,L"expanded-performance-unknown-sample.png");
+    const auto split=connected.width*140;
+    Check(connected.pixels!=empty.pixels&&std::equal(connected.pixels.begin(),connected.pixels.begin()+split,empty.pixels.begin()),
+          "connected and empty accessories change only the area below the performance rings");
+    Check(connected.pixels!=unknown.pixels&&std::equal(connected.pixels.begin()+split,connected.pixels.end(),unknown.pixels.begin()+split),
+          "unavailable counters preserve the accessory rows");
+    const auto ringTop=[](const WidgetBitmap& frame,unsigned center){
+        return frame.pixels[158*frame.width+2*center]&0xffffff;
+    };
+    Check(ringTop(connected,69)!=ringTop(connected,207)&&ringTop(connected,69)!=ringTop(empty,69)&&
+          ringTop(connected,207)!=ringTop(empty,207),"mouse and keyboard use separate colored rings");
+    IslandBatteries one;one.devices.push_back(batteries.devices.front());
+    WidgetBitmap oneDevice;draw(readings,one,oneDevice);
+    Check(ringTop(oneDevice,138)==ringTop(connected,69),"one device is centered and keeps its ring color");
+    WidgetBitmap charging,full,three;
+    batteries.devices[1].percent=-1;batteries.devices[1].charging=true;
+    draw(readings,batteries,charging);
+    batteries.devices[1].percent=100;
+    draw(readings,batteries,full);
+    Check(charging.pixels!=connected.pixels&&charging.pixels!=full.pixels,"charging without a confirmed percentage is distinct from full");
+    batteries.devices.push_back({IslandBattery::Kind::Bluetooth,L"Bluetooth headset with a very long device name",0});
+    draw(readings,batteries,three);SaveFrame(three,L"expanded-performance-three-accessories.png");
+    Check(three.pixels!=full.pixels,"a third device with zero charge is visible");
+    batteries.devices[2].percent=42;
+    WidgetBitmap thirdLevel;draw(readings,batteries,thirdLevel);
+    Check(ringTop(thirdLevel,231)!=ringTop(three,231)&&ringTop(thirdLevel,231)!=ringTop(thirdLevel,138)&&
+          ringTop(thirdLevel,231)!=ringTop(thirdLevel,45),"Bluetooth has a distinct third ring and a true zero has no fill");
+    batteries.devices[2].percent=0;
     performance::Snapshot zero;zero.cpu=0;zero.gpu=0;zero.memory=0;
-    WidgetBitmap zeroFrame;draw(zero,battery,zeroFrame);
+    WidgetBitmap zeroFrame;draw(zero,batteries,zeroFrame);
+    Check(zeroFrame.pixels!=three.pixels,"zero counters change the visible readings");
+    draw({},batteries,unknown);
     Check(zeroFrame.pixels!=unknown.pixels,"missing metrics display unavailable rather than a fabricated zero");
     widget::Preferences prefs;prefs.enabled=true;
     IslandDisplay display;display.autoHide=false;display.expandedWidgets={W::System};
@@ -1181,9 +1191,27 @@ void SaveWidgetStyleCards(){
     performance::Snapshot sample;sample.cpu=13;sample.gpu=77;sample.memory=57;
     Check(canvas.Begin(276,144,192),"performance style card canvas starts");
     canvas.Rounded({0,0,276,144},0,0x000000);
-    DrawIslandPerformanceCard(canvas,{0,0,276,144},sample,{},english,1);
+    IslandBatteries batteries;
+    batteries.devices={{IslandBattery::Kind::Mouse,L"VGN DragonFly F2 Ultra+",76},{IslandBattery::Kind::Keyboard,L"AULA F75",26}};
+    DrawIslandPerformanceCard(canvas,{0,0,276,144},sample,batteries,english,1);
     Check(canvas.Finish(performanceCard),"performance style card uses the production renderer");
     SaveFrame(performanceCard,english?L"style-system-en.png":L"style-system.png");
+    IslandDisplay event;
+    event.countdownTitle=english?"New Year":"新年";
+    event.countdownDate=calendar::DaysSinceUnixEpoch({2027,1,1});
+    const auto renderCountdown=[&](IslandCountdownStyle style){
+        event.countdownStyle=style;
+        WidgetBitmap out;
+        Check(canvas.Begin(200,144,192),"countdown style canvas starts");
+        canvas.Rounded({0,0,200,144},0,0x000000);
+        DrawIslandCountdownCard(canvas,{0,0,200,144},event,{2026,12,6},english);
+        Check(canvas.Finish(out),"countdown style card renders");
+        return out;
+    };
+    const auto standard=renderCountdown(IslandCountdownStyle::Standard);
+    Check(standard.pixels==renderCountdown(IslandCountdownStyle::Violet).pixels,
+          "both original defaults render the same dark countdown");
+    SaveFrame(standard,english?L"style-countdown-en.png":L"style-countdown.png");
     }
 }
 void CheckReminderHistory() {
@@ -1287,7 +1315,7 @@ void CheckNotificationSurface(){
     unsigned activated = 0;
     IslandWindow window(GetModuleHandleW(nullptr), {}, [&]{return allowed&&AllowIslandNotificationState(systemState,false);});
     NotificationIconCache iconCache;
-    for(const auto* key:{"qq","wechat","water","stand","sleep","severe","rain","temperature","preview","off-work","off-work-squidward"}){
+    for(const auto* key:{"qq","wechat","water","stand","sleep","severe","rain","temperature","preview","off-work"}){
         const auto image=iconCache.Load(key);
         Check(image&&image->width<=256&&image->height<=256&&!image->pixels.empty(),"every bundled notification icon decodes within the resource bound");
         Check(iconCache.Load(key)==image,"repeated notices reuse the bounded decoded icon");
@@ -1528,8 +1556,8 @@ void CheckVoiceNotificationSurface(){
     window.Settle();
     IslandNotification ordinary{"voice:previous",L"QQ",L"Queued normal notification",{},"qq"};
     Check(window.ShowNotification(ordinary),"an ordinary notification can precede a timed voice");
-    IslandNotification voice{"voice:timed",L"章鱼哥",L"我下班了，蟹老板",{},"off-work-squidward"};
-    voice.immediate=true;voice.durationMs=18000;
+    IslandNotification voice{"voice:timed",L"下班倒计时",L"下班啦，今天辛苦了！",{},"off-work"};
+    voice.immediate=true;voice.durationMs=8000;
     unsigned positionMs=0;
     bool devicePlaying=true;
     voice.presented=[&](bool visible){presentations.push_back(visible);};
@@ -1539,34 +1567,27 @@ void CheckVoiceNotificationSurface(){
     Check(window.ShowNotification(voice),"timed voice preempts an ordinary capsule immediately");window.Settle();
     Check(presentations==std::vector<bool>{true},"voice starts only when its actual capsule is presented");
     const auto silent=window.Frame().pixels;
-    SaveFrame(window.Frame(),L"notification-squidward-silent.png");
+    SaveFrame(window.Frame(),L"notification-countdown-silent.png");
     amplitude=.9f;SendMessageW(window.Handle(),WM_TIMER,5,0);window.Settle();
     Check(window.Frame().pixels!=silent&&levelReads>1,"actual voice amplitude changes the right-side native bars");
-    SaveFrame(window.Frame(),L"notification-squidward-speaking.png");
-    SaveFrame(window.Frame(),L"notification-squidward-cue-0.png");
+    SaveFrame(window.Frame(),L"notification-countdown-speaking.png");
+    SaveFrame(window.Frame(),L"notification-countdown-cue-0.png");
     auto previous=window.Frame().pixels;
-    for(const auto next:{480u,1367u,2220u,2824u,3720u}) {
+    for(const auto next:{1000u,2000u,3000u,4000u,5000u}) {
         positionMs=next;SendMessageW(window.Handle(),WM_TIMER,5,0);window.Settle();
-        Check(window.Frame().pixels!=previous,"actual device progress changes every recorded count and first dialogue");
+        Check(window.Frame().pixels!=previous,"each cue changes the countdown or displays the completion message");
         previous=window.Frame().pixels;
-        const auto name=L"notification-squidward-cue-"+std::to_wstring(next)+L".png";
+        const auto name=L"notification-countdown-cue-"+std::to_wstring(next)+L".png";
         SaveFrame(window.Frame(),name.c_str());
     }
     window.Expand(true);window.Settle();
     Check(!window.Expanded(),"the voice capsule cannot reveal the retired generic notification detail");
     Check(window.ShowNotification(voice),"same voice notification may refresh its text");window.Settle();
     Check(presentations==std::vector<bool>{true},"a visible voice refresh does not restart its playback lease");
-    for(const auto& cue:OffWorkVoiceCues) if(cue.startMs>3720) {
-        positionMs=cue.startMs;SendMessageW(window.Handle(),WM_TIMER,5,0);window.Settle();
-        Check(window.Frame().pixels!=previous,"later spoken phrases update from the device timeline");
-        previous=window.Frame().pixels;
-        const auto name=L"notification-squidward-cue-"+std::to_wstring(cue.startMs)+L".png";
-        SaveFrame(window.Frame(),name.c_str());
-    }
     amplitude=0;
-    positionMs=17601;devicePlaying=false;SendMessageW(window.Handle(),WM_TIMER,5,0);window.Settle();
-    Check(window.Frame().pixels!=previous,"completed voice commits its final caption before stopping the repaint timer");
-    SaveFrame(window.Frame(),L"notification-squidward-final.png");
+    positionMs=6000;devicePlaying=false;SendMessageW(window.Handle(),WM_TIMER,5,0);window.Settle();
+    Check(window.Frame().pixels!=previous,"completed timer clears the audio bars on the final caption");
+    SaveFrame(window.Frame(),L"notification-countdown-final.png");
     window.ClearNotifications();window.Settle();
     Check(presentations==std::vector<bool>({true,false}),"clearing the capsule releases its voice exactly once");
     const auto readsAfterClear=levelReads;

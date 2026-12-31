@@ -1,4 +1,6 @@
 #include "apps/shell/netease_local_lyrics.h"
+#include "apps/shell/external_lyrics.h"
+#include "apps/shell/brim_lyrics.h"
 #include "core/music/music_lyrics.h"
 #include "platform/windows/dynamic_island/system_media_session.h"
 #include "platform/windows/text_util.h"
@@ -123,16 +125,16 @@ Result ReadCandidate(const Task& task, const std::wstring& stem) {
     DWORD read = 0;
     if (!ReadFile(file.handle, bytes.data(), out.size, &read, nullptr) || read != out.size ||
         task.cancel.load() || !ExactFile(file.handle, name)) return {};
-    const auto lines = music::ParseLrc(Decode(std::move(bytes)), task.duration);
-    if (!lines.error.empty() || lines.lines.empty() || !music::ValidateLyrics(lines.lines)) return {};
-    auto cues = std::make_shared<std::vector<dynamic_island::LyricCue>>();
-    cues->reserve(lines.lines.size());
-    bool any = false;
-    for (const auto& line : lines.lines) {
-        any = any || !line.fullText.empty();
-        cues->push_back({line.startTime, line.endTime, text::Wide(line.fullText)});
+    const auto content=Decode(std::move(bytes));
+    if(!music::ValidLyricText(content))return {};
+    const auto parsed=platform::windows::InvokeBrim({{"op","parse"},{"text",content},{"durationMs",task.duration*1000.}});
+    if(auto cues=LyricCuesOf(BrimLines(parsed,task.duration))){
+        out.cues=std::move(cues);
+        return out;
     }
-    if (any) out.cues = std::move(cues);
+    const auto lines = music::ParseLrc(content, task.duration);
+    if (!lines.error.empty() || lines.lines.empty() || !music::ValidateLyrics(lines.lines)) return {};
+    out.cues = LyricCuesOf(lines.lines);
     return out;
 }
 

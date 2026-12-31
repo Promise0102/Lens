@@ -25,10 +25,11 @@ public:
     bool FullscreenBypass() const { return summoned_ && summonFullscreenBypass_; }
     bool Covered() const { return covered_; }
 private:
+    void Watch(bool enabled);
     void Request();
     static void CALLBACK Event(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD);
     HWND icons_ = nullptr, bar_ = nullptr;
     std::array<HWINEVENTHOOK, 4> hooks_{};
-    bool pending_ = false, covered_ = false, fallback_ = false, summoned_ = false, summonFullscreenBypass_ = false;
+    bool watching_ = false, pending_ = false, covered_ = false, fallback_ = false, summoned_ = false, summonFullscreenBypass_ = false;
 };
 }  // namespace lume::platform::windows

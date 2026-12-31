@@ -13,8 +13,12 @@ function installNotificationFixture({defaults,language}){
   const snapshot=(fields={})=>{
     const projected=structuredClone(preferences),effective=structuredClone(preferences);
     if(legacyPreferences){
+      for(const key of ['historyWeChatLimit','historyQQLimit','historyAILimit'])delete projected[key];
       delete projected.offWorkStyle;
       delete projected.wechatSummaries;
+      delete projected.messagesAI;
+      delete projected.codexTasks;
+      effective.messagesAI=effective.codexTasks=false;
       delete projected.updateEnabled;
       Object.assign(projected,{careEnabled:true,weatherEnabled:true,messagesEnabled:true},legacyMasters);
       if(legacyPreferences==='old18'){delete projected.offWorkEnabled;delete projected.offWorkTime;effective.offWorkEnabled=false;}
@@ -28,9 +32,11 @@ function installNotificationFixture({defaults,language}){
       weather:!weather?'off':runtime.islandEnabled?'waiting':'island-off',
       qq:runtime.islandEnabled&&effective.messagesQQ?runtime.qq:'disabled',
       wechat:runtime.islandEnabled&&effective.messagesWeChat?runtime.wechat:'disabled',
+      ai:runtime.islandEnabled&&effective.messagesAI?(runtime.ai||'connected'):'disabled',
       qqRealtime:runtime.islandEnabled&&effective.messagesQQ&&runtime.qqRealtime};
-    if(legacyRuntime)delete activeRuntime.qqRealtime;
-    const receiving=activeRuntime.islandEnabled&&(['connected','attention'].includes(activeRuntime.qq)&&effective.messagesQQ||activeRuntime.wechat==='listening'&&effective.messagesWeChat);
+    if(legacyRuntime){delete activeRuntime.qqRealtime;delete activeRuntime.ai;}
+    const receiving=activeRuntime.islandEnabled&&(['connected','attention'].includes(activeRuntime.qq)&&effective.messagesQQ||
+      activeRuntime.wechat==='listening'&&effective.messagesWeChat||activeRuntime.ai==='connected'&&effective.messagesAI||effective.codexTasks);
     lastSnapshot={version:1,type:'island-notifications-state',preferences:projected,revision,loaded:'loaded',result:'snapshot',saved:false,error:'',availability:receiving?'ready':'not-connected',receiving,runtime:activeRuntime,...fields};
     receive(lastSnapshot);
   };
@@ -57,7 +63,7 @@ function installNotificationFixture({defaults,language}){
 }
 
 test('notification page: direct switches, off-work style acknowledgements, migration and persistence',{skip:process.env.LUME_UI_BROWSER_TESTS!=='1',timeout:120000},async t=>{
-  const harness=await createBrowserHarness(fileURLToPath(new URL('../../../build-artifacts/island-direct-switches-squidward-20261110/ui/final',import.meta.url)));
+  const harness=await createBrowserHarness(process.env.LUME_ISLAND_BROWSER_OUTPUT||fileURLToPath(new URL('../../../build-artifacts/island-direct-switches-countdown-20261110/ui/final',import.meta.url)));
   try{
     for(const [width,height,language] of [[1536,864,'zh-CN'],[1280,864,'en'],[680,960,'zh-CN'],[680,960,'en']])await t.test(width+'px '+language,async()=>{
       const page=await harness.browser.newPage({viewport:{width,height},reducedMotion:'reduce'}),errors=[],remote=[];
@@ -85,8 +91,8 @@ test('notification page: direct switches, off-work style acknowledgements, migra
       assert.equal(await root.locator('[data-island-notification-group]').count(),3);
       assert.equal(await root.locator('.in-module__head [role="switch"]').count(),0,'all three title master switches are removed');
       assert.equal(await root.locator('.in-module.is-disabled').count(),0);
-      assert.equal(await page.evaluate(()=>Object.keys(notificationFixture.lastSnapshot().preferences).length),20);
-      for(const key of ['waterEnabled','standEnabled','sleepEnabled','offWorkEnabled','weatherSevere','weatherRain','weatherTemperatureDrop','messagesQQ','messagesWeChat','messagePreview']){
+      assert.equal(await page.evaluate(()=>Object.keys(notificationFixture.lastSnapshot().preferences).length),25);
+      for(const key of ['waterEnabled','standEnabled','sleepEnabled','offWorkEnabled','weatherSevere','weatherRain','weatherTemperatureDrop','messagesQQ','messagesWeChat','messagesAI','codexTasks','messagePreview']){
         assert.equal(await control(key).getAttribute('aria-checked'),'false',key);assert.equal(await control(key).isEnabled(),true,key);
       }
       assert.equal(await editor.isDisabled(),true);assert.equal(await control('offWorkTime').inputValue(),'18:00');
@@ -95,11 +101,41 @@ test('notification page: direct switches, off-work style acknowledgements, migra
       assert.equal(await control('offWorkTime').getAttribute('aria-label'),language==='en'?'End-of-work time':'下班时间');
       assert.deepEqual(await root.locator('[data-island-notification-group="care"] [data-island-notification-row]').evaluateAll(rows=>rows.map(row=>row.dataset.islandNotificationRow)),['waterEnabled','standEnabled','sleepEnabled','offWorkEnabled']);
       assert.equal(await page.evaluate(()=>notificationFixture.commands.some(c=>c?.scope==='island-notifications'&&c.action!=='snapshot')),false);
+      // Capture defaults before the fixture times out unrelated component requests.
+      await root.locator('.in-history').screenshot({path:path.join(harness.output,width+'-'+language+'-limits.png')});
+      await root.evaluate(node=>node.closest('.settings-body').scrollTop=0);
       await page.waitForTimeout(5200);
       assert.equal(await control('waterEnabled').isEnabled(),true,'the real snapshot settles the five-second host timeout');
       assert.equal(await root.locator('[data-island-notification-status]').isVisible(),false);
       await page.screenshot({path:path.join(harness.output,width+'-'+language+'-default.png'),fullPage:true});
 
+      const limits={historyWeChatLimit:'1',historyQQLimit:'9',historyAILimit:'15'};
+      assert.equal(await root.locator('.in-history input').count(),3);
+      for(const [key,value] of Object.entries(limits)){
+        const input=control(key);
+        assert.equal(await input.inputValue(),'5');
+        assert.equal(await input.getAttribute('min'),'1');assert.equal(await input.getAttribute('max'),'15');
+        await input.fill(value);await page.evaluate(()=>notificationFixture.heartbeat());
+        assert.equal(await input.inputValue(),value);
+        await input.press('Tab');await page.evaluate(()=>notificationFixture.reply());
+        assert.equal(await input.inputValue(),value);
+      }
+      const qqLimit=control('historyQQLimit');
+      const beforeLimits=await page.evaluate(()=>notificationFixture.commands.length);
+      for(const invalid of ['0','16','5.5']){
+        await qqLimit.fill(invalid);await qqLimit.press('Tab');
+        assert.equal(await qqLimit.inputValue(),'9');
+      }
+      assert.equal(await page.evaluate(()=>notificationFixture.commands.length),beforeLimits);
+      await qqLimit.fill('4');await qqLimit.press('Tab');await page.evaluate(()=>notificationFixture.reply(true));
+      assert.equal(await qqLimit.inputValue(),'9','failed reduction keeps the confirmed limit');
+      for(const key of ['messagesAI','codexTasks']){
+        await control(key).click();await page.evaluate(()=>notificationFixture.reply());
+        assert.equal(await control(key).getAttribute('aria-checked'),'true');
+        assert.equal(await control('messagePreview').getAttribute('aria-checked'),'false');
+        await control(key).click();await page.evaluate(()=>notificationFixture.reply());
+        assert.equal(await control(key).getAttribute('aria-checked'),'false');
+      }
       await control('messagesQQ').click();assert.equal(await control('messagesQQ').getAttribute('aria-checked'),'false');
       assert.equal(await control('messagesQQ').isDisabled(),true);await page.evaluate(()=>notificationFixture.reply(true));
       assert.equal(await control('messagesQQ').getAttribute('aria-checked'),'false');
@@ -121,17 +157,17 @@ test('notification page: direct switches, off-work style acknowledgements, migra
       // contract to retain the invalid-value rejection check without a native popup.
       await control('offWorkTime').evaluate(node=>{node.value='';node.dispatchEvent(new Event('change',{bubbles:true}));});
       assert.equal(await control('offWorkTime').inputValue(),'18:45');assert.equal(await page.evaluate(()=>notificationFixture.commands.length),beforeInvalid);
-      await chooseStyle('squidward');
-      assert.deepEqual(await page.evaluate(()=>notificationFixture.commands.at(-1)),{version:1,scope:'island-notifications',action:'set',key:'offWorkStyle',value:'squidward'});
+      await chooseStyle('countdown');
+      assert.deepEqual(await page.evaluate(()=>notificationFixture.commands.at(-1)),{version:1,scope:'island-notifications',action:'set',key:'offWorkStyle',value:'countdown'});
       await page.evaluate(()=>notificationFixture.reply(true));assert.equal(await control('offWorkStyle').inputValue(),'default');
       assert.equal(await root.locator('.in-off-work-style-info,[data-island-off-work-avatar],[data-island-off-work-style-description]').count(),0);
-      await chooseStyle('squidward');await page.evaluate(()=>notificationFixture.reply());
+      await chooseStyle('countdown');await page.evaluate(()=>notificationFixture.reply());
       assert.equal(await root.locator('.in-off-work-style-info,[data-island-off-work-avatar],[data-island-off-work-style-description]').count(),0,'style selection never renders the removed preview and description');
       assert.equal(await panel.locator(':scope > *').count(),2,'the editor contains only time and style fields');
       assert.equal(await root.locator('audio,[data-island-notification-key="offWorkAudio"]').count(),0);
       assert.equal(await control('standEnabled').getAttribute('aria-checked'),'false','one reminder never enables a sibling');
       await root.evaluate(node=>node.closest('.settings-body').scrollTop=0);
-      await page.screenshot({path:path.join(harness.output,width+'-'+language+'-squidward.png'),fullPage:true});
+      await page.screenshot({path:path.join(harness.output,width+'-'+language+'-countdown.png'),fullPage:true});
       await editor.click();assert.equal(await panel.isVisible(),false);
       await root.locator('[data-island-notification-editor="water"]').click();
       await control('waterIntervalMinutes').fill('90');await page.evaluate(()=>notificationFixture.heartbeat());
@@ -141,8 +177,10 @@ test('notification page: direct switches, off-work style acknowledgements, migra
       assert.equal(await control('weatherSevere').getAttribute('aria-checked'),'false');
 
       await page.evaluate(()=>notificationFixture.setRuntime({islandEnabled:true,qq:'access-required',wechat:'disabled'}));
-      assert.equal(await root.locator('[data-island-notification-access]').count(),0);
+      assert.equal(await root.locator('[data-island-notification-access]').isVisible(),true);
       assert.equal(await page.evaluate(()=>notificationFixture.commands.filter(c=>c?.action==='authorize').length),0);
+      await root.locator('[data-island-notification-access]').click();
+      assert.equal(await page.evaluate(()=>notificationFixture.commands.filter(c=>c?.action==='authorize').length),1);
       await page.evaluate(()=>notificationFixture.setRuntime({islandEnabled:true,qq:'connected',wechat:'disabled',qqRealtime:true}));
       assert.equal(await root.locator('[data-island-notification-access]').isVisible(),false);
       await page.evaluate(()=>notificationFixture.setLegacyPreferences('old20',{careEnabled:false,weatherEnabled:false}));
@@ -155,9 +193,9 @@ test('notification page: direct switches, off-work style acknowledgements, migra
       assert.equal(await control('waterEnabled').getAttribute('aria-checked'),'true');assert.equal(await control('offWorkEnabled').getAttribute('aria-checked'),'false');
       assert.equal(await control('offWorkTime').inputValue(),'18:00');assert.equal(await control('offWorkStyle').inputValue(),'default');
       await page.evaluate(()=>notificationFixture.setLegacyPreferences(''));
-      assert.equal(await control('offWorkStyle').inputValue(),'squidward');assert.equal(await control('offWorkTime').inputValue(),'18:45');
+      assert.equal(await control('offWorkStyle').inputValue(),'countdown');assert.equal(await control('offWorkTime').inputValue(),'18:45');
       await page.evaluate(()=>notificationFixture.setRuntime({islandEnabled:true,qq:'access-required',wechat:'disabled'},{legacy:true}));
-      assert.equal(await root.locator('[data-island-notification-access]').count(),0);
+      assert.equal(await root.locator('[data-island-notification-access]').isVisible(),true);
       await page.evaluate(()=>notificationFixture.setRuntime({islandEnabled:true,qq:'attention',wechat:'disabled'}));
       const geometry=await root.evaluate(node=>({width:node.clientWidth,scroll:node.scrollWidth,pageWidth:innerWidth,documentWidth:document.documentElement.scrollWidth}));
       assert.ok(geometry.scroll<=geometry.width+1,JSON.stringify(geometry));assert.ok(geometry.documentWidth<=geometry.pageWidth+1,JSON.stringify(geometry));
@@ -166,7 +204,8 @@ test('notification page: direct switches, off-work style acknowledgements, migra
       await page.reload();await page.locator('[data-tab="notifications"]').click();
       assert.equal(await control('messagesQQ').getAttribute('aria-checked'),'true');assert.equal(await control('waterEnabled').getAttribute('aria-checked'),'true');
       assert.equal(await page.evaluate(()=>notificationFixture.preferences().waterIntervalMinutes),90);
-      assert.equal(await control('offWorkEnabled').getAttribute('aria-checked'),'true');assert.equal(await control('offWorkStyle').inputValue(),'squidward');
+      for(const [key,value] of Object.entries(limits))assert.equal(await control(key).inputValue(),value);
+      assert.equal(await control('offWorkEnabled').getAttribute('aria-checked'),'true');assert.equal(await control('offWorkStyle').inputValue(),'countdown');
       await control('offWorkEnabled').click();await page.evaluate(()=>notificationFixture.reply());assert.equal(await editor.isDisabled(),true);
       assert.equal(await control('waterEnabled').getAttribute('aria-checked'),'true','turning off one reminder leaves others enabled');
       assert.equal(await page.evaluate(()=>notificationFixture.commands.some(c=>['careEnabled','weatherEnabled','messagesEnabled'].includes(c?.key))),false);

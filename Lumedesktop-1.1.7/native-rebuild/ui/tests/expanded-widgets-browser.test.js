@@ -59,73 +59,34 @@ test('expanded widgets and static styles preserve ordering, acknowledgements and
         await page.evaluate(()=>document.fonts.ready);
         await page.waitForFunction(()=>[...document.querySelectorAll('.island-expanded-icon')].every(image=>image.complete&&image.naturalWidth>0&&(image.src.endsWith('.svg')||image.naturalWidth===256)));
         assert.equal(await page.locator('[data-island-native-preview],[data-island-preview-mode],[data-island-compact-widget]').count(),0);
-        assert.deepEqual(await page.locator('.settings-side-nav [data-tab]').evaluateAll(nodes=>nodes.map(node=>node.dataset.tab)),['home','todo','notifications','settings','details']);
+        assert.deepEqual(await page.locator('.settings-side-nav [data-tab]').evaluateAll(nodes=>nodes.map(node=>node.dataset.tab)),['home','lyrics','todo','notifications','tools','settings','details']);
         assert.deepEqual(await page.locator('[data-island-style-widget]').evaluateAll(nodes=>nodes.map(node=>node.dataset.islandStyleWidget)),['music','calendar-weather','todos','clock','system','countdown']);
         const categoriesBefore=await page.evaluate(()=>window.expandedFixture.commands.length);
         const waitImages=()=>page.waitForFunction(()=>[...document.querySelectorAll('[data-island-style-card] img')].every(image=>image.complete&&image.naturalWidth>0));
         for(const widget of ['music','calendar-weather','todos','system','countdown','clock']){
           await page.locator(`[data-island-style-widget="${widget}"]`).click();
           assert.equal(await page.locator(`[data-island-style-widget="${widget}"]`).getAttribute('aria-pressed'),'true');
-          assert.equal(await page.locator('[data-island-style-card]').count(),widget==='clock'?6:widget==='calendar-weather'?2:widget==='countdown'?2:1);
-          if(widget==='countdown'){
-            assert.equal(await page.locator('.island-countdown-preview').count(),2);
-            assert.equal(await page.locator('[data-island-countdown-date]').count(),0);
-          }
-          else await waitImages();
-          if(widget!=='countdown')assert.equal(await page.locator('[data-island-style-card] img').first().evaluate(image=>image.getAttribute('src').endsWith('-en.png')),language==='en','thumbnail language follows the page');
+          assert.equal(await page.locator('[data-island-style-card]').count(),widget==='clock'?6:widget==='calendar-weather'?2:1);
+          await waitImages();
+          assert.equal(await page.locator('[data-island-style-card] img').first().evaluate(image=>image.getAttribute('src').endsWith('-en.png')),language==='en','thumbnail language follows the page');
         }
         assert.equal(await page.evaluate(()=>window.expandedFixture.commands.length),categoriesBefore,'category selection sends no command');
         await page.locator('[data-island-style-widget="countdown"]').click();
         const card=page.locator('[data-island-countdown-style="standard"]');
         assert.equal(await card.getAttribute('aria-pressed'),'true');
-        assert.equal(await card.locator('.island-style-card__caption > span').first().textContent(),language==='en'?'Default style':'默认样式');
+        assert.equal(await card.locator('.island-style-card__caption > span').first().textContent(),language==='en'?'Simple countdown':'简约倒数日');
         assert.equal(await card.locator('.island-style-card__check').isVisible(),true);
-        assert.equal(await card.locator('.island-countdown-preview__title').textContent(),language==='en'?'New Year':'新年');
-        await page.evaluate(()=>window.expandedFixture.update({countdownTitle:'距离新年还有',countdownDate:Math.floor(Date.UTC(2026,10,26)/86400000)}));
-        assert.equal(await card.locator('.island-countdown-preview__title').textContent(),language==='en'?'New Year':'新年','sample stays independent from the live countdown settings');
-        const today=await page.evaluate(()=>{const date=new Date();return [date.getFullYear(),String(date.getMonth()+1).padStart(2,'0'),String(date.getDate()).padStart(2,'0')].join('-');});
-        const remaining=await page.evaluate(()=>{const date=new Date();return String(Math.round((Date.UTC(date.getFullYear()+1,0,1)-Date.UTC(date.getFullYear(),date.getMonth(),date.getDate()))/86400000));});
-        assert.equal(await card.locator('.island-countdown-preview__number').textContent(),remaining);
-        const countdownDateText=await card.locator('.island-countdown-preview__date').textContent();
-        assert.equal(countdownDateText,(language==='en'?'Date: ':'日期：')+today);
-        assert.deepEqual(await card.locator('.island-countdown-preview').evaluate(node=>{
-          const bounds=node.getBoundingClientRect();
-          const title=node.querySelector('.island-countdown-preview__title').getBoundingClientRect();
-          const middle=node.querySelector('.island-countdown-preview__number').getBoundingClientRect();
-          const date=node.querySelector('.island-countdown-preview__date');
-          const footer=date.getBoundingClientRect();
-          return {ratio:Number((bounds.width/bounds.height).toFixed(2)),middle:Number((middle.height/bounds.height).toFixed(2)),
-            header:Number((title.height/bounds.height).toFixed(2)),footer:Number((footer.height/bounds.height).toFixed(2)),
-            dateAlign:getComputedStyle(date).justifyContent,
-            title:getComputedStyle(node.querySelector('.island-countdown-preview__title')).backgroundColor,
-            number:getComputedStyle(node.querySelector('.island-countdown-preview__number')).backgroundColor,
-            dateColor:getComputedStyle(date).backgroundColor};
-        }),{ratio:1.2,middle:0.63,header:0.19,footer:0.18,dateAlign:'center',title:'rgb(33, 131, 192)',
-          number:'rgb(250, 250, 250)',dateColor:'rgb(244, 243, 241)'},
-        'countdown preview matches the native three-band layout');
-        const violet=page.locator('[data-island-countdown-style="violet"]');
-        assert.equal(await violet.locator('.island-countdown-preview__event').textContent(),language==='en'?'New Year':'新年');
-        assert.equal(await violet.locator('.island-countdown-preview__days strong').textContent(),remaining);
-        const solidPreview=violet.locator('.island-countdown-preview');
-        assert.doesNotMatch(await solidPreview.locator('.island-countdown-preview__date').textContent(),/周年|years/);
-        assert.match(await solidPreview.locator('.island-countdown-preview__interval').textContent(),language==='en'?/days remaining/:/还有\d+天/);
-        const solidRatio=await solidPreview.evaluate(node=>{
-          const bounds=node.getBoundingClientRect();return Number((bounds.width/bounds.height).toFixed(2));
-        });
-        assert.equal(solidRatio,2.22,'solid countdown preview uses the shorter 20:9 layout ratio');
-        assert.doesNotMatch(await solidPreview.textContent(),/0周年|倒数日|0 years|Countdown/);
-        assert.match(await violet.locator('.island-countdown-preview__days strong').evaluate(node=>getComputedStyle(node).fontFamily),/Times New Roman/);
-        assert.equal(await violet.locator('button,a,[role="button"]').count(),0,'violet sample has no pin, edit or delete controls');
-        assert.doesNotMatch(await violet.textContent(),/编辑|删除|固定|Edit|Delete|Pin/);
-        for(const style of ['violet','standard']){
-          const choice=page.locator(`[data-island-countdown-style="${style}"]`);
-          await choice.click();await page.evaluate(()=>window.expandedFixture.reply());
-          assert.equal(await choice.getAttribute('aria-pressed'),'true');
-          await page.locator('[data-tab="settings"]').click();await page.locator('[data-tab="home"]').click();
-          assert.equal(await choice.getAttribute('aria-pressed'),'true','each countdown style survives page reentry');
-        }
-        const countdownSizes=await page.locator('[data-island-countdown-style]').evaluateAll(cards=>cards.map(card=>{const rect=card.getBoundingClientRect();return {width:rect.width,height:rect.height};}));
-        assert.ok(countdownSizes.every(size=>Math.abs(size.width-countdownSizes[0].width)<1&&Math.abs(size.height-countdownSizes[0].height)<1),'countdown style selection frames have equal dimensions');
+        assert.equal(await page.locator('[data-island-countdown-date],.island-countdown-preview').count(),0);
+        await page.evaluate(()=>window.expandedFixture.update({countdownStyle:'violet',countdownTitle:'旧事件',countdownDate:21184}));
+        assert.equal(await card.getAttribute('aria-pressed'),'true','old solid style uses the new layout');
+        await waitImages();
+        const sample=card.locator('img');
+        assert.equal(await sample.getAttribute('src'),'assets/island-styles/countdown'+(language==='en'?'-en':'')+'.png');
+        assert.deepEqual(await sample.evaluate(image=>[image.naturalWidth,image.naturalHeight]),[400,288]);
+        assert.doesNotMatch(await sample.getAttribute('alt'),/旧事件/);
+        await card.click();
+        assert.equal(await page.evaluate(()=>window.expandedFixture.commands.length),categoriesBefore,'viewing the single style does not resave the event');
+        assert.equal(await page.evaluate(()=>window.expandedFixture.countdownStyle()),'violet');
         if(width===1536&&language==='zh-CN')await page.locator('[data-island-styles]').screenshot({path:path.join(output,'countdown-all-styles.png'),animations:'disabled'});
         await page.evaluate(()=>window.expandedFixture.navigate('music'));
         assert.equal(await page.locator('[data-island-style-widget="music"]').getAttribute('aria-pressed'),'true');

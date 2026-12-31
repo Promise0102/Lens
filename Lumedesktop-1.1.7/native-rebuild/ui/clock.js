@@ -30,9 +30,8 @@ export function clockPage(state,tab="settings") {
 }
 export function updateClockPreview(host, style, now = new Date(), appearance = {}) {
   if (!host) return;
-  const day = now.toLocaleDateString("en-US", { weekday: "long" }),
-    month = now.toLocaleDateString("en-US", { month: "long" }),
-    date = String(now.getDate()).padStart(2, "0");
+  const day = ["SUN","MON","TUE","WED","THU","FRI","SAT"][now.getDay()];
+  const date = String(now.getDate()).padStart(2, "0");
   const time = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
   host.className = "clock-preview " + style;
   host.classList.toggle("custom-color", !!appearance.customColor);
@@ -49,19 +48,19 @@ export function updateClockPreview(host, style, now = new Date(), appearance = {
     host.innerHTML=`<div class="clock-date">${dateText}</div><div class="clock-time">${time}:${String(now.getSeconds()).padStart(2,"0")}</div>`;
     return;
   }
-  const dateText =
-    style === "welfare"
-      ? `${date} ${month}`
-      : style === "mond"
-        ? `${date}  ${month},  ${now.getFullYear()}.`
-        : `${date} ${month},${now.getFullYear()}.`;
-  const timeText =
-    style === "mond"
-      ? `- ${time} -`
-      : style === "insideDream"
-        ? `${String(now.getHours() % 12 || 12).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}|${now.getHours() < 12 ? "AM" : "PM"}`
-        : time;
-  host.innerHTML = `<div class="clock-day">${day}</div><div class="clock-time">${timeText}</div><div class="clock-date">${dateText}</div>`;
+  // Reuse the original profile keys so stored colours, placement and sizing survive upgrades.
+  const shortDate = `${String(now.getMonth()+1).padStart(2,"0")} / ${date}`;
+  const fullDate = `${day}   ·   ${now.getFullYear()} / ${shortDate}`;
+  if (style === "welfare") {
+    host.innerHTML = `<div class="clock-time">${time}</div><div class="clock-day">${day}</div><div class="clock-date">${shortDate}</div>`;
+  } else if (style === "mond") {
+    const ticks = Array.from({length:24}, (_,hour) =>
+      `<i class="${hour === now.getHours() ? "current" : hour < now.getHours() ? "past" : ""}"></i>`).join("");
+    host.innerHTML = `<div class="clock-time">${time}</div><div class="clock-hours" aria-hidden="true">${ticks}</div><div class="clock-date">${fullDate}</div>`;
+  } else if (style === "insideDream") {
+    const time12 = `${String(now.getHours() % 12 || 12).padStart(2, "0")}${time.slice(2)}`;
+    host.innerHTML = `<div class="clock-date">${fullDate}</div><div class="clock-time">${time12}</div><div class="clock-period">${now.getHours()<12 ? "AM" : "PM"}</div>`;
+  }
 }
 
 export function syncClockControls(root, state) {

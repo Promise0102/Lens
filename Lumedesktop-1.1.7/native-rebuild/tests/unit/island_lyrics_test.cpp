@@ -5,6 +5,7 @@
 #include <gdiplus.h>
 #include <objbase.h>
 #include <iostream>
+#include <vector>
 #include <stdexcept>
 #include <thread>
 
@@ -29,7 +30,10 @@ void ModelChecks(){
     m.lyrics=std::make_shared<const std::vector<dynamic_island::LyricCue>>(
         std::vector<dynamic_island::LyricCue>{{2,0,L"First"},{4,6,L"Second"},{14,16,L"Third"}});
     m.lyricOffsetMs=9000;m.lyricFontSize=22;
-    model.Update(m);
+    Check(model.Update(m),"new track needs a frame");
+    Check(!model.Update(m),"same normalized playback avoids a frame");
+    m.artwork="sample cover";
+    Check(model.Update(m)&&!model.Update(m),"cover-only change paints once");
     Check(!model.Playback().lyrics&&model.Playback().lyricFontSize==17&&model.Playback().lyricOffsetMs==3000,
           "unknown timing must not invent a clock");
     m.liveLyric=L"Current\ncaption";m.liveLyricNext=L"Next";model.Update(m);
@@ -89,22 +93,38 @@ void NativeChecks(bool save){
             {0,4,L"正在检查逐字显示效果",{{0,.8,L"正在"},{.8,1.6,L"检查"},{1.6,2.4,L"逐字"},{2.4,3.2,L"显示"},{3.2,4,L"效果"}}},
             {4,7,L"下一行将平滑进入"},
             {7,10,L"播放进度已更新"}});
+    // Compare the lyric lane only. The elapsed label and progress bar below
+    // it must change even for a line that has no per-word timestamps.
+    const auto lyricPixels=[&](){
+        const auto frame=island.Frame();
+        RECT rect{};Check(GetWindowRect(island.Handle(),&rect)!=FALSE,"frame bounds");
+        const auto w=static_cast<unsigned>(rect.right-rect.left),h=static_cast<unsigned>(rect.bottom-rect.top);
+        Check(w>0&&h>0&&w<=frame.width&&h<=frame.height,"lyric area bounds");
+        std::vector<std::uint32_t> pixels;
+        for(unsigned y=h*37/236;y<h*150/236;++y){
+            const auto* row=frame.pixels.data()+static_cast<std::size_t>(y)*frame.width;
+            pixels.insert(pixels.end(),row+w*43/100,row+w);
+        }
+        return pixels;
+    };
     m.position=.4;
     island.Update(view);island.Settle();
-    const auto early=island.Frame().pixels;
+    const auto early=lyricPixels();
     m.position=2.25;island.Update(view);island.Settle();
-    const auto half=island.Frame().pixels;
+    const auto half=lyricPixels();
     Check(half!=early,"explicit word times change the highlight");
-    island.Settle();Check(half==island.Frame().pixels,"pause freezes the highlight");
+    island.Settle();Check(half==lyricPixels(),"pause freezes the highlight");
     Save(island,L"words.png",save);
     island.Expand(false);island.Settle();Save(island,L"words-compact.png",save);
     island.Expand(true);island.Settle();
     m.position=5.1;island.Update(view);island.Settle();
-    const auto whole=island.Frame().pixels;
+    const auto whole=lyricPixels();
+    const auto beforeSeek=island.Frame().pixels;
     m.position=6.1;island.Update(view);island.Settle();
-    Check(whole==island.Frame().pixels,"line-only cue does not paint synthetic character progress");
+    Check(beforeSeek!=island.Frame().pixels,"playback progress updates for an untimed line");
+    Check(whole==lyricPixels(),"line-only cue does not paint synthetic character progress");
     m.position=.4;island.Update(view);island.Settle();
-    Check(early==island.Frame().pixels,"seeking back restores word highlight immediately");
+    Check(early==lyricPixels(),"seeking back restores word highlight immediately");
     m.playing=true;m.position=3.95;island.Update(view);island.Settle();
     m.position=4.05;island.Update(view);island.Settle();
     if(save){

@@ -138,6 +138,7 @@ bool NativeCalendarWindow::ApplyBounds(bool clamp,const calendar::Profile* bound
 }
 bool NativeCalendarWindow::Paint() {
     if(!window_||!renderer_||stopping_)return false;
+    if(!applying_&&!bitmap_.pixels.empty()&&(window_layer::ContentOccluded(window_)||window_layer::Suppressed(window_)))return true;
     if(preferences_.theme!=calendar::Theme::Todo&&view_.agendaFocus<0&&view_.focus>=45&&
         !(preferences_.theme==calendar::Theme::Island&&view_.focus==CalendarIslandTodayFocus))view_.focus=1;
     auto renderPrefs=preferences_;const auto bounds=CurrentBounds();renderPrefs.Active()->width=std::clamp(bounds.width,calendar::MinimumWidth(preferences_.theme),calendar::kMaximumWidth);renderPrefs.Active()->height=std::clamp(bounds.height,calendar::kMinimumHeight,calendar::kMaximumHeight);
@@ -442,6 +443,10 @@ LRESULT CALLBACK NativeCalendarWindow::WindowProc(HWND w,UINT message,WPARAM wp,
     if(!self)return DefWindowProcW(w,message,wp,lp);
     if(message==WM_WINDOWPOSCHANGING)desktop_level::Changing(lp);  // stays at desktop level when activated
     if(message==WM_NCDESTROY){desktop_level::Forget(w);ForgetAcrylicWindow(w);}
+    if(message==window_layer::ContentVisibilityMessage()){
+        if(window_layer::ContentVisible(w))self->Paint();
+        return 0;
+    }
     if(message==widget_corner::Message()){if(IsWindowVisible(w))self->Paint();return 0;}
     if(message==desktop_level::Message()){if(IsWindowVisible(w))desktop_level::Place(w,false);return 0;}
     switch(message) {

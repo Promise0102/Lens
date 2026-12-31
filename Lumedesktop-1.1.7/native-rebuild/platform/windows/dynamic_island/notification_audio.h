@@ -98,10 +98,10 @@ inline float NotificationPcmLevel(const std::uint8_t* bytes, std::size_t size,
     return static_cast<float>(std::clamp(std::sqrt(energy / static_cast<double>(count)), 0.0, 1.0));
 }
 
-// UI-thread owner of one independent waveOut device and one cached bundled recording.
+// UI-thread owner of one independent waveOut device and one cached countdown sound.
 class NotificationAudio final {
 public:
-    static constexpr unsigned DurationMilliseconds = 17601;
+    static constexpr unsigned DurationMilliseconds = 6000;
     NotificationAudio();
     ~NotificationAudio();
     NotificationAudio(const NotificationAudio&) = delete;

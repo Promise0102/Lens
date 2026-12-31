@@ -89,7 +89,7 @@ bool NativeClockWindow::Configure(clock::Style style,const clock::Appearance& ap
         if(GetCapture()==window_)ReleaseCapture();
         ClearSnapGuides();
     }
-    if (window_ && !suspended_ && !Paint()) {
+    if (window_ && !suspended_ && !Paint(true)) {
         appearance_=oldAppearance; style_=oldStyle;
         return false;
     }
@@ -115,7 +115,7 @@ bool NativeClockWindow::Start() {
     dragSnap_.Bind(window_);
     dpi_=GetDpiForWindow(window_);
     if(!dpi_) dpi_=96;
-    if(!Paint()) { Stop(); return false; }
+    if(!Paint(true)) { Stop(); return false; }
     ShowAtDesktopLevel(window_);
     ArmRefreshTimer();
     return true;
@@ -163,7 +163,7 @@ void NativeClockWindow::Resume() {
     renderer_=std::make_unique<ClockRenderer>();
     if(!renderer_->Initialize()) { renderer_.reset(); return; }
     suspended_=false;
-    if(!Paint()) { suspended_=true; renderer_.reset(); return; }
+    if(!Paint(true)) { suspended_=true; renderer_.reset(); return; }
     ShowAtDesktopLevel(window_);
     ArmRefreshTimer();
 }
@@ -195,8 +195,9 @@ POINT NativeClockWindow::Constrain(POINT position,SIZE size) const {
     return position;
 }
 
-bool NativeClockWindow::Paint() {
+bool NativeClockWindow::Paint(bool placement) {
     if(!window_ || !renderer_ || suspended_) return false;
+    if(!placement && (window_layer::ContentOccluded(window_) || window_layer::Suppressed(window_))) return true;
     SYSTEMTIME time{}; GetLocalTime(&time);
     ClockBitmap bitmap;
     const auto look=resize_ ? resize_->preview : appearance_;
@@ -415,7 +416,7 @@ void NativeClockWindow::UpdateMaterial(float cornerRadius) {
 }
 
 void NativeClockWindow::ArmRefreshTimer() {
-    if(!window_ || suspended_) return;
+    if(!window_ || suspended_ || window_layer::ContentOccluded(window_) || window_layer::Suppressed(window_)) return;
     SYSTEMTIME time{}; GetLocalTime(&time);
     const UINT delay=(clock::ShowsSeconds(style_) ? 1u : 60u-time.wSecond)*1000u-time.wMilliseconds;
     SetTimer(window_,kRefreshTimer,std::max(1u,delay),nullptr);
@@ -498,6 +499,14 @@ LRESULT CALLBACK NativeClockWindow::WindowProc(HWND window,UINT message,WPARAM w
     }
     if(!self) return DefWindowProcW(window,message,wparam,lparam);
     if(message==WM_WINDOWPOSCHANGING) desktop_level::Changing(lparam);  // stays at desktop level when activated
+    if(message==window_layer::ContentVisibilityMessage()) {
+        KillTimer(window,kRefreshTimer);
+        if(!self->suspended_ && window_layer::ContentVisible(window)) {
+            self->Paint();
+            self->ArmRefreshTimer();
+        }
+        return 0;
+    }
     if(message==widget_corner::Message()) { if(!self->suspended_&&IsWindowVisible(window)) self->Paint(); return 0; }
     if(message==desktop_level::Message()) {
         if(!self->suspended_&&IsWindowVisible(window)) desktop_level::Place(window,false);
@@ -552,7 +561,8 @@ LRESULT CALLBACK NativeClockWindow::WindowProc(HWND window,UINT message,WPARAM w
     }
     case WM_LBUTTONDOWN:
         if(!self->appearance_.locked && !self->menuOpen_) {
-            self->ClearSnapGuides();widget_snap::BeginInteraction(window);
+            // CancelMessage needs the old edges to decide whether to repaint.
+            widget_snap::BeginInteraction(window);
             const POINT client{GET_X_LPARAM(lparam),GET_Y_LPARAM(lparam)};
             if(const auto edges=self->ResizeEdges(client)){
                 POINT cursor=client;

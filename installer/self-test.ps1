@@ -18,7 +18,7 @@ try {
     [IO.File]::WriteAllText((Join-Path $sandbox 'test-run.marker'),'isolated')
     [IO.File]::WriteAllText((Join-Path $root ('ui\'+[char]0x56fe+[char]0x6807+'.txt')),'package')
     [IO.File]::WriteAllText((Join-Path $root 'Data\mine.txt'),'do not unpack')
-    $fake='using System.Reflection;[assembly: AssemblyTitle("'+$title+'")][assembly: AssemblyProduct("'+$title+'")][assembly: AssemblyCompany("Lens")][assembly: AssemblyFileVersion("1.1.7.17")] public class NoEntryPoint {}'
+    $fake='using System.Reflection;[assembly: AssemblyTitle("'+$title+'")][assembly: AssemblyProduct("'+$title+'")][assembly: AssemblyCompany("Lens")][assembly: AssemblyFileVersion("1.1.7.20")] public class NoEntryPoint {}'
     [IO.File]::WriteAllText((Join-Path $sandbox 'mock.cs'),$fake)
     & $compiler /nologo /platform:x64 /codepage:65001 /target:library "/out:$root\Lens.exe" "$sandbox\mock.cs"
     if ($LASTEXITCODE -ne 0) {throw 'Unable to create inert version-resource fixture.'}

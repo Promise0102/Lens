@@ -29,6 +29,10 @@ int main(){
         Expect(Reject(L"msedge.exe",L"演示页面",{}, {}, {},L"抖音"),"site label");
         Expect(!Reject(L"Firefox",L"演示",L"https://notdouyin.com",L"https://douyin.com.fake",
             L"https://unrelated.example/?redirect=https://douyin.com",L"https://douyin.com@unrelated.example"),"lookalikes");
+        for(auto id:{L"QQMusic.exe",L"SpotifyAB.SpotifyMusic_abcd!Spotify",L"AppleMusic.exe",L"KuGou.exe",L"SodaMusic.exe"})
+            Expect(LyricPlayer(id),"known music players may match lyrics");
+        for(auto id:{L"QQ.exe",L"NotQQMusic.exe",L"Chrome",L"Douyin.QQMusic",L"Browser.Spotify",L"Video.exe"})
+            Expect(!LyricPlayer(id),"unrelated session must not submit metadata");
         Expect(Rank(L"cloudmusic.exe",Kind::Unknown,true,false,false)>Rank(L"Chrome",Kind::Video,true,true,true),"active music beats foreground video");
         Expect(Rank(L"example",Kind::Music,true,false,false)>Rank(L"cloudmusic.exe",Kind::Music,false,true,true),"playing beats paused");
         Expect(Rank(L"example",Kind::Image,true,true,true)<0,"non-playable media");

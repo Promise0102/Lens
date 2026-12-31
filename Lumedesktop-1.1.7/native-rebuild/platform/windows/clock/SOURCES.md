@@ -1,9 +1,9 @@
 # Native clock typography
 
-Clock typography, positioning, colors, and format follow the original Welfare,
-Mond, and Inside Dream Clock.ini files. Original font files and skin provenance
-are staged under `ui/assets/fonts` and `ui/assets/sources` respectively. DirectWrite
-loads those files into a private collection, including the original OTF fonts.
+Lens uses system fonts through DirectWrite. The split date, 24-hour scale,
+and 12-hour strips are Lens layouts. The three older Lume profile keys
+`welfare`, `mond` and `insideDream` are retained for compatibility with saved
+settings. The corresponding Rainmeter layouts and fonts are no longer bundled.
 
 The original native menus and editors are reused through the independent
 `lume-widget-ui` library in `../widget_ui`. Their source attribution and GPL license

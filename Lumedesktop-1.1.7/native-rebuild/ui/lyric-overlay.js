@@ -44,7 +44,7 @@ function markup(){
   </div>
   <div class="lyric-alert" role="alert" hidden><span></span><button type="button" class="lyric-button" data-lyric-command="snapshot">${t('重试','Retry')}</button></div>
   <section class="lyric-panel">
-    ${option('localPlayer',t('识别本机网易云音乐','Detect NetEase Cloud Music'),t('读取网易云正在显示的曲目和播放控件。关闭歌词后仍可显示曲目。关闭此项后仅使用已有的 Windows 媒体会话。','Read the visible track and controls, even with lyrics off. Turn this off to use existing Windows media sessions only.'))}
+    ${option('localPlayer',t('识别本机网易云音乐','Detect NetEase Cloud Music'),t('用 BrimDeck 读取网易云本机播放日志里的歌曲编号、封面地址、时长与进度。关闭后仅使用 Windows 媒体会话。','Use BrimDeck to read track ID, artwork URL and timeline from the local NetEase playback log. Turn off to use Windows media sessions only.'))}
     ${option('enabled',t('在灵动岛中显示歌词','Show lyrics in Dynamic Island'),t('长句会横向滚动。有逐字时间信息时，歌词会逐字高亮。','Long lines scroll sideways. Word highlighting requires word-level timestamps.'))}
     ${option('fullscreen',t('全屏时保留歌词','Keep lyrics in fullscreen'),t('支持无边框全屏。独占全屏游戏可能遮住灵动岛。','Works in borderless fullscreen. Exclusive fullscreen games may cover the island.'))}
     <div class="lyric-ranges">
@@ -56,11 +56,11 @@ function markup(){
     <div class="lyric-row lyric-local">
       <div><div class="lyric-source-head"><strong>${t('歌词来源','Lyrics source')}</strong><span role="status" data-lyric-source></span></div>
       <p>${t('优先匹配本地文件，例如','Local files take priority. Name them')} <code>${t('歌手 - 歌名.lrc','Artist - Title.lrc')}</code>${t('。','.')}</p>
-      <p class="lyric-progress-note" hidden>${t('请让网易云音乐显示曲名和播放进度，或打开能显示当前行的桌面歌词。','Show the song title and playback time in NetEase Cloud Music, or use desktop lyrics with a readable current line.')}</p></div>
+      <p class="lyric-progress-note" hidden>${t('请让播放器显示播放进度。使用网易云时，也可打开能显示当前行的桌面歌词。','The player needs to report playback time. NetEase can also expose the current line through desktop lyrics.')}</p></div>
       <button type="button" class="lyric-button" data-lyric-command="openFolder">${icon('folder')}${t('打开歌词目录','Open lyrics folder')}</button>
     </div>
-    ${option('online',t('网易云在线歌词','NetEase online lyrics'),t('缺少本地 LRC 时，将歌名和歌手发送给网易云匹配歌词。匹配成功后可显示封面，歌词高亮和进度条会采用封面主色。','When local LRC is unavailable, send the title and artist to NetEase to match lyrics. Matching artwork can supply the accent for lyrics and progress.'))}
-    <p class="lyric-source-note">${t('适配自 YesPlayMusic 社区的网易云插件，无需登录。','Adapted from the YesPlayMusic community’s NetEase plugin. No sign-in required.')}</p>
+    ${option('online',t('网易云在线歌词','NetEase online lyrics'),t('使用歌曲编号获取网易云封面和歌词。缺少本地歌词且编号无法匹配时，按歌名和歌手搜索。','Use the track ID to load artwork and lyrics. If no local lyrics or ID match exists, search NetEase by title and artist.'))}
+    <p class="lyric-source-note">${t('使用 BrimDeck 解析歌词，本地 LRC 优先。网易云的进度按播放事件估算，约数用 ≈ 标记。','BrimDeck parses lyrics, prioritizing local LRC files. A ≈ marks estimated playback time.')}</p>
   </section>`;
 }
 function sourceName(source){
@@ -74,7 +74,7 @@ function sourceName(source){
     nomatch:t('未匹配到歌词','No matching lyrics'),
     offline:t('在线歌词暂不可用','Online lyrics unavailable'),
     preview:t('预览中','Previewing'),
-    timing:t('等待网易云显示播放进度','Waiting for NetEase playback time'),
+    timing:t('等待播放器提供进度','Waiting for player position'),
   })[source]||'';
 }
 function explanation(error){

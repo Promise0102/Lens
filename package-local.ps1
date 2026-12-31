@@ -8,13 +8,17 @@ $client=Join-Path $base 'MiFi-client'
 if((Test-Path -LiteralPath "$dest\Plugins") -or (Test-Path -LiteralPath "$dest\licenses\LICENSE-LyricsIslandBNCM.txt") -or
     (Test-Path -LiteralPath "$dest\Glass\Windhawk\windhawk-ui.exe") -or (Test-Path -LiteralPath "$dest\Glass\Windhawk\ModsRuntime") -or
     (Get-ChildItem -LiteralPath "$dest\Glass" -File -Filter '*.wh.cpp' -ErrorAction SilentlyContinue)){throw 'Select a clean staging folder without retired files.'}
+# Never merge removed assets back into an older payload.
+foreach ($leaf in 'ui','ui-recovery') {
+    if (Test-Path -LiteralPath (Join-Path $dest $leaf)) { throw 'Use a clean staging directory without previous UI assets.' }
+}
 New-Item -ItemType Directory -Force -Path $dest,"$dest\WiFi","$dest\licenses" | Out-Null
 foreach ($leaf in @('Lens.exe','LumeIconHost.exe','LumeGlass.dll','LumeGlass.NOTICE',
   'LumeMinimizeHost32.exe','LumeMinimizeHook32.dll','LumeMinimizeHost64.exe','LumeMinimizeHook64.dll',
   'LumeMinimize.NOTICE.md','LumeMinimize.SOURCES.md','WebView2Loader.dll','WebView2-LICENSE.txt','WebView2-NOTICE.txt')) {
     Copy-Item -LiteralPath (Join-Path $compiled $leaf) -Destination $dest -Force
 }
-foreach ($leaf in 'ui','ui-recovery','taskbar-runtime') {
+foreach ($leaf in 'ui','ui-recovery','taskbar-runtime','Brim') {
     $name=if($leaf -eq 'ui-recovery'){'ui'}else{$leaf}
     $target=Join-Path $dest $leaf
     New-Item -ItemType Directory -Path $target -Force | Out-Null
@@ -23,7 +27,7 @@ foreach ($leaf in 'ui','ui-recovery','taskbar-runtime') {
 foreach($arch in 'x64','arm64'){
     if(!(Test-Path -LiteralPath "$dest\taskbar-runtime\$arch\LensTaskbar.exe") -or (Test-Path -LiteralPath "$dest\taskbar-runtime\$arch\LumeTaskbarCore.exe")){throw 'Check taskbar branding in the build output'}
 }
-Copy-Item -LiteralPath "$source\LICENSE","$source\THIRD-PARTY.md","$source\SOURCE-REVISION.txt","$base\使用说明.md" -Destination $dest -Force
+Copy-Item -LiteralPath "$source\LICENSE","$source\THIRD-PARTY.md","$base\docs\THIRD-PARTY-NOTICES.txt","$source\SOURCE-REVISION.txt","$base\使用说明.md" -Destination $dest -Force
 Copy-Item -LiteralPath "$source\native-rebuild\packaging\Lume-Prism.ico" -Destination "$dest\Lens.ico" -Force
 Get-ChildItem -LiteralPath "$source\native-rebuild\licenses" | Copy-Item -Destination "$dest\licenses" -Recurse -Force
 $batterySource=Join-Path $source 'native-rebuild\vendor\wireless-battery'

@@ -154,21 +154,17 @@ test('island shows expanded widgets and style choices without a live or compact 
   const countdown=islandPage({...state,islandStyleWidget:'countdown'},'home');
   assert.match(countdown,/data-island-style-title[^>]*>倒数日</);
   assert.doesNotMatch(countdown,/data-island-countdown-date/);
-  assert.match(countdown,/island-countdown-preview__number/);
-  assert.match(countdown,/data-island-countdown-style="standard"/);
-  assert.match(countdown,/data-island-countdown-style="violet"/);
-  assert.equal((countdown.match(/data-island-countdown-style=/g)||[]).length,2);
-  assert.match(countdown,/默认样式/);
-  assert.doesNotMatch(countdown,/标准样式/);
-  assert.doesNotMatch(countdown,/纪念日|Anniversary|anniversary/);
-  assert.match(countdown,/纯色样式/);
-  assert.doesNotMatch(countdown,/紫色样式/);
+  assert.match(countdown,/data-island-countdown-style="standard" aria-pressed="true"/);
+  assert.equal((countdown.match(/data-island-countdown-style=/g)||[]).length,1);
+  assert.match(countdown,/简约倒数日/);
+  assert.match(countdown,/assets\/island-styles\/countdown\.png/);
+  assert.doesNotMatch(countdown,/纯色样式|island-countdown-preview|violet/);
   const unavailableStyles=islandPage({...state,dynamicIslandStatus:'unavailable',islandStyleWidget:'clock'},'home');
   assert.doesNotMatch(unavailableStyles,/data-island-clock-style="progress"[^>]*disabled/);
   const customized=islandPage({...state,dynamicIsland:{...state.dynamicIsland,countdownTitle:'用户自定义标题',countdownDate:21916},islandStyleWidget:'countdown'},'home');
   assert.match(customized,/新年/);
   assert.doesNotMatch(customized,/用户自定义标题/);
-  assert.match(customized,/100/);
+  assert.match(customized,/26 天/);
   assert.doesNotMatch(customized,/下个周年|♥|island-countdown-preview__anniversary-footer/);
   const updated=reduce(state,{type:'host',message:snapshot({hover:true,size:'small',topmost:false})});
   assert.equal(updated.dynamicIsland.size,'small');assert.equal(updated.dynamicIsland.material,'none');assert.equal(updated.dynamicIsland.hover,true);assert.equal(updated.dynamicIsland.topmost,false);
@@ -183,19 +179,18 @@ test('shape waits for native confirmation, survives rollback and accepts older s
   assert.equal(state.dynamicIsland.shape,'standard');assert.equal(state.dynamicIslandStatus,'error');
   assert.equal(reduce(state,{type:'host',message:snapshot()}).dynamicIsland.shape,'capsule');
 });
-test('countdown style selection supports standard and solid color styles',()=>{
-  let state=reduce(initialState(),{type:'host',message:snapshot()});
-  assert.equal(state.dynamicIsland.countdownStyle,'standard');
-  state=reduce(state,{type:'request',scope:'dynamicIsland',key:'countdownStyle',value:'violet'});
-  assert.equal(state.dynamicIsland.countdownStyle,'standard');
-  state=reduce(state,{type:'host',message:snapshot({countdownStyle:'violet',saved:true,result:'applied',loadStatus:'loaded'})});
-  assert.equal(state.dynamicIsland.countdownStyle,'violet');
-  assert.equal(validHostMessage(snapshot({countdownStyle:'anniversary'})),false,'removed style is rejected by the renderer');
-  state=reduce(state,{type:'request',scope:'dynamicIsland',key:'countdownStyle',value:'standard'});
-  state=reduce(state,{type:'host',message:snapshot({countdownStyle:'violet',error:'save',result:'applied',loadStatus:'loaded'})});
-  assert.equal(state.dynamicIsland.countdownStyle,'violet');
-  state=reduce(state,{type:'host',message:snapshot({countdownStyle:'standard',saved:true,result:'applied',loadStatus:'loaded'})});
-  assert.equal(state.dynamicIsland.countdownStyle,'standard');
+test('both existing countdown settings open the same native style without rewriting the event',()=>{
+  for(const style of ['standard','violet']){
+    const state=reduce(initialState(),{type:'host',message:snapshot({countdownStyle:style,countdownTitle:'纪念日',countdownDate:21184,countdownReminder:true})});
+    const page=islandPage({...state,islandStyleWidget:'countdown'},'home');
+    assert.match(page,/data-island-countdown-style="standard" aria-pressed="true"/);
+    assert.equal((page.match(/data-island-countdown-style=/g)||[]).length,1);
+    assert.equal(state.dynamicIsland.countdownStyle,style);
+    assert.equal(state.dynamicIsland.countdownDate,21184);
+    assert.equal(state.dynamicIsland.countdownTitle,'纪念日');
+    assert.equal(state.dynamicIsland.countdownReminder,true);
+  }
+  assert.equal(validHostMessage(snapshot({countdownStyle:'anniversary'})),false);
 });
 
 test('clock styles validate, wait for native acknowledgement and preserve confirmed style on failure',()=>{

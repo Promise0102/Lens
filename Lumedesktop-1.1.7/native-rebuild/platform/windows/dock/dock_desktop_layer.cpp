@@ -87,6 +87,16 @@ void DockDesktopLayer::Start(HWND icons, HWND bar) {
     icons_ = icons;
     bar_ = bar;
     watchers.push_back(this);
+    Watch(!window_layer::balancedIdle);
+}
+void DockDesktopLayer::Watch(bool enabled) {
+    if (watching_ == enabled) return;
+    watching_ = enabled;
+    if (!enabled) {
+        for (auto& hook : hooks_) { if (hook) UnhookWinEvent(hook); hook = nullptr; }
+        if (icons_) KillTimer(icons_, FallbackTimer);
+        return;
+    }
     constexpr DWORD ranges[][2]{{EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND},
         {EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND},
         {EVENT_OBJECT_DESTROY, EVENT_OBJECT_REORDER},
@@ -100,8 +110,7 @@ void DockDesktopLayer::Start(HWND icons, HWND bar) {
 }
 void DockDesktopLayer::Stop() {
     if (summoned_) Restore();
-    for (auto& hook : hooks_) { if (hook) UnhookWinEvent(hook); hook = nullptr; }
-    if (icons_) KillTimer(icons_, FallbackTimer);
+    Watch(false);
     watchers.erase(std::remove(watchers.begin(), watchers.end(), this), watchers.end());
     icons_ = bar_ = nullptr;
     pending_ = covered_ = fallback_ = summoned_ = false;
@@ -128,6 +137,8 @@ void CALLBACK DockDesktopLayer::Event(HWINEVENTHOOK hook, DWORD event, HWND wind
 }
 void DockDesktopLayer::Place() {
     if (!icons_ || !bar_) return;
+    // The shared foreground watcher calls Place again on game exit.
+    Watch(!window_layer::balancedIdle);
     if (summoned_ && !summonFullscreenBypass_ && FullscreenProtected(bar_)) summoned_ = false;
     if (summoned_) {
         covered_ = false;
@@ -142,7 +153,6 @@ void DockDesktopLayer::Place() {
     if(window_layer::balancedIdle) {
         // The shared foreground watcher resumes every display. An invisible
         // Dock needs neither its own recovery timer nor a desktop Z-order scan.
-        KillTimer(icons_,FallbackTimer);
         covered_=true;
         window_layer::Apply(icons_);
         window_layer::Apply(bar_);

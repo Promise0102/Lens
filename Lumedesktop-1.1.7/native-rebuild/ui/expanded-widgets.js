@@ -8,7 +8,7 @@ export const expandedWidgets=[
   ['music','音乐','Music','♫','歌曲、封面与播放控制','Track, artwork and playback controls'],
   ['calendar-weather','日历','Calendar','▦','月历、农历节气与今日天气','Month calendar, holidays and today’s weather'],
   ['focus','番茄钟','Focus timer','◴','开始一段 25 分钟的专注','Start a 25 minute focus session'],
-  ['system','性能','Performance','▥','CPU、GPU、内存，以及笔记本电量','CPU, GPU and memory, with battery on laptops'],
+  ['system','性能','Performance','▥','CPU、GPU、内存与外设电量','CPU, GPU, memory and peripheral battery levels'],
   ['todos','待办事项','To-dos','✓','查看和完成今天的待办','View and complete today’s to-dos'],
   ['clock','时间','Clock','◷','当前日期、星期与24小时制时间','Current local date, weekday and 24-hour time'],
   ['countdown','倒数日','Countdown','◷','距离目标日期还有多少天','Days remaining until a target date'],

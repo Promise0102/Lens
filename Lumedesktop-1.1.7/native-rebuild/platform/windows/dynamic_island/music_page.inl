@@ -4,6 +4,10 @@
     SeekHandler seekHandler;
     static constexpr int MusicLike=5,MusicRepeat=6,MusicSeek=7,MusicSettings=8;
     float scrubFraction=0;
+    ULONGLONG scrubUntil=0;
+    bool ShowScrub()const {
+        return (pressed==MusicSeek||GetTickCount64()<scrubUntil)&&MusicEnabled(MusicSeek);
+    }
     std::wstring MusicApp() const {
         const auto& app=view.media.app;
         if(app=="LumaDesk:preview")return view.english?L"Preview":L"预览";
@@ -48,7 +52,8 @@
         if(!m.available||m.app=="LumaDesk:preview")return false;
         if(id==MusicLike)return m.liked==0||m.liked==1;
         if(id==MusicRepeat)return m.canRepeat&&m.repeatMode>=0&&m.repeatMode<=2;
-        if(id==MusicSeek)return m.duration>0&&m.positionKnown&&m.canSeek&&!m.estimatedPosition&&seekHandler;
+        if(id==MusicSeek)return m.duration>0&&m.positionKnown&&m.canSeek&&seekHandler&&
+            (!m.estimatedPosition||(m.app=="LumaDesk:caption"&&!m.neteaseSongId.empty()));
         if(id<1||id>3)return false;
         if(m.canPrevious||m.canToggle||m.canNext)return id==1?m.canPrevious:id==2?m.canToggle:m.canNext;
         return m.app.empty()||m.canControl;
@@ -69,7 +74,7 @@
     }
     void Scrub(LPARAM l){
         const auto x=static_cast<float>(GET_X_LPARAM(l))*96.f/static_cast<float>(CanvasDpi());
-        scrubFraction=std::clamp((x-18)/std::max(1.f,width.x-36),0.f,1.f);
+        scrubFraction=std::clamp((x-viewSlide-18)/std::max(1.f,width.x-36),0.f,1.f);
         if(!animating)Place();
     }
     void MusicSideControl(int id,float x,float y,float alpha){
@@ -146,6 +151,9 @@
                     label(rows[static_cast<std::size_t>(pos)].text,center,regular,length,edge*(std::abs(delta)>1.55f?.61f:.79f));
                 }
             }
+        }else if(m.localLyricsMissing){
+            label(view.english?L"No local lyrics":L"未找到本地歌词",81,regular,span,.95f);
+            label(view.english?L"Enable online lyrics in Settings":L"可在设置中开启在线歌词",105,regular,span,.72f);
         }else{
             label(view.english?L"Lyrics unavailable":L"暂无可用歌词",94,regular,span,.78f);
         }
@@ -179,7 +187,7 @@
         MusicLines(left,w-side-left,alpha,narrow);
         Bars(w-side-24,58,17,5,2.5f,2.8f,alpha);
         const bool known=m.positionKnown||(m.app.empty()&&m.duration>0);
-        const bool dragging=pressed==MusicSeek&&MusicEnabled(MusicSeek);
+        const bool dragging=ShowScrub();
         const bool hot=dragging||hoverHit==MusicSeek;
         const double elapsed=dragging?m.duration*scrubFraction:std::max(0.,Position());
         const float fraction=known&&m.duration>0?static_cast<float>(std::clamp(elapsed/m.duration,0.,1.)):0;

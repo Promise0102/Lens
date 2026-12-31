@@ -5,13 +5,13 @@
 #include <string_view>
 
 namespace lume::platform::windows {
-// UI-thread, per-window cache. Keys select bundled assets, never file paths.
+// UI-thread, per-window cache. Keys select local application icons or bundled art, never notification-supplied paths.
 // Missing or invalid files are remembered until Clear, so notification
 // rendering and repeated arrivals never retry disk I/O for the same key.
 class NotificationIconCache final {
 public:
-    static constexpr std::size_t Capacity = 12;
-    std::shared_ptr<const WidgetBitmap> Load(std::string_view key);
+    static constexpr std::size_t Capacity = 17;
+    std::shared_ptr<const WidgetBitmap> Load(std::string_view key,std::wstring_view app={});
     void Clear();
 private:
     std::array<std::shared_ptr<const WidgetBitmap>, Capacity> bitmaps_{};

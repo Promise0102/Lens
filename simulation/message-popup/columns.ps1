@@ -21,10 +21,11 @@ if($orig -eq $header){throw 'Island implementation access block changed.'}
 $flags=@('/nologo','/W4','/WX','/DWIN32','/D_WINDOWS','/EHsc','/O1','/MP3','/std:c++17','/MT','/utf-8','/DNOMINMAX','/DUNICODE','/DWIN32_LEAN_AND_MEAN','/DWINVER=0x0A00','/D_CRT_SECURE_NO_WARNINGS','/D_UNICODE','/D_WIN32_WINNT=0x0A00',"/I$tmp","/I$native")
 $icons=Join-Path $tmp 'ui\assets\notifications'
 [void][IO.Directory]::CreateDirectory($icons)
-Copy-Item -LiteralPath "$native\ui\assets\notifications\qq.png","$native\ui\assets\notifications\wechat.png" -Destination $icons
+Copy-Item -LiteralPath "$native\ui\assets\notifications\chat-blue.png","$native\ui\assets\notifications\chat-green.png" -Destination $icons
+Get-ChildItem -LiteralPath "$native\ui\assets\notifications" -Filter 'ai-*.png' | Copy-Item -Destination $icons
 Push-Location -LiteralPath $lib
 try{
-    & cl.exe @flags "/Fo:$tmp\" "/Fe:$tmp\columns.exe" "$PSScriptRoot\columns.cpp" "$native\core\dynamic_island\island_model.cpp" /link /OPT:REF /SUBSYSTEM:CONSOLE $res @refs
+    & cl.exe @flags "/Fo:$tmp\" "/Fe:$tmp\columns.exe" "$PSScriptRoot\columns.cpp" "$native\platform\windows\dynamic_island\notification_icon.cpp" "$native\core\dynamic_island\island_model.cpp" /link /OPT:REF /SUBSYSTEM:CONSOLE $res @refs
     if($LASTEXITCODE){throw 'Native history view fixture build failed'}
     Push-Location -LiteralPath $tmp
     try{

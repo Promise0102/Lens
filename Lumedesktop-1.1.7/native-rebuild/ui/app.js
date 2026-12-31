@@ -535,9 +535,6 @@ content.addEventListener("click", (event) => {
   } else if(button.dataset.islandCalendarStyle){
     const style=button.dataset.islandCalendarStyle;
     if(['default','chinese-almanac'].includes(style)&&style!==(state.dynamicIsland.calendarStyle??'default'))request('dynamicIsland','calendarStyle',style);
-  } else if(button.dataset.islandCountdownStyle){
-    const style=button.dataset.islandCountdownStyle;
-    if(['standard','violet'].includes(style)&&style!==(state.dynamicIsland.countdownStyle??'standard'))request('dynamicIsland','countdownStyle',style);
   } else if (button.dataset.islandPreference) {
     const key=button.dataset.islandPreference;
     if(['material','size','animationSpeed','bounce'].includes(key)&&state.dynamicIsland[key]!==button.dataset.value)request('dynamicIsland',key,button.dataset.value);

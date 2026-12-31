@@ -104,6 +104,49 @@ std::optional<int> TimestampMillis(std::string_view text) {
     return millis;
 }
 
+// Adapted from BrimDeck.Core/Lyrics.cs (Apache-2.0), WordTimedRows.
+// Keep ordinary angle brackets and leading text. Bad word timing must not
+// hide readable text or invalidate the other lines in a file.
+void ReadWordTimes(LyricLine& line, int offset) {
+    const std::string_view raw = line.fullText;
+    if (raw.find('<') == raw.npos) return;
+    struct Tag { std::size_t index; double time; };
+    std::vector<Tag> tags;
+    std::string text;
+    std::size_t start = 0;
+    for (auto at = raw.find('<'); at != raw.npos; at = raw.find('<', at + 1)) {
+        const auto token = raw.substr(at + 1, 12);
+        const auto close = token.find('>');
+        if (close == token.npos) continue;
+        const auto ms = TimestampMillis(token.substr(0, close));
+        if (!ms) continue;
+        text.append(raw.substr(start, at - start));
+        tags.push_back({text.size(), std::max(0, *ms + offset) / 1000.0});
+        at += close + 1;
+        start = at + 1;
+    }
+    if (tags.empty()) return;
+    text.append(raw.substr(start));
+    line.fullText = Trim(text);
+    if (line.fullText.empty()) return;
+    const auto first = text.find_first_not_of(" \t");
+    const auto last = first + line.fullText.size();
+    std::vector<LyricWord> words;
+    auto cursor = first;
+    for (std::size_t i = 0; i < tags.size() && cursor < last; ++i) {
+        // A tag without text closes the previous word, even before a pause.
+        const auto next = i + 1 < tags.size() ? tags[i + 1] : Tag{last, line.endTime};
+        const auto limit = std::min(last, next.index);
+        if (limit <= std::max(cursor, tags[i].index)) continue;
+        const double end = std::min(next.time, line.endTime);
+        if (tags[i].time < line.startTime || end <= tags[i].time ||
+            (!words.empty() && words.back().endTime > tags[i].time)) return;
+        words.push_back({tags[i].time, end, text.substr(cursor, limit - cursor)});
+        cursor = limit;
+    }
+    if (cursor == last) line.words = std::move(words);
+}
+
 }  // namespace
 
 LocalLyricsResult ParseLrc(std::string_view input, double duration) noexcept {
@@ -120,7 +163,10 @@ LocalLyricsResult ParseLrc(std::string_view input, double duration) noexcept {
             input.remove_prefix(newline == std::string_view::npos ? input.size() : newline + 1);
             if (++physicalLines > kLyricsMaxLines || line.size() > kLyricsMaxLineBytes) return {{}, "line-limit"};
             line = Trim(line);
-            if (line.substr(0, 8) == "[offset:" && line.back() == ']') {
+            if (line.size() >= 9 && line.back() == ']' &&
+                std::equal(line.begin(), line.begin() + 8, "[offset:", [](char a, char b) {
+                    return a == b || (a >= 'A' && a <= 'Z' && a + ('a' - 'A') == b);
+                })) {
                 auto number = line.substr(8, line.size() - 9);
                 if (!number.empty() && number.front() == '+') number.remove_prefix(1);
                 const auto parsed = Integer(number);
@@ -149,15 +195,29 @@ LocalLyricsResult ParseLrc(std::string_view input, double duration) noexcept {
         for (auto& line : result.lines) line.startTime = std::max(0.0, line.startTime + offset) / 1000.0;
         result.lines.erase(std::remove_if(result.lines.begin(), result.lines.end(),
             [end](const auto& line) { return line.startTime >= end; }), result.lines.end());
-        std::stable_sort(result.lines.begin(), result.lines.end(),
-            [](const auto& left, const auto& right) { return left.startTime < right.startTime; });
-        // Plain LRC has one active line; repeated timestamps keep the first line.
+        // Prefer the first nonempty line if a blank marker shares its stamp.
+        std::stable_sort(result.lines.begin(), result.lines.end(), [](const auto& a, const auto& b) {
+            return a.startTime < b.startTime ||
+                   (a.startTime == b.startTime && !a.fullText.empty() && b.fullText.empty());
+        });
         result.lines.erase(std::unique(result.lines.begin(), result.lines.end(),
             [](const auto& left, const auto& right) { return left.startTime == right.startTime; }), result.lines.end());
+        std::size_t words = 0;
         for (std::size_t index = 0; index < result.lines.size(); ++index) {
             auto& line = result.lines[index];
             line.endTime = index + 1 < result.lines.size() ? result.lines[index + 1].startTime :
                 (std::isfinite(duration) && duration > 0 ? end : std::min(end, line.startTime + 5.0));
+            textBytes -= line.fullText.size();
+            ReadWordTimes(line, offset);
+            textBytes += line.fullText.size();
+            if (line.words.empty()) continue;
+            if (words + line.words.size() > kLyricsMaxWords || line.words.size() > kLyricsMaxWordsPerLine ||
+                textBytes + line.fullText.size() > kLyricsMaxFileBytes) {
+                line.words.clear();
+                continue;
+            }
+            words += line.words.size();
+            textBytes += line.fullText.size();
         }
         return result;
     } catch (...) {

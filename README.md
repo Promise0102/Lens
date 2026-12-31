@@ -2,31 +2,38 @@
 
 Lens 是基于 [Lumedesktop 1.1.7](https://github.com/HloongDev/Lumedesktop/tree/v1.1.7) 的独立 Windows 桌面工具。可以把常用文件分组放在桌面上，在灵动岛看歌词和消息，或把文件拖到岛上发给已配对的安卓手机。
 
-**Windows x64**　·　[下载 v1.1.7.17](https://github.com/Promise0102/Lens/releases/tag/v1.1.7.17)　·　[使用说明](使用说明.md)　·　[本地构建](BUILD-LOCAL.md)
+**Windows x64**　·　[下载 v1.1.7.20](https://github.com/Promise0102/Lens/releases/tag/v1.1.7.20)　·　[使用说明](使用说明.md)　·　[本地构建](BUILD-LOCAL.md)
 
 ## 快速开始
 
-1. 在 [Releases](https://github.com/Promise0102/Lens/releases) 下载 `Setup-x64.exe` 结尾的安装包，或完整解压 `Windows-x64.zip` 并启动其中的 `Lens.exe`。部分页面依赖 Microsoft Edge WebView2 运行时。
+1. 在 [Releases](https://github.com/Promise0102/Lens/releases) 下载 `Setup-x64.exe` 结尾的安装包，或完整解压 `Windows-x64.zip` 并启动其中的 `Lens.exe`。部分页面依赖 Microsoft Edge WebView2 运行时。Brim 音乐与通知模块需要 .NET 10 Desktop Runtime x64。未安装时，Lens 使用原生播放器和通知回退功能。
 2. 在「桌面美化」打开需要的模块。点击卡片标题可调整外观和行为。主界面关闭后，已启用的组件可以继续运行。
 3. 升级前请通过托盘退出旧版并备份程序目录中的 `Data`。便携版请解压到可写目录。
 
 ## 灵动岛
 
-### 微信与 QQ
+### 微信、QQ 和 AI 消息
 
-打开「灵动岛 → 通知」，选择消息来源。点击铃铛查看会话列表，按应用或未读状态筛选。宽屏左侧显示会话详情，窄屏点选会话后进入详情。已读和删除只影响 Lens。
+在「灵动岛 → 通知」选择来源，按需打开「显示消息正文」。点击顶部铃铛，按来源或未读状态筛选，点选会话查看详情。微信、QQ、AI 默认各保留最近 5 条，可分别调整为 1–15 条。「全部」汇总现有记录，没有额外上限。聊天通知仅保留在本次运行的内存中，退出 Lens 后清空。
+
+- **微信与 QQ**　接收 Windows 允许访问的通知或应用公开的横幅。另行开启「微信未读摘要」可读取微信公开的会话列表，保留换行和 `[图片]` 等文字标记。微信可最小化，隐藏到托盘后无法读取会话列表。应用已截断或覆盖的文字无法恢复。
+- **AI**　「AI 应用通知」显示来源应用及其 Windows 通知。独立的「Codex 本机任务」按会话显示新增任务的完成回复或待回答的问题。两项默认关闭，本机任务无需配对手机。
 
 ![Lens 通知页。左侧显示所选会话，右侧按应用与发送者归组](docs/images/notifications.png)
 
-「显示消息正文」依赖系统通知或应用公开的横幅。可选的「微信未读摘要」默认关闭，需要单独确认、已有的 Windows 通知访问权限，以及微信公开的可见会话列表。不能取得正文时只显示提醒。Lens 退出时清除通知历史中的正文。手动复制的内容进入系统剪贴板。
-
 ### 音乐与歌词
 
-折叠时显示播放器图标与当前行，展开后显示封面、播放进度和最多五行歌词。歌词高亮、进度条和音量柱随封面取色。多个组件并排时，点击音乐卡片的封面或标题可单独展开。
+折叠时显示歌曲封面和当前行，缺少封面时显示播放器图标，展开后显示封面、播放进度和最多五行歌词。歌词高亮、进度条和音量柱随封面取色。多个组件并排时，点击音乐卡片的封面或标题可单独展开。
 
 ![Lens 音乐页。左侧显示封面和曲目，右侧显示五行滚动歌词](docs/images/music.png)
 
-以上两张预览均使用模拟数据。优先使用本地 LRC。网易云在线匹配默认关闭，开启后会在缺少本地歌词时向网易云提交歌名和歌手，匹配成功可显示封面。播放控制和收藏按钮取决于播放器提供的能力。无可靠时间轴时显示可见行或待对时预览。已排除可识别的抖音媒体会话。
+以上两张图来自早期版本的模拟预览。当前版本新增了 AI 筛选与通知搜索。
+
+开启「识别本机网易云音乐」后，通过 BrimDeck 的本机播放事件读取歌曲编号、封面地址和进度。歌词优先使用本地 LRC。开启「网易云在线歌词」后，可按编号获取封面与歌词，未匹配时按歌名和歌手搜索。仅有估算位置时，时间标记为 ≈。在已注册 orpheus 协议的网易云客户端中，还可通过灵动岛跳转进度、切歌和播放暂停。
+
+### 外设电量与全屏优化
+
+支持的外设电量降至 20% 和 10% 时，灵动岛会分别提醒一次。进入全屏游戏后，隐藏组件和 Dock 暂停绘制，非必要扫描暂停。选择保留全屏歌词时，歌词以较低频率刷新。桌面组件被不透明窗口完全遮挡后也会暂停绘制。
 
 ## 其他模块
 
@@ -46,6 +53,6 @@ Lens 是基于 [Lumedesktop 1.1.7](https://github.com/HloongDev/Lumedesktop/tree
 
 本仓库从 Lens 1.1.7.17 发布快照开始记录。桌面原生代码和设置界面位于 [native-rebuild](Lumedesktop-1.1.7/native-rebuild)，另有 [WiFi 客户端](MiFi-client)、[安卓端](WindSend-Android)、[文件和提醒服务](LumaDrop) 以及 [模拟测试](simulation)。构建需要准备 Windows 工具链和各模块的依赖，详情见[构建说明](BUILD-LOCAL.md)。
 
-桌面主程序沿用上游的 [AGPL-3.0](LICENSE)。第三方代码和资源按各自许可及声明使用，字体、皮肤、应用图标和语音的权利归各自权利人。请一并查看[第三方组件清单](Lumedesktop-1.1.7/THIRD-PARTY.md)、[补充许可](docs/THIRD-PARTY-NOTICES.txt)和[通知资源来源](Lumedesktop-1.1.7/native-rebuild/ui/assets/notifications/SOURCES.md)。
+桌面主程序沿用上游的 [AGPL-3.0](LICENSE)。第三方代码和资源按各自许可及声明使用，本版已改用 Windows 系统字体、自制时钟布局和下班提醒。应用名称与标识归各自权利人。请一并查看[第三方组件清单](Lumedesktop-1.1.7/THIRD-PARTY.md)、[补充许可](docs/THIRD-PARTY-NOTICES.txt)和[通知资源来源](Lumedesktop-1.1.7/native-rebuild/ui/assets/notifications/SOURCES.md)。
 
 感谢 [BrimDeck](Lumedesktop-1.1.7/native-rebuild/licenses/BrimDeck-SOURCES.md)、[网易云歌词适配器](Lumedesktop-1.1.7/native-rebuild/licenses/ypm-netease-SOURCES.md)、[WindSend](third-party/WindSend-1.8.1/SOURCES.md)、[Windhawk 与 ZenDesktop](third-party/ExplorerGlass/README.md)、[UDX710-TOOLS](https://github.com/LeoChen-CoreMind/UDX710-TOOLS) 和 [Wireless Device Battery Monitor](Lumedesktop-1.1.7/native-rebuild/vendor/wireless-battery/SOURCES.md) 等上游项目。

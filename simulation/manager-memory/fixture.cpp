@@ -12,10 +12,20 @@ static BOOL ShowFixture(HWND h,int how) {
  }
  return ShowWindow(h,how);
 }
+static bool cancelStartup=false;
+static UINT_PTR FixtureTimer(HWND,UINT_PTR,UINT,TIMERPROC);
+#define SetTimer FixtureTimer
 #define ShowWindow ShowFixture
 #include "platform/windows/webview_page_window.cpp"
 #undef ShowWindow
+#undef SetTimer
 using namespace lume;
+static UINT_PTR FixtureTimer(HWND h,UINT_PTR id,UINT ms,TIMERPROC callback){
+ // Queue close just as COM creation starts, irrespective of integrity-check speed.
+ if(cancelStartup&&h&&id==platform::windows::kStartupTimeout)
+  PostMessageW(h,WM_CLOSE,0,0);
+ return SetTimer(h,id,ms,callback);
+}
 static platform::windows::WebViewPageWindow* active;
 static ULONGLONG start=0,loaded=0;
 static int stage=0, ready=0;
@@ -23,6 +33,10 @@ static std::string mode;
 static void CALLBACK Timer(HWND,UINT,UINT_PTR,DWORD){
  auto elapsed=GetTickCount64()-loaded;
  if(GetTickCount64()-start>45000){stage=-1;active->RequestClose();return;}
+ if(mode=="release"){
+  if(loaded&&elapsed>=1000)active->RequestClose();
+  return;
+ }
  if(!loaded)return;
  auto h=active->Handle();
  if(stage==0&&elapsed>=4400){
@@ -36,11 +50,43 @@ static void CALLBACK Timer(HWND,UINT,UINT_PTR,DWORD){
    active->RequestClose();
  }
 }
+// Leave the native shell and its apartment running after the manager closes.
+// Exiting the fixture at that point would conceal leaked WebView processes.
+static int CheckRelease(){
+ if(FAILED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED)))return 1;
+ int result=0;
+ for(stage=0;stage<4;++stage){
+  loaded=0;
+  cancelStartup=stage==0;
+  const int status=active->Run(GetModuleHandleW(nullptr),[](ui::PageCommand c){
+   if(c==ui::PageCommand::Ready)loaded=GetTickCount64();
+   return std::wstring{};
+  },true);
+  if(stage<0||status||active->Handle()||(stage==0)!=(loaded==0)){result=1;break;}
+  const auto closed=GetTickCount64();
+  std::cout<<"closed "<<stage<<" "<<closed-start<<std::endl;
+  // Cancel a cold start and immediately reopen. Also reopen a fully loaded
+  // manager while the prior browser group is still shutting down.
+  if(stage==0||stage==2)continue;
+  while(GetTickCount64()-closed<10000){
+   MSG msg{};
+   while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){TranslateMessage(&msg);DispatchMessageW(&msg);}
+   MsgWaitForMultipleObjects(0,nullptr,FALSE,25,QS_ALLINPUT);
+  }
+ }
+ CoUninitialize();
+ return result;
+}
 int main(int argc,char** argv){
  mode=argc>1?argv[1]:"catalog";
  platform::windows::WebViewPageWindow host;
  active=&host;start=GetTickCount64();
  const auto timer=SetTimer(nullptr,0,75,&Timer);
+ if(mode=="release"){
+  const int result=CheckRelease();
+  KillTimer(nullptr,timer);
+  return result;
+ }
  host.ConfigureApplicationCommands([](std::wstring_view s){
    if(s.find(L"\"bench\"")!=s.npos)std::wcout<<s<<std::endl;
  });

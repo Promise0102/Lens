@@ -1,4 +1,6 @@
 #include "apps/shell/netease_local_playback.h"
+#include "platform/windows/brim_bridge.h"
+#include "platform/windows/text_util.h"
 
 #include <windows.h>
 #include <ole2.h>
@@ -823,6 +825,60 @@ struct Accessible {
         return cmd.invoke&&SUCCEEDED(cmd.invoke->Invoke());
     }
 };
+// The BrimDeck reader exposes a current playback record even when the
+// player is minimized and Windows has no timeline. Keep UIA for controls.
+OptionalMedia ReadBrimTrack() {
+    auto record=platform::windows::InvokeBrim({{"op","track"}});
+    if(record.empty())return {};
+    Media media;
+    media.session=record.value("pid",0u);
+    media.title=text::Wide(record.value("title",""));
+    media.artist=text::Wide(record.value("artist",""));
+    media.neteaseSongId=record.value("songId","");
+    if(media.title.empty()||!media.session||media.title.size()>512||media.artist.size()>512)return {};
+    media.neteaseCover=record.value("artwork","");
+    media.app="LumaDesk:caption";
+    media.id="caption:"+std::to_string(std::hash<std::wstring>{}(media.title+L"\n"+media.artist));
+    media.available=true;
+    media.playing=record.value("playing",false);
+    media.canPrevious=media.canNext=media.canToggle=media.canControl=
+        !media.neteaseSongId.empty()&&record.value("controls",false);
+    media.duration=record.value("durationMs",0.0)/1000.;
+    const double position=record.value("positionMs",-1.0)/1000.;
+    if(media.duration>0&&media.duration<=86400&&position>=0&&position<=media.duration){
+        media.position=position;
+        media.positionKnown=media.estimatedPosition=true;
+        media.canSeek=media.canControl;
+    }
+    return media;
+}
+OptionalMedia Combine(OptionalMedia current,OptionalMedia log,ULONGLONG elapsed){
+    if(!log||elapsed>Expiry)return current;
+    if(log->playing&&log->positionKnown)
+        log->position=std::min(log->duration,log->position+elapsed/1000.);
+    if(!current)return log;
+    if(current->session!=log->session||current->title!=log->title||
+       (!log->artist.empty()&&!current->artist.empty()&&current->artist!=log->artist)){
+        if(!log->playing&&current->playing)return current;
+        return log;
+    }
+    current->neteaseSongId=log->neteaseSongId;
+    current->neteaseCover=log->neteaseCover;
+    if(log->canControl){
+        current->canPrevious=current->canNext=current->canToggle=current->canControl=true;
+        current->canSeek=log->canSeek;
+    }
+    if(current->artist.empty())current->artist=log->artist;
+    // An advancing player record must survive a stale, paused UIA clock.
+    // A render peak alone cannot advance the clock of a paused record.
+    if(log->positionKnown&&(!current->positionKnown||(log->playing&&!current->playing))){
+        current->position=log->position;
+        current->positionKnown=current->estimatedPosition=true;
+        current->duration=log->duration;
+    }
+    if(log->playing||log->positionKnown)current->playing=log->playing;
+    return current;
+}
 } // namespace local_playback
 
 struct NeteaseLocalPlayback::State {
@@ -831,6 +887,59 @@ struct NeteaseLocalPlayback::State {
     bool requested=false,release=false,stop=false,done=false;
     ULONGLONG due=0,generation=0;
     local_playback::Tracker tracker;
+    local_playback::OptionalMedia logTrack;
+    ULONGLONG logAt=0,recordUntil=0;
+    bool recordDone=false,game=false;
+    std::condition_variable recordWake;
+    std::optional<nlohmann::json> transport;
+    bool QueueTransport(const dynamic_island::Media& shown,const char* command,double seconds=-1){
+        const auto now=GetTickCount64();
+        if(stop||!shown.available||shown.app!="LumaDesk:caption"||!logTrack||!logTrack->canControl||
+           logTrack->session!=shown.session||logTrack->id!=shown.id||logTrack->neteaseSongId!=shown.neteaseSongId||
+           now-logAt>local_playback::Expiry||now>=recordUntil)return false;
+        if(seconds>=0&&(!logTrack->canSeek||seconds>logTrack->duration))return false;
+        transport=nlohmann::json{{"op","transport"},{"command",command},{"pid",shown.session},
+            {"songId",shown.neteaseSongId},{"seconds",seconds}};
+        recordWake.notify_one();
+        return true;
+    }
+    // UI Automation can block inside another application's accessibility
+    // provider. Keep BrimDeck's independent record and clock alive throughout.
+    void ReadRecords() noexcept {
+        using namespace local_playback;
+        std::unique_lock lock(mutex);
+        while(!stop){
+            recordWake.wait(lock,[this]{return stop||recordUntil;});
+            const auto token=generation;
+            while(!stop&&generation==token&&GetTickCount64()<recordUntil){
+                const auto command=std::exchange(transport,std::nullopt);
+                lock.unlock();
+                if(command)platform::windows::InvokeBrim(*command);
+                OptionalMedia next;
+                try{next=ReadBrimTrack();}catch(...){}
+                lock.lock();
+                if(stop||generation!=token)break;
+                const auto now=GetTickCount64();
+                if(next){
+                    logTrack=std::move(next);logAt=now;
+                }else if(logTrack&&(now-logAt>Expiry||PlayerImage(static_cast<DWORD>(logTrack->session)).empty())){
+                    logTrack.reset();
+                }
+                // The local clock extrapolates a playing record. During games,
+                // sample it once a second and look for an absent player less often.
+                const auto delay=command?120:game?(logTrack?1000:2500):
+                    logTrack?(logTrack->playing?ActiveDelay:600):logAt?QuietDelay:240;
+                if(!logAt)logAt=now;
+                recordWake.wait_for(lock,std::chrono::milliseconds(delay),[&]{return stop||generation!=token||transport.has_value();});
+            }
+            if(generation==token){recordUntil=0;logTrack.reset();transport.reset();logAt=0;}
+            lock.unlock();
+            platform::windows::InvokeBrim({{"op","stop"}});
+            lock.lock();
+        }
+        recordDone=true;
+        wake.notify_all();
+    }
     std::optional<local_playback::Intent> action;
     HWND lastWindow=nullptr;
     ULONGLONG inhibitUntil=0;
@@ -886,8 +995,9 @@ struct NeteaseLocalPlayback::State {
                 lastWindow=sample.window;
                 retry=!followup&&(sample.capture==Capture::TitleOnly||
                        (sample.capture==Capture::Missing&&current.has_value()));
-                due=retry?~ULONGLONG{}:now+(intent?160:!sample.pid?AbsentDelay:
-                    current&&current->playing?ActiveDelay:QuietDelay);
+                due=retry?~ULONGLONG{}:now+(intent?160:
+                    !sample.pid&&!logTrack?AbsentDelay:
+                    (current&&current->playing)||(logTrack&&logTrack->playing)?ActiveDelay:QuietDelay);
             }catch(...){tracker={};due=now+AbsentDelay;}
         }
         reader.reset();
@@ -898,23 +1008,41 @@ struct NeteaseLocalPlayback::State {
 };
 NeteaseLocalPlayback::NeteaseLocalPlayback():state_(std::make_shared<State>()){}
 NeteaseLocalPlayback::~NeteaseLocalPlayback(){
-    if(!worker_.joinable())return;
     std::unique_lock lock(state_->mutex);
-    state_->stop=true;state_->wake.notify_all();
-    const bool finished=state_->wake.wait_for(lock,std::chrono::milliseconds(180),[this]{return state_->done;});
+    state_->stop=true;state_->wake.notify_all();state_->recordWake.notify_all();
+    state_->wake.wait_for(lock,std::chrono::milliseconds(180),[this]{
+        return (!worker_.joinable()||state_->done)&&(!recordWorker_.joinable()||state_->recordDone);
+    });
+    const bool done=state_->done,recordDone=state_->recordDone;
     lock.unlock();
-    if(finished)worker_.join();else worker_.detach();
+    if(worker_.joinable()){if(done)worker_.join();else worker_.detach();}
+    if(recordWorker_.joinable()){if(recordDone)recordWorker_.join();else recordWorker_.detach();}
 }
 void NeteaseLocalPlayback::Clear(){
     std::lock_guard lock(state_->mutex);
-    if(!state_->due&&!state_->requested&&!state_->tracker.previous)return;
+    if(!state_->due&&!state_->requested&&!state_->tracker.previous&&!state_->recordUntil)return;
     ++state_->generation;
-    state_->tracker={};state_->requested=false;state_->due=0;
+    state_->recordUntil=state_->logAt=0;state_->transport.reset();
+    state_->recordWake.notify_one();
+    state_->tracker={};state_->logTrack.reset();state_->requested=false;state_->due=0;
     state_->lastWindow=nullptr;state_->action.reset();state_->inhibitUntil=0;
     if(worker_.joinable()){state_->release=true;state_->wake.notify_one();}
 }
-bool NeteaseLocalPlayback::Control(dynamic_island::Action action,std::uint64_t session,std::string_view id){
+bool NeteaseLocalPlayback::Seek(const dynamic_island::Media& media,double seconds){
+    if(!media.canSeek||!std::isfinite(seconds)||seconds<0||seconds>media.duration)return false;
     std::lock_guard lock(state_->mutex);
+    return state_->QueueTransport(media,"seek",seconds);
+}
+bool NeteaseLocalPlayback::Control(dynamic_island::Action action,const dynamic_island::Media& shown){
+    using dynamic_island::Action;
+    std::lock_guard lock(state_->mutex);
+    if(!shown.neteaseSongId.empty()&&shown.canToggle){
+        if(action==Action::Toggle)return state_->QueueTransport(shown,shown.playing?"pause":"resume");
+        if(action==Action::Previous)return state_->QueueTransport(shown,"previous");
+        if(action==Action::Next)return state_->QueueTransport(shown,"next");
+    }
+    const auto session=shown.session;
+    const auto& id=shown.id;
     const auto now=GetTickCount64();
     if(state_->stop||state_->release||state_->action||!state_->lastWindow||
        !worker_.joinable()||now<state_->inhibitUntil)return false;
@@ -925,9 +1053,21 @@ bool NeteaseLocalPlayback::Control(dynamic_island::Action action,std::uint64_t s
     state_->requested=true;state_->inhibitUntil=now+450;state_->wake.notify_one();
     return true;
 }
-std::optional<dynamic_island::Media> NeteaseLocalPlayback::Snapshot(){
+std::optional<dynamic_island::Media> NeteaseLocalPlayback::Snapshot(bool game){
     std::lock_guard lock(state_->mutex);
+    state_->game=game;
     const auto now=GetTickCount64();
+    if(!recordWorker_.joinable()){
+        try{recordWorker_=std::thread([state=state_]{state->ReadRecords();});}catch(...){}
+    }
+    const bool starting=!state_->recordUntil;
+    state_->recordUntil=now+3500;
+    if(starting)state_->recordWake.notify_one();
+    // A current playback record already supplies the lyric clock. Avoid
+    // traversing a second application's UI tree while it is behind the game.
+    if(game&&state_->logTrack&&state_->logTrack->playing&&state_->logTrack->positionKnown&&
+       now-state_->logAt<=local_playback::Expiry)
+        return local_playback::Combine({},state_->logTrack,now-state_->logAt);
     if(now>=state_->due){
         if(!worker_.joinable()){
             try{worker_=std::thread([state=state_]{state->Run();});}
@@ -937,6 +1077,6 @@ std::optional<dynamic_island::Media> NeteaseLocalPlayback::Snapshot(){
         state_->due=~ULONGLONG{};
         state_->wake.notify_one();
     }
-    return state_->tracker.Get(now);
+    return local_playback::Combine(state_->tracker.Get(now),state_->logTrack,now-state_->logAt);
 }
 } // namespace lume::shell

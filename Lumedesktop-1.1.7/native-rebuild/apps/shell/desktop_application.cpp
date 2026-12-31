@@ -35,6 +35,7 @@
 #include "platform/windows/diagnostics/runtime_log.h"
 #include "apps/shell/island_adapter.h"
 #include "apps/shell/island_media_adapter.h"
+#include "platform/windows/dynamic_island/system_media_filter.h"
 #include "apps/shell/material_capture_permission.h"
 #include "apps/shell/material_capture_permission_session.h"
 #include "apps/shell/todo_board.h"
@@ -312,7 +313,7 @@ struct DesktopApplication::State {
         if(exiting||!media.available)return std::nullopt;
         auto updated=systemMedia.SetPlaying(media.session,media.id,playing);
         if(!updated)return std::nullopt;
-        if(islandLyrics.Enabled()&&platform::windows::SystemMediaSession::IsNetease(updated->app))AttachIslandLyrics(*updated);
+        if(islandLyrics.Enabled())AttachIslandLyrics(*updated);
         FeedMusicWidgets(BuiltInMusicEnabled()?music.Snapshot():music::MusicSnapshot{});
         Wake();
         return updated;
@@ -332,6 +333,7 @@ struct DesktopApplication::State {
             musicCommands.push_back(command);Wake();
         };
         if(!options.verification) {
+            value.batterySnapshot=platform::windows::ReadIslandBatterySnapshot;
             // One shared UI timer owns both shell snapshots and caption updates.
             // A second island poll could overwrite an in-flight local line.
             value.externalControl=[this](dynamic_island::Action action){systemMedia.Control(action);};
@@ -339,7 +341,7 @@ struct DesktopApplication::State {
                 if(exiting||!media.available)return;
                 using dynamic_island::Action;
                 if(media.app=="LumaDesk:caption"){
-                    localPlayback.Control(action,media.session,media.id);
+                    localPlayback.Control(action,media);
                 }else if(action==Action::CycleRepeat&&media.canRepeat){
                     systemMedia.Repeat(media.session,media.id,(media.repeatMode+1)%3);
                 }else if(action==Action::Previous||action==Action::Next){
@@ -347,8 +349,9 @@ struct DesktopApplication::State {
                 }
             };
             value.seek=[this](const dynamic_island::Media& media,double seconds){
-                if(!exiting&&media.available&&media.canSeek&&!media.estimatedPosition)
-                    systemMedia.Seek(media.session,media.id,seconds);
+                if(exiting||!media.available||!media.canSeek)return;
+                if(media.app=="LumaDesk:caption")localPlayback.Seek(media,seconds);
+                else if(!media.estimatedPosition)systemMedia.Seek(media.session,media.id,seconds);
             };
             value.externalRequestPlaying=[this](const dynamic_island::Media& media,bool playing){
                 return RequestExternalPlaying(media,playing);
@@ -833,28 +836,37 @@ struct DesktopApplication::State {
     std::wstring LyricState(std::string_view error={})const{
         return islandLyrics.State(error);
     }
-    void AttachIslandLyrics(dynamic_island::Media& media){
+    bool AttachIslandLyrics(dynamic_island::Media& media){
+        const bool netease=media.app=="LumaDesk:caption"||SystemMediaSession::IsNetease(media.app);
+        if(!netease&&!system_media::LyricPlayer(Wide(media.app)))return false;
         if(media.id!=captionKey||media.artist!=captionArtist||media.title!=captionTitle){
             visibleLyrics.Clear();localLyrics.Clear();onlineLyrics.Clear();captionClock.Clear();
             captionKey=media.id;captionTitle=media.title;captionArtist=media.artist;
         }
         islandLyrics.Style(media);
         auto cues=localLyrics.Lookup(media);
-        const char* state=cues?"local":media.positionKnown?"waiting":"timing";
+        media.localLyricsMissing=!cues&&!localLyrics.Pending()&&!islandLyrics.Online();
+        const char* state=cues?"local":media.localLyricsMissing?"nomatch":media.positionKnown?"waiting":"timing";
         if(!cues&&islandLyrics.Online()&&!localLyrics.Pending()){
             state=onlineLyrics.Apply(media);
             cues=onlineLyrics.Matched();
             if(media.duration<=0&&cues)media.duration=onlineLyrics.Duration();
-        }else onlineLyrics.Clear();
+        }else onlineLyrics.Clear(islandLyrics.Online());
         std::wstring caption;
-        if(islandLyrics.LocalPlayer()&&(!media.positionKnown||!cues)){
+        if(netease&&islandLyrics.LocalPlayer()&&(!media.positionKnown||!cues)){
             if(auto line=visibleLyrics.Snapshot())caption=std::move(*line);
         }else visibleLyrics.Clear();
+        // Fresh log samples are valid clock anchors. Preserve the approximation
+        // marker for display without treating them as old extrapolated captions.
+        const bool fromLog=media.estimatedPosition&&!media.neteaseSongId.empty();
+        if(fromLog)media.estimatedPosition=false;
         captionClock.Apply(media,std::move(cues),std::move(caption),GetTickCount64());
+        if(fromLog&&media.positionKnown)media.estimatedPosition=true;
         if(!media.liveLyric.empty())Source("live");
         else if(media.estimatedPosition&&media.lyrics)Source(state==std::string_view("local")?"local":"online");
         else if(media.untimedPreview)Source("timing");
         else Source(state);
+        return true;
     }
     void FeedIslandLyrics(){
         if(options.verification||exiting||!dynamicIsland.Running())return;
@@ -863,21 +875,34 @@ struct DesktopApplication::State {
             Source("preview");fastLyrics=true;
             dynamicIsland.UpdateExternal(std::move(*demo));return;
         }
-        // Only opted-in, identified NetEase playback may request text. Keep ordinary
-        // media controls tied to the actual Windows playback session.
+        // Keep controls on the actual Windows session. Only identified players
+        // can use the opted-in catalogue, never arbitrary browser/video titles.
         auto media=systemMedia.Snapshot();
         fastLyrics=false;
         const bool systemNcm=media&&media->available&&platform::windows::SystemMediaSession::IsNetease(media->app);
         // Track discovery and local transport do not depend on caption display.
-        // A complete system timeline does not need a second polling source.
-        if(islandLyrics.LocalPlayer()&&(!systemNcm||!media->positionKnown||media->title.empty())){
-            auto local=localPlayback.Snapshot();
+        // Even a complete SMTC timeline can lack the exact NetEase song ID.
+        if(islandLyrics.LocalPlayer()){
+            auto local=localPlayback.Snapshot(appliedGameIdle);
             if(local&&local->available){
                 if(systemNcm&&!media->title.empty()){
-                    if(local->title==media->title&&(local->artist.empty()||media->artist.empty()||local->artist==media->artist)){
+                    const bool same=local->title==media->title&&
+                        (local->artist.empty()||media->artist.empty()||local->artist==media->artist);
+                    const bool advancing=local->playing&&!local->neteaseSongId.empty()&&!media->playing;
+                    const bool preferLocal=same&&local->canToggle&&local->canSeek&&
+                        (!media->canSeek||!media->canPrevious||!media->canToggle||!media->canNext||advancing);
+                    if(preferLocal){
+                        local->artwork=std::move(media->artwork);
+                        media=std::move(local);
+                    }else if(advancing&&!same)media=std::move(local);
+                    else if(same){
+                        if(advancing)media->playing=true;
                         if(media->artist.empty())media->artist=local->artist;
-                        if(local->positionKnown&&!media->positionKnown){
+                        media->neteaseSongId=local->neteaseSongId;
+                        media->neteaseCover=local->neteaseCover;
+                        if(local->positionKnown&&(!media->positionKnown||advancing)){
                             media->positionKnown=true;media->position=local->position;
+                            media->estimatedPosition=local->estimatedPosition;
                             if(local->duration>0)media->duration=local->duration;
                         }
                     }
@@ -885,8 +910,7 @@ struct DesktopApplication::State {
             }
         }else localPlayback.Clear();
         if(islandLyrics.Enabled()){
-            if(media&&media->available&&(media->app=="LumaDesk:caption"||systemNcm)){
-                AttachIslandLyrics(*media);
+            if(media&&media->available&&AttachIslandLyrics(*media)){
                 fastLyrics=media->playing;
             }else{
                 if(!captionKey.empty()){localLyrics.Clear();visibleLyrics.Clear();onlineLyrics.Clear();captionClock.Clear();captionKey.clear();captionArtist.clear();captionTitle.clear();}
@@ -900,6 +924,21 @@ struct DesktopApplication::State {
                 }else{visibleLyrics.Clear();Source("waiting");}
             }
         }else Source("off");
+        if(media&&media->available&&islandLyrics.Online())onlineLyrics.ApplyCover(*media);
+        if(media&&media->available){
+            // Only transitions, never metadata, lyric text, artwork URLs or IDs.
+            const unsigned summary=(media->playing?1u:0u)|(media->positionKnown?2u:0u)|
+                (!media->neteaseSongId.empty()?4u:0u)|(!media->artwork.empty()?8u:0u)|(media->lyrics?16u:0u);
+            if(lastMediaState!=summary){
+                lastMediaState=summary;
+                platform::windows::diag::Log("island-media",std::string("record=")+(summary&4?"yes":"no")+
+                    " playing="+(summary&1?"yes":"no")+" timeline="+(summary&2?"yes":"no")+
+                    " cover="+(summary&8?"yes":"no")+" timedLyrics="+(summary&16?"yes":"no"));
+            }
+        }else if(lastMediaState!=~0u){
+            lastMediaState=~0u;
+            platform::windows::diag::Log("island-media","available=no");
+        }
         dynamicIsland.UpdateExternal(media?std::move(*media):dynamic_island::Media{});
     }
     bool OpenLyricsDirectory() {
@@ -945,7 +984,13 @@ struct DesktopApplication::State {
         if(!island){
             islandLyrics.StopPreview();DropIslandSources();Source("off",false);
         }
-        const UINT period=exiting||(!island&&!MusicWidgetOnDesktop())?0u:(fastLyrics?400u:1000u);
+        // Only a visible island or explicitly enabled fullscreen captions
+        // need a playback lease during a game. Inactive workers then park.
+        UINT period=0;
+        if(appliedGameIdle){
+            if(island&&(!dynamicIsland.HideFullscreen()||islandLyrics.Fullscreen()))
+                period=fastLyrics?800u:2000u;
+        }else if(!exiting&&(island||MusicWidgetOnDesktop()))period=fastLyrics?400u:1000u;
         if(externalMusicTimer&&externalMusicPeriod==period)return;
         if(externalMusicTimer){KillTimer(nullptr,externalMusicTimer);externalMusicTimer=0;}
         externalMusicPeriod=period;
@@ -1243,6 +1288,9 @@ struct DesktopApplication::State {
         if (!exiting && appliedGameIdle!=desiredGameIdle) {
             appliedGameIdle=desiredGameIdle;
             dock.SetGameIdle(appliedGameIdle);
+            SyncExternalMusicTimer();
+            if(appliedGameIdle&&!externalMusicTimer)DropIslandSources();
+            if(!appliedGameIdle)FeedIslandLyrics();
         }
         if (!exiting) window.SetGameCovered(managerCovered);
         DrainMaterialCapturePermission();
@@ -1387,8 +1435,8 @@ struct DesktopApplication::State {
         if(!options.verification) {
             SetGamePreferences(applicationSettings.Preferences());
             window_layer::balancedPolicy=[this](const auto& context){return ObserveGame(context);};
-            // Screen selection overlays can cover a full display. Keep visual
-            // suppression disabled while resource balancing still runs.
+            // Leave capture overlays alone. The balanced policy parks components
+            // for opaque foreground games independently of blanket suppression.
             desktopLevel.Start(instance, false);
         }
         lume::platform::windows::window_layer::observer=[](HWND window, auto kind, bool hidden){
@@ -1408,7 +1456,7 @@ struct DesktopApplication::State {
             wchar_t resume[16]{};
             const auto size=GetEnvironmentVariableW(L"LUMADESK_RESUME_ACTIVE_LINK",resume,ARRAYSIZE(resume));
             if(size)SetEnvironmentVariableW(L"LUMADESK_RESUME_ACTIVE_LINK",nullptr);
-            if(size==8&&std::wstring_view(resume)==L"1.1.7.17"){
+            if(size==8&&std::wstring_view(resume)==L"1.1.7.20"){
                 (void)link.HandleMessage(LR"({"version":1,"scope":"link","action":"enable"})");
                 RefreshIslandLink();
             }
@@ -1488,6 +1536,7 @@ struct DesktopApplication::State {
     ExternalLyrics onlineLyrics;
     CaptionClock captionClock;
     const std::string lyricsDirectory;
+    unsigned lastMediaState=~0u;
     NeteaseLocalLyrics localLyrics;
     NeteaseVisibleLyrics visibleLyrics;
     NeteaseLocalPlayback localPlayback;

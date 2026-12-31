@@ -75,8 +75,13 @@ std::string RequestCover(const std::string& url,const music::auth::Cancelled& ca
         if(stopped()||response.status!=200||!response.location.empty())return {};
         auto mime=response.contentType.substr(0,response.contentType.find(';'));
         for(auto& c:mime)if(c>='A'&&c<='Z')c=static_cast<char>(c+32);
-        const bool png=mime=="image/png";
-        if((!png&&mime!="image/jpeg")||!ValidCover(response.body,png)||stopped())return {};
+        // NetEase's thumbnail service sometimes labels a PNG as image/jpg.
+        // Trust only a permitted image response, then verify its actual format
+        // with the pinned WIC decoder and emit the matching data URI.
+        if(mime!="image/png"&&mime!="image/jpeg"&&mime!="image/jpg")return {};
+        const bool png=response.body.compare(0,8,"\x89PNG\r\n\x1a\n",8)==0;
+        if(!ValidCover(response.body,png)||stopped())return {};
+        mime=png?"image/png":"image/jpeg";
         DWORD count=0;
         const auto n=static_cast<DWORD>(response.body.size());
         const auto* bytes=reinterpret_cast<const BYTE*>(response.body.data());
@@ -149,14 +154,42 @@ music::LocalLyricsResult Merge(music::LocalLyricsResult parsed){
     if(!found||!music::ValidateLyrics(lines))return {};
     return parsed;
 }
+// BrimDeck.Core/Lyrics.cs, ParseYrc and FindNeteaseId (Apache-2.0).
+// Some word-timed replies also contain plain, timestamped rows. Keep those
+// rows between the words, with YRC taking precedence at the same timestamp.
+music::LocalLyricsResult WordTimed(const std::string& raw,double duration){
+    auto timed=music::ParseTimedLyrics(music::LyricFormat::Yrc,raw,{},duration);
+    if(!timed.error.empty())return {};
+    if(raw.find(':')!=raw.npos){
+        auto plain=music::ParseLrc(raw,duration);
+        auto& rows=timed.lines;
+        const auto count=rows.size();
+        for(auto& line:plain.lines){
+            const auto end=rows.begin()+static_cast<std::ptrdiff_t>(count);
+            const auto next=std::lower_bound(rows.begin(),end,line.startTime,
+                [](const auto& row,double time){return row.startTime<time;});
+            if(next!=end){
+                if(next->startTime==line.startTime)continue;
+                line.endTime=std::min(line.endTime,next->startTime);
+                if(!line.words.empty()&&line.words.back().endTime>line.endTime)line.words.clear();
+            }
+            if(rows.size()>=music::kLyricsMaxLines)return {};
+            rows.push_back(std::move(line));
+        }
+        if(rows.size()>count)std::inplace_merge(rows.begin(),rows.begin()+static_cast<std::ptrdiff_t>(count),
+            rows.end(),[](const auto& a,const auto& b){return a.startTime<b.startTime;});
+    }
+    return Merge(std::move(timed));
+}
 }
 music::LocalLyricsResult Parse(const Json& data,double duration){
     if(!data.is_object()||!std::isfinite(duration)||duration<0)return {};
     if(data.contains("code")&&data["code"]!=200&&data["code"]!="200")return {};
     for(auto field:{"nolyric","uncollected","pureMusic"})if(data.contains(field)&&data[field]==true)return {};
-    auto yrc=LyricText(data,"yrc");
-    if(!yrc.empty()){
-        auto result=Merge(music::ParseTimedLyrics(music::LyricFormat::Yrc,yrc,{},duration));
+    for(auto field:{"yrc","klyric"}){
+        const auto text=LyricText(data,field);
+        if(text.empty())continue;
+        auto result=WordTimed(text,duration);
         if(!result.lines.empty())return result;
     }
     return Merge(music::ParseLrc(LyricText(data,"lrc"),duration));

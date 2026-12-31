@@ -3,7 +3,7 @@ from pathlib import Path
 from zipfile import ZipFile, ZIP_DEFLATED
 import argparse, configparser, hashlib, os, re
 base = Path(__file__).resolve().parent
-ver = '1.1.7.17'
+ver = '1.1.7.20'
 title = 'Lens'
 stage = base / ('export-' + ver)
 glass_mods = {

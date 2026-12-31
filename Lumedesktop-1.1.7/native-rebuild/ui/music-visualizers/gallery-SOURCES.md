@@ -48,10 +48,9 @@ Read-only reference: `H:/refactor/history/lume1.0.1/third_party/folia-major/upst
 
 The fixed custom media takes precedence over track artwork exactly as in the old
 default Gallery. Backdrop, picture sleeve and record use the same relative
-`assets/music/forest.webp` URL. The asset is supplied by the main task's
-`tools/extract-music-reference.mjs`; this renderer never reads shell wallpaper.
-The original image SHA-256 is
-`d99625b4717b80a35a2cc9dab51f2460ce44bed500baee65e5961152379fbfc3`.
+`assets/music/forest.webp` URL. Lens generates this scene with
+[`render-lens-art.py`](../../tools/render-lens-art.py) using NumPy and Pillow.
+The renderer never reads shell wallpaper.
 
 ## Preserved Behavior And Adaptations
 

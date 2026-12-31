@@ -143,6 +143,18 @@ void DigitalClockRegression() {
     Check(window.Configure(clock::Style::Welfare,{}) && window.Start(),"start existing minute clock");
     Check(window.Configure(clock::Style::Simple,{}),"switch running minute clock to style four");
     Check(PumpClockTicks(window.Handle(),1200)>=1,"style four re-arms a running minute timer for seconds");
+    window_layer::Context cover;
+    cover.foreignForeground=true;
+    GetWindowRect(window.Handle(),&cover.foregroundBounds);
+    window_layer::contextReader=[&]{return cover;};
+    window_layer::Start();
+    PumpClockTicks(window.Handle(),40);
+    Check(PumpClockTicks(window.Handle(),1150)==0,"covered clock stops its refresh timer");
+    ++cover.foregroundBounds.left;
+    window_layer::Refresh();
+    Check(PumpClockTicks(window.Handle(),1200)>=1,"partially exposed clock resumes its timer");
+    window_layer::Stop();
+    window_layer::contextReader={};
     window.Suspend();
     Check(window.Configure(clock::Style::LargeDate,{}) && PumpClockTicks(window.Handle(),1100)==0,
           "style switch while suspended does not start a timer");
@@ -183,8 +195,10 @@ void ClockResizeRegression() {
     using namespace lume;
     using namespace lume::platform::windows;
     clock::Appearance appearance;
-    appearance.x=GetSystemMetrics(SM_XVIRTUALSCREEN)+100;
-    appearance.y=GetSystemMetrics(SM_YVIRTUALSCREEN)+100;
+    // Keep the drag away from the desktop snap zone at high DPI.
+    const int insetPx=MulDiv(150,GetDpiForSystem(),96);
+    appearance.x=GetSystemMetrics(SM_XVIRTUALSCREEN)+insetPx;
+    appearance.y=GetSystemMetrics(SM_YVIRTUALSCREEN)+insetPx;
     auto style=clock::Style::DigitalCard;
     unsigned saves=0;
     NativeClockWindow* clockWindow=nullptr;
@@ -562,11 +576,11 @@ int RunTests(int argc,char** argv) {
     }
     SYSTEMTIME time{2026,9,4,24,15,6,0,0};
     ClockRenderer renderer;
-    Check(renderer.Initialize(), "private original fonts must load");
+    Check(renderer.Initialize(), "system font renderer initializes without bundled fonts");
     for (clock::Style style : {clock::Style::Welfare,clock::Style::Mond,clock::Style::InsideDream}) {
       ClockBitmap bitmap;
-      Check(renderer.Render(style, clock::Appearance{},time,96,bitmap), "all original TTF/OTF faces render");
-      Check(bitmap.width==400&&bitmap.height==190,"original text clock styles share a 400x190 strip at 100 percent");
+      Check(renderer.Render(style, clock::Appearance{},time,96,bitmap), "all three minute clocks render with system fonts");
+      Check(bitmap.width==400&&bitmap.height==190,"minute clock styles share a 400x190 strip at 100 percent");
       std::size_t ink = 0, transparent = 0;
       for (auto pixel : bitmap.pixels) { if (pixel >> 24) ++ink; else ++transparent; }
       Check(ink > 500 && transparent > ink, "layered bitmap has text and transparent background");

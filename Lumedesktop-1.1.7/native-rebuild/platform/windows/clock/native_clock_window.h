@@ -39,7 +39,7 @@ public:
 
 private:
     static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
-    bool Paint();
+    bool Paint(bool placement=false);
     void ArmRefreshTimer();
     void ShowMenu(POINT position);
     void Dispatch(clock::Action action);

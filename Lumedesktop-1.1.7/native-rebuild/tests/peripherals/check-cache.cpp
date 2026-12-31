@@ -1,5 +1,5 @@
 // In-memory regression harness. Compile this single translation unit, never
-// hid.cpp or the real receiver reader. The real cache and both protocol
+// hid.cpp or the real receiver reader. The real cache and all three protocol
 // parsers run against fabricated reports with no Windows device handles.
 #include "platform/windows/control_center/peripheral_power.h"
 #include "vendor/wireless-battery/src/drivers/drivers.h"
@@ -22,6 +22,8 @@ std::atomic<unsigned> inventories{0}, mouseRequests{0}, keyRequests{0};
 HidInventory inventory;
 bool hasReport = true, asleep = false, silent = false, charging = false;
 int mouseLevel = 83, keyLevel = 61;
+enum class Reply { Valid, BadChecksum, Echo, WrongId, WrongCommand, Short };
+Reply vgnReply=Reply::Valid;
 
 [[noreturn]] void fail(int line, const char* condition) {
     std::fprintf(stderr, "FAIL check-cache.cpp:%d %s\n", line, condition);
@@ -48,6 +50,12 @@ HidColl keyboard() {
     c.caps.InputReportByteLength = c.caps.OutputReportByteLength = 20;
     return c;
 }
+HidColl vgn() {
+    auto c=keyboard();
+    c.path=L"fixture-vgn"; c.product=L"VGN DragonFly F2 Ultra+"; c.pid=0xfb49;
+    c.caps.InputReportByteLength=c.caps.OutputReportByteLength=17;
+    return c;
+}
 unsigned requests() { return mouseRequests.load() + keyRequests.load(); }
 BYTE sum(const std::vector<BYTE>& frame) {
     unsigned result = 0;
@@ -71,11 +79,11 @@ int Clamp100(int value) { return std::clamp(value, 0, 100); }
 
 bool HidDev::OpenFeatureOnly(const HidColl& c) { c_ = c; return true; }
 bool HidDev::HasInputOutputReport(BYTE id) const {
-    REQUIRE(c_.vid == 0x3554 && c_.pid == 0xfa09 && id == 0x13);
+    REQUIRE(c_.vid==0x3554 && ((c_.pid==0xfa09 && id==0x13)||(c_.pid==0xfb49 && id==8)));
     return fake::hasReport;
 }
 bool HidDev::Open(const HidColl& c) {
-    REQUIRE(c.vid == 0x3554 && c.pid == 0xfa09 && fake::hasReport);
+    REQUIRE(c.vid == 0x3554 && (c.pid == 0xfa09 || c.pid == 0xfb49) && fake::hasReport);
     c_ = c;
     return true;
 }
@@ -107,6 +115,28 @@ bool HidDev::Write(const std::vector<BYTE>& frame, int) {
     ++fake::keyRequests;
     return true;
 }
+int HidDev::WriteAndRead(const std::vector<BYTE>& frame, std::vector<BYTE>& out, int timeoutMs, bool*) {
+    REQUIRE(c_.vid==0x3554 && c_.pid==0xfb49 && c_.iface==1 && c_.product==fake::vgn().product);
+    REQUIRE(c_.page()==0xff02 && c_.usage()==2 && c_.inLen()==17 && c_.outLen()==17 && !c_.featLen());
+    REQUIRE(timeoutMs>0 && frame.size()==17 && frame[0]==8 && frame[1]==4 && frame.back()==0x49);
+    REQUIRE(std::all_of(frame.begin()+2,frame.end()-1,[](BYTE b){return b==0;}));
+    ++fake::mouseRequests;
+    if(fake::silent)return -1;
+    out=frame;
+    using R=fake::Reply;
+    if(fake::vgnReply==R::Echo)return 17;
+    if(fake::vgnReply==R::WrongId)out[0]=9;
+    if(fake::vgnReply==R::WrongCommand)out[1]=3;
+    out[6]=static_cast<BYTE>(fake::mouseLevel);
+    out[7]=fake::charging?1:0;
+    out[8]=0x0e;out[9]=0x10;
+    unsigned check=85;
+    for(unsigned i=0;i<16;++i)check-=out[i];
+    out.back()=static_cast<BYTE>(check);
+    if(fake::vgnReply==R::BadChecksum)out.back()^=1;
+    if(fake::vgnReply==R::Short)out.pop_back();
+    return static_cast<int>(out.size());
+}
 int HidDev::Read(std::vector<BYTE>& out, int timeoutMs) {
     REQUIRE(timeoutMs > 0);
     if (fake::silent) {
@@ -127,6 +157,7 @@ int HidDev::Read(std::vector<BYTE>& out, int timeoutMs) {
 #define Sleep(ms) ((void)fake::now.fetch_add(static_cast<ULONGLONG>(ms)))
 #include "vendor/wireless-battery/src/drivers/mchose.cpp"
 #include "vendor/wireless-battery/src/drivers/aula.cpp"
+#include "vendor/wireless-battery/src/drivers/vgn_client.cpp"
 #include "platform/windows/control_center/peripheral_power.cpp"
 #undef Sleep
 #undef GetTickCount64
@@ -240,7 +271,45 @@ int main() {
     fake::inventory.colls = {m, k};
     state = refresh();
     REQUIRE(state.mouse.lastLevel == -1 && state.keyboard.lastLevel == -1);
-    std::printf("PASS replacement receiver cannot inherit history. %u simulated scans, no HID backend.\n",
+    std::puts("PASS replacement receiver cannot inherit history");
+
+    auto vgn=fake::vgn();
+    fake::asleep=fake::silent=false;
+    fake::mouseLevel=30;
+    fake::inventory.colls={fake::mouse(),vgn,fake::keyboard()};
+    const auto before=fake::mouseRequests.load();
+    state=refresh();
+    REQUIRE(state.mouse.state==State::Ready && state.mouse.percent==30 && state.mouse.name==vgn.product);
+    REQUIRE(fake::mouseRequests==before+1 && state.keyboard.percent==100);
+    fake::inventory.colls={vgn};
+    fake::charging=true;fake::mouseLevel=0;
+    state=refresh();
+    REQUIRE(state.mouse.state==State::Charging && state.mouse.percent==0);
+    fake::charging=false;fake::mouseLevel=100;
+    REQUIRE(refresh().mouse.percent==100);
+    using R=fake::Reply;
+    for(auto reply:{R::BadChecksum,R::Echo,R::WrongId,R::WrongCommand,R::Short}){
+        fake::vgnReply=reply;
+        state=refresh();
+        REQUIRE(state.mouse.state==State::NoReply && state.mouse.percent==-1 && state.mouse.lastLevel==100);
+    }
+    fake::vgnReply=R::Valid;fake::mouseLevel=101;
+    REQUIRE(refresh().mouse.percent==-1);
+    fake::silent=true;
+    REQUIRE(refresh().mouse.state==State::NoReply);
+    std::puts("PASS VGN F2 Ultra+ selected, charging and invalid battery replies");
+    fake::hasReport=false;
+    rejected({vgn},State::InUse,State::Missing);
+    fake::hasReport=true;
+    vgn.caps.UsagePage=1;
+    rejected({vgn},State::InUse,State::Missing);
+    vgn=fake::vgn();vgn.caps.OutputReportByteLength=16;
+    rejected({vgn},State::InUse,State::Missing);
+    vgn=fake::vgn();vgn.product=L"VGN USB Receiver";
+    rejected({vgn},State::InUse,State::Missing);
+    vgn=fake::vgn();vgn.path=L"fixture-vgn-2";
+    rejected({vgn,fake::vgn()},State::Ambiguous,State::Missing);
+    std::printf("PASS rejected mismatched/duplicate VGN descriptors. %u simulated scans, no HID backend.\n",
                 fake::inventories.load());
     return 0;
 }

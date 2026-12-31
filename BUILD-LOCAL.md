@@ -1,6 +1,6 @@
 # Lens构建说明
 
-## 1.1.7.17 构建前检查
+## 1.1.7.20 构建前检查
 
 以下命令均以源码根目录为起点。先准备手机互联组件并核验系统玻璃便携目录，再执行桌面端的 CMake 配置和编译。最终整理发行目录时使用全新的输出文件夹，不能使用已经运行过的便携副本，以免混入个人配置、日志或缓存。
 
@@ -12,7 +12,7 @@
 
 Lume 客户端来自 https://github.com/HloongDev/Lumedesktop/tree/v1.1.7 。本地改动包括桌面美化首页的两个独立开关、Dock 中键关闭、MiFi 液态玻璃桌面组件、四个管理入口、独立设置目录、移除 Lume 账号和应用更新服务。上游修订见 Lumedesktop-1.1.7/SOURCE-REVISION.txt。客户端原始许可保留。
 
-使用 Visual Studio 2022 x64 开发者控制台，按 Lumedesktop-1.1.7/BUILDING.md 准备 MSVC、Windows SDK、CMake 和 Ninja。进入 Lumedesktop-1.1.7/native-rebuild 并执行
+使用 Visual Studio 2022 x64 开发者控制台，按 Lumedesktop-1.1.7/BUILDING.md 准备 MSVC、Windows SDK、CMake 和 Ninja。构建 Brim 模块还需 .NET 10 SDK x64，请确保命令行可以运行 `dotnet`。进入 Lumedesktop-1.1.7/native-rebuild 并执行
 
 ```powershell
 cmake --preset windows-release -DBUILD_TESTING=OFF -DLUME_NOTIFICATION_IDENTITY=OFF
@@ -40,7 +40,7 @@ simulation/link-host/run.ps1、simulation/island-link/run.ps1、simulation/drop-
 
 ## 外接屏识别和主页背景
 
-主程序和离线安装器版本为 1.1.7.17，随包的 WiFi.exe 沿用 1.1.7.14。DXVA2 成功枚举的首个物理显示器句柄可能为零。本版通过实际读取到的亮度和量程判断设备可用性，并保留亮度为 0% 的有效屏幕。新增的模拟用例覆盖零句柄、两种亮度接口和断开后的写入保护。内置屏和外接屏各自显示滑块。仅在检测到至少两台可调外接屏时提供外屏联动。主页背景透明度由通用设置调整，范围 0% 至 100%。默认值 0% 保留原有压暗，100% 仅显示主题底色。
+主程序和离线安装器版本为 1.1.7.20，随包的 WiFi.exe 沿用 1.1.7.14。DXVA2 成功枚举的首个物理显示器句柄可能为零。本版通过实际读取到的亮度和量程判断设备可用性，并保留亮度为 0% 的有效屏幕。新增的模拟用例覆盖零句柄、两种亮度接口和断开后的写入保护。内置屏和外接屏各自显示滑块。仅在检测到至少两台可调外接屏时提供外屏联动。主页背景透明度由通用设置调整，范围 0% 至 100%。默认值 0% 保留原有压暗，100% 仅显示主题底色。
 
 构建桌面端后，在源码根目录的 Visual Studio x64 开发者 PowerShell 中运行以下模拟检查。主页设置测试需安装 Node.js、Playwright 和 Microsoft Edge。
 
@@ -71,9 +71,14 @@ simulation/manager-memory/build.ps1 和 run.py 在离屏测试窗口使用独立
 
 ```powershell
 $out = (Get-Location).Path
-.\package-local.ps1 -OutputRoot "$out\export-1.1.7.17"
+$widget = "$out\Lumedesktop-1.1.7\native-rebuild\platform\windows\widget_ui"
+$notices = "$out\export-1.1.7.20\notices"
+New-Item -ItemType Directory -Path $notices -Force | Out-Null
+Copy-Item -LiteralPath "$widget\LICENSE" -Destination "$notices\WidgetUI-LICENSE.txt"
+Copy-Item -LiteralPath "$widget\SOURCES.md" -Destination "$notices\WidgetUI-SOURCES.md"
+.\package-local.ps1 -ExistingLume $notices -OutputRoot "$out\export-1.1.7.20"
 py -3.12 .\make-release.py app --out "$out\release"
-.\installer\build.ps1 -Package "$out\release\Lens-1.1.7.17-Windows-x64.zip" -Output "$out\release\Lens-1.1.7.17-安装包.exe"
+.\installer\build.ps1 -Package "$out\release\Lens-1.1.7.20-Windows-x64.zip" -Output "$out\release\Lens-1.1.7.20-Setup-x64.exe"
 py -3.12 .\make-release.py source --out "$out\release"
 ```
 
@@ -93,7 +98,7 @@ WiFi 小窗和控制中心使用玻璃作用域 16、17。simulation/test-appear
 
 ## 1.1.7.2 设备电量和短信用例
 
-Windows 版直接链接 vendor/wireless-battery 下的 HID、MCHOSE 和 AULA 代码。详见该目录的 SOURCES.md。控制中心的后台读取、缓存和视图在 platform/windows/control_center 中。只有打开原生控制中心才会发起设备电量查询。真实键鼠查询使用指定的厂商管理接口，未使用全设备自动探测。
+Windows 版直接链接 vendor/wireless-battery 下的 HID、VGN、MCHOSE 和 AULA 代码。详见该目录的 SOURCES.md。控制中心的后台读取、缓存和视图在 platform/windows/control_center 中。控制中心和展开的灵动岛性能组件共用外设电量缓存。真实键鼠查询使用指定的厂商管理接口，未使用全设备自动探测。
 
 可在已配好 MSVC 的 PowerShell 中运行 native-rebuild/tests/peripherals/check-cache.ps1、render-control.ps1 与 simulation/render-card.ps1 复现离屏模拟。render-control.ps1 默认使用模拟电量，显式加 -Battery 后才通过产品代码查询匹配的实物接收器。短信模拟不连接路由器。
 
@@ -109,12 +114,20 @@ Windows 版直接链接 vendor/wireless-battery 下的 HID、MCHOSE 和 AULA 代
 
 构建后运行 simulation/reset-radar 下的 parse.ps1、schedule.ps1、island.ps1。测试使用模拟内容及隔离窗口，不需要用户账号。
 
-## 1.1.7.17 回归
+## 歌词回归测试
 
 在线歌词移植自 ypm-plugin-netease 的文本子集。源码、适配说明和许可分别位于 apps/shell/ypm_netease.cpp、licenses/ypm-netease-SOURCES.md 和 licenses/ypm-netease-LICENSE.txt。使用 simulation/online-lyrics/lookup.ps1 及 simulation/lyrics-island/settings.ps1 验证模拟接口与偏好设置。歌词界面在构建后运行 node simulation/lyrics-island/ui.cjs --built。
 
-通知隔离回归使用 simulation/message-popup/receiver.ps1、history.ps1 和 banner.ps1。磁贴使用 simulation/tile-snap/run.ps1、window.ps1 和 check-entries.ps1。上述测试使用本地合成输入，不需要用户的聊天内容或歌曲。
+通知隔离回归使用 simulation/message-popup/receiver.ps1、history.ps1、banner.ps1 和 columns.ps1。用 simulation/message-popup/codex.ps1 在临时 CODEX_HOME 中测试任务完成回复、同步和异步提问、会话分组、去重及关闭预览。磁贴使用 simulation/tile-snap/run.ps1、window.ps1 和 check-entries.ps1。上述测试使用本地合成输入，不需要用户的聊天内容或歌曲。
 
-## 1.1.7.17 原生灵动岛验证
+## 原生灵动岛验证
 
 音乐和通知交互的来源及改动见 licenses/BrimDeck-SOURCES.md。完成 Release 编译后，下面的夹具仅使用合成数据。可在项目根目录执行 simulation/player-icon/music-view.ps1 和 simulation/message-popup/columns.ps1 生成离屏预览。simulation/lyrics-island/clock.ps1、simulation/lyrics-island/playback.ps1、simulation/lyrics-probe/media-choice.ps1、simulation/message-popup/receiver.ps1 分别验证时间轴、播放状态、媒体选择和通知解析。进入 native-rebuild 后运行 node --test ui/tests/island-notifications.test.js 验证设置协议。验证界面不需要启动真实客户端或访问私人通知。
+
+### BrimDeck 模块
+
+Brim 模块运行需 .NET 10 Desktop Runtime x64。CMake 在构建 LumeShell 时自动构建 native-rebuild/brim/Lens.Brim.csproj。打包时保留与 Lens.exe 同级的 Brim 目录及其中的 DLL、runtimeconfig 和 deps 文件。运行时通过系统的 hostfxr 加载。没有该运行时时仅提供原生播放器及通知回退路径。
+
+消息接入由 `platform/windows/dynamic_island/notification_receiver.cpp` 负责。Windows 通知监听已获授权时，`brim/Notices/ToastEvents.cs` 可通过 BrimDeck 的推送事件订阅补充常规通知回调。按事件定位单条通知时，需同时核对通知 ID 和应用标识，再读取已开启来源的正文。该路径不读取 Windows 通知数据库，不修改客户端。微信公开会话列表使用单独授权。Codex 本机任务由 `apps/shell/codex_notices.cpp` 处理，不依赖事件订阅和手机互联。
+
+`dynamic_island_session.cpp` 按实际消息条数限制微信、QQ 和 AI 的内存列表。默认各 5 条，取值 1–15。「全部」只做汇总。写入提醒历史时跳过聊天通知，加载时移除旧版遗留的聊天占位记录。验证时可用 `simulation/message-popup/history.ps1` 和 `columns.ps1` 检查留存、分组及显示。

@@ -541,8 +541,15 @@ private:
     static constexpr UINT_PTR SweepTimer = 1, SettleTimer = 2, DesktopTimer = 3, PolicyTimer = 4;
     static constexpr UINT PolicyMessage = WM_APP + 0x7d1;
     static void CALLBACK Location(HWINEVENTHOOK, DWORD, HWND window, LONG object, LONG, DWORD, DWORD) {
-        if (current_ && !current_->policyPending_ && object == OBJID_WINDOW && window == GetForegroundWindow())
-            current_->policyPending_=PostMessageW(current_->window_, PolicyMessage, 0, 0)!=FALSE;
+        if (!current_ || current_->policyPending_ || object != OBJID_WINDOW || window != GetForegroundWindow()) return;
+        // A game can report window changes every frame. Actual foreground
+        // switches still use the immediate EVENT_SYSTEM_FOREGROUND path.
+        if (window_layer::balancedIdle) {
+            const auto now=GetTickCount64();
+            if (now<current_->nextGameMove_) return;
+            current_->nextGameMove_=now+250;
+        }
+        current_->policyPending_=PostMessageW(current_->window_, PolicyMessage, 0, 0)!=FALSE;
     }
     // While the desktop is in front, Explorer raises it again without a new
     // foreground change: after Win+D's animation and on every click on the
@@ -620,8 +627,9 @@ private:
         if (message == PolicyMessage || (message == WM_TIMER && w == PolicyTimer)) {
             self->policyPending_=false;
             window_layer::Refresh();
-            if(self->slowPolicy_!=window_layer::balancedPolicyIdle) {
-                self->slowPolicy_=window_layer::balancedPolicyIdle;
+            const bool slow = window_layer::balancedPolicyIdle || window_layer::allDesktopCovered;
+            if(self->slowPolicy_!=slow) {
+                self->slowPolicy_=slow;
                 SetTimer(window,PolicyTimer,self->slowPolicy_ ? 1500 : 250,nullptr);
             }
             return 0;
@@ -640,7 +648,8 @@ private:
         }
         if (message == WM_TIMER && w == SweepTimer) {
             if (!self->hookProcess_ && ShellProcess()) self->Hook();
-            RequestAll();
+            // Hidden surfaces are restacked on restoration, not on every startup sweep.
+            if (!window_layer::balancedIdle) RequestAll();
             if (++self->sweeps_ >= SweepCount) KillTimer(window, SweepTimer);
             return 0;
         }
@@ -652,6 +661,7 @@ private:
     DWORD hookProcess_ = 0;
     UINT taskbarCreated_ = 0;
     unsigned sweeps_ = 0;
+    ULONGLONG nextGameMove_ = 0;
     bool policyPending_ = false, slowPolicy_ = false;
 };
 }  // namespace lume::platform::windows::desktop_level

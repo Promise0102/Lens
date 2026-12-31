@@ -114,8 +114,8 @@ std::vector<IslandReminderNotice> IslandReminderScheduler::Tick(
     }
 
     const int offWork = TimeOfDay(p.offWorkTime);
-    const bool squidward = p.offWorkStyle == "squidward";
-    if (!p.offWorkEnabled || offWork < 0 || !validTime || (!squidward && p.offWorkStyle != "default")) {
+    const bool countdown = p.offWorkStyle == "countdown";
+    if (!p.offWorkEnabled || offWork < 0 || !validTime || (!countdown && p.offWorkStyle != "default")) {
         offWorkSecond_.reset(); offWorkSettings_.clear(); offWorkPresent_ = false;
     } else {
         constexpr std::int64_t DaySeconds = 86400;
@@ -125,10 +125,10 @@ std::vector<IslandReminderNotice> IslandReminderScheduler::Tick(
         // Adjacent target days handle both a 00:00 reminder at 23:59:55 and
         // a normal heartbeat that crosses that trigger into the next day.
         for (const auto targetDay : {tick.localDay - 1, tick.localDay, tick.localDay + 1}) {
-            const auto triggerAt = targetDay * DaySeconds + offWork * 60 - (squidward ? 5 : 0);
+            const auto triggerAt = targetDay * DaySeconds + offWork * 60 - (countdown ? 5 : 0);
             const bool crossed = armed && *offWorkSecond_ < triggerAt && second >= triggerAt;
             const bool initial = !armed && second >= triggerAt &&
-                second - triggerAt < (squidward ? 1 : 60);
+                second - triggerAt < (countdown ? 1 : 60);
             const auto consumed = offWorkDays_.find(offWork);
             if ((!crossed && !initial) || (consumed != offWorkDays_.end() && targetDay <= consumed->second)) continue;
             // Consume this time slot even when protected. A different future
@@ -136,12 +136,12 @@ std::vector<IslandReminderNotice> IslandReminderScheduler::Tick(
             // clock rollback cannot replay a consumed slot.
             offWorkDays_[offWork] = targetDay;
             const bool recent = !armed || second - *offWorkSecond_ <= static_cast<std::int64_t>(MaxTickGapMillis / 1000);
-            const bool onTime = !squidward || second - triggerAt <= 1;
+            const bool onTime = !countdown || second - triggerAt <= 1;
             if (present && (!armed || offWorkPresent_) && !gap && recent && onTime)
                 emit(IslandReminderKind::OffWork, "off-work",
-                    squidward ? (tick.english ? L"Squidward" : L"章鱼哥") :
+                    countdown ? (tick.english ? L"Workday countdown" : L"下班倒计时") :
                         (tick.english ? L"Time to finish work" : L"该下班啦"),
-                    squidward ? (tick.english ? L"I'm off work, Mr. Krabs." : L"我下班了，蟹老板") :
+                    countdown ? (tick.english ? L"Time to sign off!" : L"下班啦，今天辛苦了！") :
                         (tick.english ? L"Wrap up for today and enjoy your evening." : L"收尾一下今天的工作，准备下班吧。"),
                     p.offWorkStyle);
         }

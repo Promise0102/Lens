@@ -28,7 +28,8 @@ public:
     const char* Apply(dynamic_island::Media& media);
     dynamic_island::LyricCues Matched() const;
     double Duration() const;
-    void Clear();
+    void ApplyCover(dynamic_island::Media& media);
+    void Clear(bool keepCover=false);
 private:
     struct Impl;
     std::shared_ptr<Impl> impl_;

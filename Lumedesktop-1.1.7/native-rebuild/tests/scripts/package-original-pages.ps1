@@ -465,7 +465,7 @@ if ($WallpaperValidationOnly) {
 "@ -Encoding utf8
 }
 $iss = Join-Path $repoRoot 'native-rebuild\packaging\LumeSetup.iss'
-$icon = Join-Path $repoRoot 'native-rebuild\packaging\lume.ico'
+$icon = Join-Path $repoRoot 'native-rebuild\packaging\Lume-Prism.ico'
 $shutdownHelper = Join-Path $releaseRoot 'LumeSetupShutdown.exe'
 Complete-PackagePhase 'stage-and-source-hashes'
 $notificationIdentityHashArgument = if ($notificationIdentityPackageHash) { $notificationIdentityPackageHash } else { '' }
@@ -752,7 +752,7 @@ foreach ($run in $acceptanceRuns) {
     } elseif ($name -eq 'lume-installer-shutdown-test') {
         '"' + $extractedShutdownHelper + '"'
     } elseif ($name -eq 'lume-island-notification-audio-test') {
-        '"' + (Join-Path $extractRoot '{app}\ui\assets\notifications\off-work-squidward.wav') + '"'
+        '"' + (Join-Path $extractRoot '{app}\ui\assets\notifications\off-work-countdown.wav') + '"'
     } elseif ($name -eq 'lume-music-desktop_controls-test') {
         '"' + (Join-Path $packageRoot 'music-desktop-artifacts') + '"'
     } elseif ($name -eq 'lume-update-notification-session-test' -or $name -eq 'lume-desktop-update-notification-test') {

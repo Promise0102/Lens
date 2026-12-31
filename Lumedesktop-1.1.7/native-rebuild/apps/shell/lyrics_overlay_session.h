@@ -14,6 +14,7 @@ public:
     void Restore();
     void Shutdown();
     bool Online() const { return Enabled() && online_; }
+    bool Fullscreen() const { return Enabled() && fullscreen_; }
     bool Enabled() const { return enabled_ && !stopped_; }
     bool LocalPlayer() const { return localPlayer_ && !stopped_; }
     void Style(dynamic_island::Media& media) const;

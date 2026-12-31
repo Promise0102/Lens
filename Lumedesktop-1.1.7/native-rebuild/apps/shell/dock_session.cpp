@@ -211,7 +211,8 @@ struct DockSession::Impl {
     static inline thread_local std::map<UINT_PTR, Impl*> restoreTimers;
     UINT_PTR restoreTimer = 0;
     unsigned restoreAttempts = 0, motionAttempts = 0;
-    std::future<bool> motionStart;
+    std::future<bool> motionTask;
+    bool motionEnabling = false;
     std::vector<std::string> launchpadDesktop;
     HWND helper = nullptr;
     HWINEVENTHOOK hook = nullptr, minimizeHook = nullptr;
@@ -926,16 +927,23 @@ struct DockSession::Impl {
         helper = CreateWindowExW(0, wc.lpszClassName, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, instance, this);
         if (!helper) return false;
         current = this;
+        if (!gameIdle) WatchApps();
+        return true;
+    }
+    void WatchApps() {
         hook = SetWinEventHook(EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, nullptr, WindowEvent, 0, 0,
                                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
         // Minimized windows join and leave the Dock promptly.
         minimizeHook = SetWinEventHook(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND, nullptr, WindowEvent, 0, 0,
                                        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
-        if (!gameIdle) {
-            SetTimer(helper, PollTimer, 3000, nullptr);
-            SetTimer(helper, PrepareTimer, 2500, nullptr);
-        }
-        return true;
+        SetTimer(helper, PollTimer, 3000, nullptr);
+        SetTimer(helper, PrepareTimer, 2500, nullptr);
+    }
+    void StopWatchingApps() {
+        if (hook) { UnhookWinEvent(hook); hook = nullptr; }
+        if (minimizeHook) { UnhookWinEvent(minimizeHook); minimizeHook = nullptr; }
+        if (!helper) return;
+        for (const auto timer : {PollTimer, SettleTimer, PrepareTimer}) KillTimer(helper, timer);
     }
     void DestroyHelper(bool keepIcons = false) {
         pendingMenu.reset();
@@ -945,8 +953,7 @@ struct DockSession::Impl {
         EndSummon();
         ReleaseSummonMouseHook();
         CancelEdgeSummon();
-        if (hook) { UnhookWinEvent(hook); hook = nullptr; }
-        if (minimizeHook) { UnhookWinEvent(minimizeHook); minimizeHook = nullptr; }
+        StopWatchingApps();
         // A disabled Dock only needs the bar's own icons for its next first
         // paint. Extra launchpad pages are prefetched again by PrepareTimer.
         if (!keepIcons) icons.Stop();
@@ -1031,7 +1038,7 @@ struct DockSession::Impl {
         return DefWindowProcW(hwnd, message, w, l);
     }
     bool Runtime(const dock::Preferences& value, bool restoring = false) {
-        FinishMotionStart();
+        FinishMotion();
         if (!value.enabled) {
             ready = false;
             launchpad.Stop();
@@ -1061,7 +1068,7 @@ struct DockSession::Impl {
         if (!ActiveDock().Visible()) return false;
         if (restoring && value.animation && !gameIdle) {
             motionAttempts = 0;
-            BeginMotionStart();
+            BeginMotion();
             return true;
         }
         return animation.Configure(MotionSettings(value));
@@ -1077,14 +1084,15 @@ struct DockSession::Impl {
         motion.unhideTaskbar = false;
         return motion;
     }
-    // Host startup can wait seconds for each architecture at sign-in. Keep
-    // window creation and icon delivery on the UI thread independent of it.
-    // Only the worker touches animation until its future has been collected.
-    void BeginMotionStart() {
-        if (!Running() || !prefs.animation || gameIdle || stopped || !helper || motionStart.valid()) return;
+    // Both starting and stopping animation hosts can take seconds. Serialize
+    // changes on one worker, without waiting on the UI thread when switching games.
+    void BeginMotion() {
+        if (!Running() || !prefs.animation || stopped || !helper || motionTask.valid()) return;
+        const auto motion = MotionSettings(prefs);
+        motionEnabling = motion.enabled;
         ++motionAttempts;
         try {
-            motionStart = std::async(std::launch::async, [this, motion = MotionSettings(prefs)] {
+            motionTask = std::async(std::launch::async, [this, motion] {
                 return animation.Configure(motion);
             });
         } catch (...) {
@@ -1093,21 +1101,24 @@ struct DockSession::Impl {
         }
         SetTimer(helper, MotionTimer, 150, nullptr);
     }
-    bool FinishMotionStart() {
+    bool FinishMotion() {
         if (helper) KillTimer(helper, MotionTimer);
-        if (!motionStart.valid()) return true;
-        try { return motionStart.get(); }
+        if (!motionTask.valid()) return true;
+        try { return motionTask.get(); }
         catch (...) { diag::Log("dock", "animation startup exception"); return false; }
     }
     void PollMotion() {
         if (applying || stopped || !helper) return;
-        if (!motionStart.valid()) {
+        if (!motionTask.valid()) {
             KillTimer(helper, MotionTimer);
-            BeginMotionStart();
+            BeginMotion();
             return;
         }
-        if (motionStart.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) return;
-        if (FinishMotionStart()) return;
+        if (motionTask.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) return;
+        const bool ok = FinishMotion();
+        // A second transition while busy supersedes the previous request.
+        if (motionEnabling != MotionSettings(prefs).enabled) { BeginMotion(); return; }
+        if (ok) return;
         const auto state = animation.Snapshot();
         diag::Log("dock", std::string("animation unavailable: ") + MinimizeAnimationErrorName(state.error) +
                   " win32=" + std::to_string(state.systemError) + " attempt=" + std::to_string(motionAttempts));
@@ -1120,24 +1131,20 @@ struct DockSession::Impl {
         gameIdle=idle;
         if (!idle && !ready && prefs.enabled && !stopped && restoreAttempts && !restoreTimer) ScheduleRestore();
         if (!helper || !ready || stopped) return;
-        FinishMotionStart();
         for (std::size_t i=0;i<projected.size();++i) docks[i]->RefreshDesktopLayer();
         if (idle) {
             if (prefs.summonMode == dock::SummonMode::Edge) EndSummon();
-            KillTimer(helper,PollTimer);
-            KillTimer(helper,SettleTimer);
-            KillTimer(helper,PrepareTimer);
+            StopWatchingApps();
             launchpad.Hide();
             collectionPopup.Hide();
             playing.reset(); playingCheckedAt=0;
         } else {
-            SetTimer(helper,PollTimer,3000,nullptr);
-            SetTimer(helper,PrepareTimer,2500,nullptr);
+            WatchApps();
             Refresh(true);
         }
         if (prefs.summonMode == dock::SummonMode::Edge) UpdateSummonTriggers(true);
-        if (!idle && prefs.animation) { motionAttempts = 0; BeginMotionStart(); }
-        else animation.Configure(MotionSettings(prefs));
+        motionAttempts = 0;
+        BeginMotion();
     }
     void CancelRestore() {
         if (!restoreTimer) return;
@@ -2016,7 +2023,7 @@ struct DockSession::Impl {
         stopped = true;
         taskbarMiddle.Stop();
         CancelRestore();
-        FinishMotionStart();
+        FinishMotion();
         animation.Stop();
         ready = false;
         launchpad.Stop();

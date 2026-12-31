@@ -11,6 +11,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <array>
 #include <set>
 #include <cstdint>
 #include <string>
@@ -50,6 +51,8 @@ struct IslandNotification {
     std::function<void()> shown{};
     // Callers with their own retry policy may decline queueing behind another notice.
     bool requireImmediate = false;
+    // Canonical app identity only when notification previews are allowed.
+    std::wstring app{};
 };
 enum class IslandSize { Small, Standard, Large };
 enum class IslandShape { Standard, Capsule };
@@ -63,6 +66,9 @@ struct IslandHistoryEntry {
     bool update = false;
     std::uint64_t id = 0;
     std::string icon{};
+    std::wstring conversation{};
+    std::int64_t displayedAt=0;
+    std::wstring app{};
 };
 struct IslandTodo {
     std::string id;
@@ -169,7 +175,8 @@ public:
     // The session shares a single newest-first snapshot with all displays.
     void SetHistorySource(std::shared_ptr<const std::vector<IslandHistoryEntry>>,
                           std::function<bool(std::uint64_t)> openEntry = {},
-                          std::function<void(std::uint64_t)> deleteEntry = {},ReadMarkers read = {});
+                          std::function<void(std::uint64_t)> deleteEntry = {},ReadMarkers read = {},
+                          std::array<int,3> limits = {5,5,5});
     // Reconcile shared tool preferences/data after a management-page command.
     void RefreshTools();
     bool Start(const widget::Preferences&, const IslandDisplay& = {});
@@ -193,7 +200,8 @@ public:
     bool ShowNotification(const IslandNotification&);
     // Clears both visible and queued notification content immediately.
     void ClearNotifications();
-    void ClearMessageNotifications(bool qq, bool wechat);
+    void ClearMessageNotifications(bool qq, bool wechat, bool ai=false);
+    void CancelOffWorkCountdown();
     // Repaints after the shared todo store changed.
     void RefreshTodos();
     IslandPage Page() const;

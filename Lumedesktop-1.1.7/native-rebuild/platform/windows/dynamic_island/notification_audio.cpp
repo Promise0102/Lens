@@ -22,7 +22,7 @@ struct NotificationAudio::Impl {
             const auto length = GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size()));
             if (!length || length >= executable.size()) return false;
             const auto path = std::filesystem::path(executable.data()).parent_path() /
-                L"ui/assets/notifications/off-work-squidward.wav";
+                L"ui/assets/notifications/off-work-countdown.wav";
             std::ifstream file(path, std::ios::binary | std::ios::ate);
             if (!file) return false;
             const auto size = file.tellg();

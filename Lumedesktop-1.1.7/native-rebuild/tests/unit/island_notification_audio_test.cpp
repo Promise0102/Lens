@@ -53,18 +53,17 @@ bool Near(float actual, float expected) { return std::abs(actual - expected) < 0
 }
 
 int main(int argc, char** argv) {
-    const std::array<std::pair<unsigned, std::wstring_view>, 12> captions{{
-        {0,L"5"},{479,L"5"},{480,L"4"},{1366,L"4"},{1367,L"3"},
-        {2220,L"2"},{2824,L"1"},{3719,L"1"},{3720,L"我下班了，蟹老板"},
-        {5966,L"我要说的是"},{13440,L"站在这油污的地板上"},{17601,L"站在这油污的地板上"}
+    const std::array<std::pair<unsigned, std::wstring_view>, 9> captions{{
+        {0,L"5"},{999,L"5"},{1000,L"4"},{2000,L"3"},{3000,L"2"},{4000,L"1"},
+        {4999,L"1"},{5000,L"下班啦，今天辛苦了！"},{8000,L"下班啦，今天辛苦了！"}
     }};
     for (const auto& expected : captions)
-        Check(OffWorkVoiceCaption(expected.first) == expected.second, "captions follow the recorded nonuniform counts and confirmed dialogue");
-    Check(OffWorkVoiceCaption(3720,true) == L"I'm off work, Mr. Krabs.", "English caption uses the same recorded cue boundary");
+        Check(OffWorkVoiceCaption(expected.first) == expected.second, "one second per countdown tick");
+    Check(OffWorkVoiceCaption(5000,true) == L"Time to sign off!", "English countdown ends on the same tick");
     for (std::size_t i = 1; i < OffWorkVoiceCues.size(); ++i)
         Check(OffWorkVoiceCues[i].startMs > OffWorkVoiceCues[i-1].startMs &&
             OffWorkVoiceCues[i].startMs < NotificationAudio::DurationMilliseconds,
-            "every voice caption stays ordered inside the unchanged recording");
+            "each countdown label is ordered inside the effect");
     std::vector<std::uint8_t> pcm;
     for (unsigned sample = 0; sample < 480; ++sample) U16(pcm, sample < 240 ? 16384 : 0);
     const auto valid = Wave(pcm);
@@ -131,9 +130,13 @@ int main(int argc, char** argv) {
     Check(resource.is_open(), "bundled WAV exists");
     const std::vector<std::uint8_t> recording{std::istreambuf_iterator<char>(resource), std::istreambuf_iterator<char>()};
     const auto actual = Decode(recording);
-    Check(actual && actual->channels == 2 && actual->sampleRate == 44100 && actual->bitsPerSample == 16, "bundled recording is standard 44.1 kHz stereo 16-bit PCM");
-    Check(actual->dataBytes == 3104768 && actual->DurationMilliseconds() == NotificationAudio::DurationMilliseconds,
-          "bundled recording retains its 17.6007256 second duration");
+    Check(actual && actual->channels == 1 && actual->sampleRate == 24000 && actual->bitsPerSample == 16,
+          "bundled sound is 24 kHz mono PCM");
+    Check(actual->DurationMilliseconds() == NotificationAudio::DurationMilliseconds, "countdown duration matches playback");
+    for (const auto& cue : OffWorkVoiceCues) {
+        const auto offset = static_cast<std::size_t>(cue.startMs) * actual->bytesPerSecond / 1000;
+        Check(NotificationPcmLevel(recording.data(), recording.size(), *actual, offset) > .01f, "every caption starts on an audible tick");
+    }
     bool voice = false;
     for (std::size_t position = 0; position < actual->dataBytes; position += actual->bytesPerSecond / 10) {
         const float level = NotificationPcmLevel(recording.data(), recording.size(), *actual, position);
