@@ -185,7 +185,11 @@ impl Session {
             Some(LoadStatus::Loaded) => "loaded",
             Some(LoadStatus::Fresh) => "fresh",
         };
-        let status = (self.host.status)(self.host.ctx);
+        let status = self
+            .host
+            .views
+            .map(|v| (v.status)(self.host.ctx))
+            .unwrap_or_default();
         ascii(json!({
             "version":1,"type":"notes-state","enabled":prefs.enabled,"running":!self.stopped.get() && status.running,
             "windowOpen":status.page,"locked":prefs.locked,

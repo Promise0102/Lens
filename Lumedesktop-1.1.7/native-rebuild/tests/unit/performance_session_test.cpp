@@ -2,6 +2,7 @@
 #include <map>
 #include <iostream>
 #include <cstdlib>
+#include <string_view>
 #include <objbase.h>
 namespace {
 void Expect(bool ok,const char* message){if(!ok){std::cerr<<message<<'\n';std::exit(1);}}
@@ -9,10 +10,11 @@ class Files:public lume::settings::IFileStore{
 public:
     bool Read(const std::string& p,std::string& out)const override{auto i=values.find(p);if(i==values.end())return false;out=i->second;return true;}
     bool Exists(const std::string& p)const override{return values.count(p)!=0;}
-    bool Write(const std::string& p,const std::string& text)override{if(fail)return false;values[p]=text;return true;}
+    bool Write(const std::string& p,const std::string& text)override{if(fail||p==blocked)return false;values[p]=text;return true;}
     bool Rename(const std::string& a,const std::string& b)override{if(fail||!values.count(a))return false;values[b]=values[a];values.erase(a);return true;}
     bool Remove(const std::string& p)override{values.erase(p);return true;}
     std::map<std::string,std::string> values;bool fail=false;
+    std::string blocked;
 };
 void Pump(unsigned ms){
     const auto end=GetTickCount64()+ms;
@@ -20,8 +22,46 @@ void Pump(unsigned ms){
         MsgWaitForMultipleObjects(0,nullptr,FALSE,10,QS_ALLINPUT);}
 }
 }
-int main(){
+int main(int argc,char** argv){
     using lume::ui::PageCommand;
+    {
+        // No COM, desktop, physical sampler, or on-disk preferences needed.
+        Files settings;
+        const auto instance=GetModuleHandleW(nullptr);
+        {
+            lume::shell::PerformanceSession panel(instance,"panel.json",{},[]{},&settings);
+            Expect(panel.Restore()&&!panel.Running(),"disabled panel can be configured offline");
+            Expect(panel.HandlePage(PageCommand::PerformanceStyle2).has_value(),"select second strip style");
+            const auto original=settings.values.at("panel.json.look");
+            const auto width=panel.Snapshot().width;
+            settings.blocked="panel.json.tmp";
+            const auto reply=panel.HandlePage(PageCommand::PerformanceStyle3);
+            Expect(reply&&reply->find(L"\"saved\":false")!=std::wstring::npos&&
+                   reply->find(L"\"error\":\"save\"")!=std::wstring::npos&&
+                   reply->find(L"\"style\":\"2\"")!=std::wstring::npos,
+                   "a second-file failure restores strip style and reports a failed save");
+            Expect(panel.Snapshot().width==width&&settings.values.at("panel.json.look")==original,
+                   "both current geometry and persisted style were rolled back");
+        }
+        settings.blocked.clear();
+        lume::shell::PerformanceSession reopened(instance,"panel.json",{},[]{},&settings);
+        Expect(reopened.Restore()&&!reopened.Running()&&
+               reopened.State().find(L"\"style\":\"2\"")!=std::wstring::npos,
+               "replacement session restores the rolled-back style");
+        reopened.HandlePage(PageCommand::PerformanceStyle3);
+        Expect(reopened.Snapshot().width==reopened.Snapshot().height,"square style saves after retry");
+        reopened.HandlePage(PageCommand::PerformanceFrostedGlass);
+        const auto before=settings.values.at("panel.json");
+        settings.blocked="panel.json.look.tmp";
+        const auto reply=reopened.HandlePage(PageCommand::PerformanceReset);
+        Expect(reply&&reply->find(L"\"saved\":false")!=std::wstring::npos&&
+               reopened.Snapshot().frosted&&settings.values.at("panel.json")==before,
+               "failed look reset cannot overwrite the saved window settings");
+        Expect(!reopened.Running()&&!reopened.Handle(),"offline edits never start sampling or open a window");
+    }
+    if(argc==2&&std::string_view(argv[1])=="--settings-only"){
+        std::cout<<"isolated panel settings, rollback and reopen passed\n";return 0;
+    }
     Expect(lume::ui::ParsePageCommand(L"v1|performance|material|frosted-glass")==PageCommand::PerformanceFrostedGlass,"bridge accepts exact new material command");
     Expect(SUCCEEDED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED)),"COM");
     Files files;const auto instance=GetModuleHandleW(nullptr);

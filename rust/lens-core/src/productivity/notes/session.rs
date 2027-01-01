@@ -1,4 +1,4 @@
-//! UI-thread session. The native port owns HWNDs, WebViews and the file adapter.
+//! UI-thread notes session. The document and file adapter work without a window host.
 //! No UI callback runs while a mutable borrow of the model or saves is live.
 mod model;
 mod protocol;
@@ -25,30 +25,41 @@ enum Operation {
     Close,
 }
 #[repr(C)]
+#[derive(Default)]
 struct Status {
     running: bool,
     page: bool,
+}
+// Only the preview and the fake-window fixture supply this static table.
+// The per-session context belongs to Host and is never stored in Views.
+#[repr(C)]
+struct Views {
+    cursor: extern "C" fn(&mut i32, &mut i32),
+    status: extern "C" fn(Ptr) -> Status,
+    window: extern "C" fn(Ptr, Text, Operation, Option<&Window>, bool) -> bool,
+    post: extern "C" fn(Ptr, Text, Text),
+    material: extern "C" fn(Ptr, Text, bool, bool) -> bool,
 }
 #[repr(C)]
 struct Host {
     ctx: Ptr,
     files: Files,
     now: extern "C" fn(Ptr) -> i64,
-    cursor: extern "C" fn(&mut i32, &mut i32),
     load_widget: extern "C" fn(Ptr, &mut Window),
     save_widget: extern "C" fn(Ptr, &Window) -> bool,
-    status: extern "C" fn(Ptr) -> Status,
-    window: extern "C" fn(Ptr, Text, Operation, Option<&Window>, bool) -> bool,
-    post: extern "C" fn(Ptr, Text, Text),
     notify: extern "C" fn(Ptr, Text),
     mirror: extern "C" fn(Ptr),
-    material: extern "C" fn(Ptr, Text, bool, bool) -> bool,
+    views: Option<&'static Views>,
 }
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(std::mem::size_of::<Views>() == 40);
+    assert!(std::mem::size_of::<Host>() == 104);
+};
 struct Session {
     host: Host,
     limits: Limits,
     path: String,
-    verification: bool,
     document: RefCell<Model>,
     prefs: Cell<Window>,
     pending: RefCell<Saves>,
@@ -67,10 +78,12 @@ impl Session {
         self.stopped.get() || self.applying.get()
     }
     fn window(&self, id: &str, op: Operation, config: Option<&Window>, edit: bool) -> bool {
-        (self.host.window)(self.host.ctx, Text::new(id), op, config, edit)
+        self.host
+            .views
+            .is_some_and(|v| (v.window)(self.host.ctx, Text::new(id), op, config, edit))
     }
     fn open(&self) -> bool {
-        !self.stopped.get() && !self.verification && self.window("", Operation::Open, None, false)
+        !self.stopped.get() && self.window("", Operation::Open, None, false)
     }
     fn snapshot(&self) -> String {
         self.state("snapshot", "", false)
@@ -84,10 +97,14 @@ impl Session {
         self.desktops.borrow().keys().cloned().collect()
     }
     fn broadcast(&self, source: &str, changed: Option<&Item>) {
+        let Some(views) = self.host.views else {
+            self.notify();
+            return;
+        };
         let snapshot = self.snapshot();
         let update = changed.map(|note| note.message("notes-update"));
         let post = |id: &str, message: &str| {
-            (self.host.post)(self.host.ctx, Text::new(id), Text::new(message))
+            (views.post)(self.host.ctx, Text::new(id), Text::new(message))
         };
         if source != "manager" {
             post("", &snapshot);
@@ -109,7 +126,12 @@ impl Session {
         self.notify();
     }
     fn runtime(&self, prefs: Window, edit: &str) -> bool {
-        let visible = prefs.enabled && !self.verification;
+        // Window absence must not change persisted pinning, positions or the
+        // enabled flag during restore, even when the old widget was visible.
+        if self.host.views.is_none() {
+            return true;
+        }
+        let visible = prefs.enabled;
         for id in self.ids() {
             let placed = self
                 .document
@@ -277,7 +299,9 @@ impl Session {
         doc.notes.push(note.clone());
         if desktop {
             let (mut x, mut y) = (0, 0);
-            (self.host.cursor)(&mut x, &mut y);
+            if let Some(views) = self.host.views {
+                (views.cursor)(&mut x, &mut y);
+            }
             doc.pin(
                 &id,
                 Some(Window {
@@ -435,16 +459,18 @@ impl Session {
 
 #[unsafe(no_mangle)]
 extern "C" fn lens_notes_session_new(
-    host: Host,
+    mut host: Host,
     path: Text,
     limits: Limits,
     verification: bool,
 ) -> *mut Session {
+    if verification {
+        host.views = None;
+    }
     Box::into_raw(Box::new(Session {
         host,
         path: path.read().unwrap_or_default().into(),
         limits,
-        verification,
         document: RefCell::default(),
         prefs: Cell::new(Window::defaults(limits)),
         pending: RefCell::default(),
@@ -546,7 +572,10 @@ extern "C" fn lens_notes_menu(s: &Session, key: Text, command: u32, bounds: &Win
         8 | 9 | 1461 => {
             prefs.frosted = command == 9;
             prefs.acrylic = command == 1461;
-            if (s.host.material)(s.host.ctx, key, prefs.frosted, prefs.acrylic) {
+            if s.host
+                .views
+                .is_some_and(|v| (v.material)(s.host.ctx, key, prefs.frosted, prefs.acrylic))
+            {
                 return;
             }
         }

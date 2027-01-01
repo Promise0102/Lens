@@ -287,6 +287,7 @@ struct MotionInput {
     marquee: bool,
     folding: bool,
     active: bool,
+    suspended: bool,
 }
 #[repr(C)]
 struct MotionPlan {
@@ -297,6 +298,16 @@ struct MotionPlan {
 }
 #[unsafe(no_mangle)]
 extern "C" fn lens_organizer_motion_tick(s: &MotionInput, elapsed: f32) -> MotionPlan {
+    // A paint may be deferred indefinitely on a covered desktop. Do not
+    // keep the native 16 ms timer or replay a drag when the screen wakes.
+    if s.suspended {
+        return MotionPlan {
+            scroll: s.scroll,
+            interval: 0,
+            preview: false,
+            marquee: false,
+        };
+    }
     let scroll = if s.pointer && !s.collapsed && (s.drag || s.external || s.marquee) {
         lens_organizer_autoscroll(s.viewport, s.point, s.scroll, s.max, elapsed)
     } else {
@@ -948,7 +959,26 @@ mod tests {
             marquee: false,
             folding: false,
             active: false,
+            suspended: false,
         };
+        let hidden = lens_organizer_motion_tick(
+            &MotionInput {
+                suspended: true,
+                active: true,
+                folding: true,
+                ..input
+            },
+            0.05,
+        );
+        assert_eq!(
+            (
+                hidden.interval,
+                hidden.scroll,
+                hidden.preview,
+                hidden.marquee
+            ),
+            (0, 1., false, false)
+        );
         let tick = lens_organizer_motion_tick(&input, lens_organizer_elapsed(999, 1, true));
         assert_eq!((tick.scroll, tick.interval, tick.preview), (22., 16, true));
         assert_eq!(

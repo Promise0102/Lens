@@ -104,12 +104,18 @@ target_compile_definitions(lume-weather-session PRIVATE UNICODE _UNICODE WIN32_L
 target_link_libraries(lume-weather-session PUBLIC lume-weather-view lume-weather-runtime lume-widget-window lume-platform-windows PRIVATE comctl32 shell32 advapi32)
 lume_enable_native_warnings(lume-weather-session)
 
-add_library(lume-notes-session STATIC apps/shell/notes_session.cpp platform/windows/notes/notes_widget_view.cpp
-  platform/windows/notes/notes_page_window.cpp)
-target_include_directories(lume-notes-session SYSTEM PRIVATE "${LUME_WEBVIEW2_PACKAGE}/build/native/include")
+# The standalone notes feature is disabled by the desktop launcher. Keep
+# its document/session code testable without shipping the legacy browser.
+add_library(lume-notes-session STATIC apps/shell/notes_session.cpp platform/windows/notes/notes_widget_view.cpp)
+if(LENS_WEBVIEW_VERIFICATION)
+  target_sources(lume-notes-session PRIVATE platform/windows/notes/notes_page_window.cpp)
+  target_compile_definitions(lume-notes-session PRIVATE LENS_NOTES_WINDOW_HOST)
+  target_include_directories(lume-notes-session SYSTEM PRIVATE "${LUME_WEBVIEW2_PACKAGE}/build/native/include")
+  target_link_libraries(lume-notes-session PRIVATE lume-widget-material lume-window-surface dwmapi shell32 ole32)
+endif()
 target_include_directories(lume-notes-session PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_definitions(lume-notes-session PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00 WINVER=0x0A00)
-target_link_libraries(lume-notes-session PUBLIC lume-widget-window lume-platform-windows PRIVATE lume-widget-material lume-window-surface dwmapi shell32 ole32)
+target_link_libraries(lume-notes-session PUBLIC lume-widget-window lume-platform-windows)
 lume_enable_native_warnings(lume-notes-session)
 
 add_library(lume-spectrum-session STATIC apps/shell/spectrum_session.cpp)

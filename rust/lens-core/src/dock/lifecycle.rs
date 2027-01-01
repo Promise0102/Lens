@@ -93,11 +93,44 @@ extern "C" fn lens_dock_motion_plan(s: &Startup) -> Motion {
     Motion {
         enabled: s.active && s.animation && !s.idle,
         poll: !s.applying && !s.stopped && s.helper,
-        delay: if s.running && s.animation && !s.stopped && s.helper && !s.task {
+        // The game transition hides the bar before disabling animation.
+        // A now-invisible HWND must still get the stop operation. Starting
+        // the host, on the other hand, needs an actual running bar.
+        delay: if (s.running || (s.idle && s.active))
+            && s.animation
+            && !s.stopped
+            && s.helper
+            && !s.task
+        {
             150
         } else {
             0
         },
+    }
+}
+
+#[repr(u32)]
+#[derive(Debug, PartialEq)]
+enum Completion {
+    Done,
+    Reconcile,
+    Error,
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn lens_dock_motion_complete(
+    requested: bool,
+    desired: bool,
+    success: bool,
+) -> Completion {
+    if requested != desired {
+        // Compare against the latest preference, even if the old operation
+        // failed. It is obsolete and must not consume the new retry budget.
+        Completion::Reconcile
+    } else if success {
+        Completion::Done
+    } else {
+        Completion::Error
     }
 }
 
@@ -390,6 +423,48 @@ mod tests {
         }
     }
 
+    #[test]
+    fn game_pause_stops_a_hidden_dock_without_spawning_overlapping_workers() {
+        let mut state = Startup {
+            active: true,
+            running: false,
+            idle: true,
+            animation: true,
+            stopped: false,
+            helper: true,
+            task: false,
+            applying: false,
+        };
+        let plan = lens_dock_motion_plan(&state);
+        assert!(!plan.enabled && plan.delay > 0);
+        state.task = true;
+        assert_eq!(lens_dock_motion_plan(&state).delay, 0);
+        state.idle = false;
+        state.task = false;
+        assert_eq!(lens_dock_motion_plan(&state).delay, 0);
+        state.running = true;
+        assert!(lens_dock_motion_plan(&state).enabled);
+        for success in [false, true] {
+            assert_eq!(
+                lens_dock_motion_complete(true, false, success),
+                Completion::Reconcile
+            );
+            assert_eq!(
+                lens_dock_motion_complete(false, true, success),
+                Completion::Reconcile
+            );
+        }
+        assert_eq!(
+            lens_dock_motion_complete(true, true, true),
+            Completion::Done
+        );
+        assert_eq!(
+            lens_dock_motion_complete(false, false, false),
+            Completion::Error
+        );
+        state.stopped = true;
+        assert_eq!(lens_dock_motion_plan(&state).delay, 0);
+    }
     #[test]
     fn recovery_and_polling_keep_idle_suppression_and_hidden_layer_repair() {
         assert_eq!(

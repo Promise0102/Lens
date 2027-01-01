@@ -347,3 +347,81 @@ mod tests {
         assert_eq!(p.depth, 0);
     }
 }
+
+/// A preview uses its own render surface. A hidden panel should neither spawn
+/// its first sampler nor repaint in response to a buffered sample.
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+struct MeterView {
+    preview: bool,
+    window: bool,
+    visible: bool,
+    compact_meter: bool,
+    expanded_meter: bool,
+    expanded: bool,
+    system_page: bool,
+    obscured: bool,
+}
+#[repr(u32)]
+#[derive(PartialEq, Debug)]
+enum Sampling {
+    Release,
+    Sleep,
+    Sample,
+}
+#[unsafe(no_mangle)]
+extern "C" fn lens_island_sampling(view: &MeterView) -> Sampling {
+    if view.preview {
+        return Sampling::Sample;
+    }
+    if !view.window || !(view.compact_meter || view.expanded_meter) {
+        return Sampling::Release;
+    }
+    let showing = if view.expanded {
+        view.system_page && view.expanded_meter
+    } else {
+        view.compact_meter
+    };
+    if view.visible && showing && !view.obscured {
+        Sampling::Sample
+    } else {
+        Sampling::Sleep
+    }
+}
+
+#[test]
+fn meters_only_run_for_a_visible_card_or_a_preview() {
+    use Sampling::*;
+    let mut v = MeterView {
+        window: true,
+        visible: true,
+        expanded_meter: true,
+        ..Default::default()
+    };
+    assert_eq!(lens_island_sampling(&v), Sleep);
+    v.expanded = true;
+    assert_eq!(lens_island_sampling(&v), Sleep);
+    v.system_page = true;
+    assert_eq!(lens_island_sampling(&v), Sample);
+    v.obscured = true;
+    assert_eq!(lens_island_sampling(&v), Sleep);
+    v.expanded = false;
+    v.compact_meter = true;
+    assert_eq!(lens_island_sampling(&v), Sleep);
+    v.obscured = false;
+    assert_eq!(lens_island_sampling(&v), Sample);
+    v.visible = false;
+    assert_eq!(lens_island_sampling(&v), Sleep);
+    v.window = false;
+    assert_eq!(lens_island_sampling(&v), Release);
+    v.preview = true;
+    assert_eq!(lens_island_sampling(&v), Sample);
+    assert_eq!(
+        lens_island_sampling(&MeterView {
+            window: true,
+            visible: true,
+            ..Default::default()
+        }),
+        Release
+    );
+}

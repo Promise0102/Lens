@@ -13,7 +13,7 @@ struct NotesPageOptions {
     std::function<void(UINT)> menu;
     std::function<void(widget::Preferences)> boundsChanged;
 };
-// The standalone notes window: a resizable top-level window with an acrylic
+// Verification only. The standalone notes window uses an acrylic
 // backdrop hosting ui/notes.html. It has no message loop of its own; the
 // shell's UI thread pumps it, with or without the manager window open.
 class NotesPageWindow final {

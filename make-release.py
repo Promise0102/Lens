@@ -63,12 +63,26 @@ def check_app(folder):
         return path
 
     for name in ('Lens.ico','taskbar-runtime/x64/LensTaskbar.exe','taskbar-runtime/arm64/LensTaskbar.exe',
-                 'ui/lyric-overlay.js','ui-recovery/lyric-overlay.js','ui/system-glass.css','ui/system-glass.js',
-                 'ui/organizer.css','ui-recovery/organizer.css','ui/link.js','Link/WindSend-S-Rust.exe',
+                 'ui/assets/lume-prism.png','ui/assets/weather/locations.json',
+                 'ui/assets/island-preview/cover.png','ui/assets/notifications/off-work-countdown.wav',
+                 'Link/WindSend-S-Rust.exe',
                  'licenses/WindSend-MIT.txt',
                  'WiFi/LICENSE.txt','WiFi/OpenSource.txt','WiFi/WebView2-LICENSE.txt','WiFi/WebView2-NOTICE.txt'):
         required(name)
-    for name in ('home-model.js','desktop-home.js','catalog.js','pages.js','home-backdrop.js','state.js'):
+    if (folder/'WebView2Loader.dll').exists():
+        raise ValueError('Legacy desktop loader in native package')
+    manifest=required('ui/payload-manifest.txt').read_text(encoding='utf-8').splitlines()
+    if not manifest or len(manifest)!=len(set(manifest)):
+        raise ValueError('Invalid native UI manifest')
+    expected=set(manifest)|{'payload-manifest.txt'}
+    for leaf in ('ui','ui-recovery'):
+        root=folder/leaf
+        if {p.relative_to(root).as_posix() for p in root.rglob('*') if p.is_file()}!=expected:
+            raise ValueError('Unlisted or missing native UI file in '+leaf)
+    for name in expected:
+        if name!='payload-manifest.txt' and (not name.startswith('assets/') or
+            Path(name).suffix.lower() in ('.js','.mjs','.html','.htm','.css')):
+            raise ValueError('Expected a native-only manager payload')
         if required('ui/'+name).read_bytes()!=required('ui-recovery/'+name).read_bytes():
             raise ValueError('Recovery UI mismatch: '+name)
     if any((folder/'Link'/p).exists() for p in ('tls','phones.json','config.yaml','logs')):
@@ -145,7 +159,7 @@ def source():
         for filename in ('Cargo.toml', 'build.rs', 'README.md', 'LICENSE'):
             path = crate / filename
             if path.is_file() and not path.is_symlink(): yield path
-        for directory in ('src', 'tests'):
+        for directory in ('src', 'tests', 'examples'):
             for path in sorted((crate / directory).rglob('*.rs')):
                 if path.is_file() and path.resolve().is_relative_to(crate) and not path.is_symlink(): yield path
     exclude = ['Lumedesktop-1.1.7/build-artifacts','Lumedesktop-1.1.7/showcase','Lumedesktop-1.1.7/native-rebuild/brim/obj','Lumedesktop-1.1.7/native-rebuild/brim/bin',
@@ -171,10 +185,10 @@ def source():
                     continue
                 if (d/filename).relative_to(base).as_posix() not in exclude and not filename.startswith(('.icon-', '.package-', '.copy-')):
                     yield d/filename
-    for item in ['package-local.ps1','prepare-explorer-glass.ps1','BUILD-LOCAL.md','使用说明.md','make-release.py','README.md','LICENSE','docs/THIRD-PARTY-NOTICES.txt','docs/images/music.png','docs/images/notifications.png']:
+    for item in ['.gitignore','.gitattributes','RUST-HANDOFF.md','package-local.ps1','prepare-explorer-glass.ps1','BUILD-LOCAL.md','使用说明.md','make-release.py','README.md','LICENSE','docs/THIRD-PARTY-NOTICES.txt','docs/images/music.png','docs/images/notifications.png']:
         yield base/item
     for item in ['ui-simulation.cjs','render-card.in','render-card.ps1','test-appearance.ps1','appearance-test.cpp',
-                 'measure-card.ps1','rust-model.ps1','host-libs.ps1',
+                 'measure-card.ps1','rust-model.ps1','host-libs.ps1','native-acceptance.ps1',
                  'engine-bench/bench.py','engine-bench/probe.js','engine-bench/EdgeHost.cs','engine-bench/results.json','engine-bench/测试说明.md']:
         p=base/'simulation'/item
         if p.is_file():yield p
@@ -215,11 +229,17 @@ if __name__=='__main__':
     options=argparse.ArgumentParser()
     options.add_argument('kind',choices=['app','source'])
     options.add_argument('--out',type=Path,default=base.parent)
+    options.add_argument('--stage', type=Path, help='Folder containing a clean staged Lens directory')
+    options.add_argument('--development', action='store_true', help='Create distinctly named local Rust validation artifacts')
     args=options.parse_args()
+    if args.stage:
+        stage=args.stage.resolve(strict=True)
     args.out.mkdir(exist_ok=True,parents=True)
-    prefix=title+'-'+ver+'-'
+    prefix=title+('-Rust-dev-' if args.development else '-')+ver+'-'
     if args.kind=='app':
         folder=stage/title
+        if (folder/'Link/Android/UNSIGNED-VALIDATION.txt').exists() and not args.development:
+            raise ValueError('Unsigned Android fixture requires --development.')
         check_glass(folder/'Glass')
         if (folder/'Plugins').exists() or (folder/'licenses'/'LICENSE-LyricsIslandBNCM.txt').exists():
             raise ValueError('Retired files present in staging folder')

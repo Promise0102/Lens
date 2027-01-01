@@ -28,13 +28,21 @@ static DEMO_DATA: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
     )
     .expect("bundled demo")
 });
-pub fn sample() -> Data {
-    Data {
-        info: DEMO_DATA.get("/api/info").cloned(),
-        band: DEMO_DATA.get("/api/current_band").cloned(),
-        inbox: DEMO_DATA.get("/api/sms").cloned(),
-        unauthorized: false,
+pub fn sample(request: crate::transport::Request) -> Data {
+    let mut result = Data {
+        request,
+        ..Default::default()
+    };
+    for (i, path, _) in request.paths() {
+        let value = DEMO_DATA.get(path).cloned();
+        match i {
+            0 => result.info = value,
+            1 => result.band = value,
+            2 => result.inbox = value,
+            _ => result.extra[(i - 3) % 2] = value,
+        }
     }
+    result
 }
 fn same(url: &str, origin: &str) -> bool {
     Url::parse(url).is_ok_and(|u| {
@@ -563,7 +571,13 @@ fn demo_is_read_only() {
     assert!(!probe_allowed("PUT", "/api/info"));
     assert!(!probe_allowed("GET", "/api%2Fsms"));
     let mut card = crate::values::Card::default();
-    card.update(&sample(), 42);
+    card.update(
+        &sample(crate::transport::Request {
+            page: "",
+            card: true,
+        }),
+        42,
+    );
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&card.packet(true, 42)).unwrap()["status"],
         "ok"

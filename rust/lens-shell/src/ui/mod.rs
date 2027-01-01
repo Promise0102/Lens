@@ -283,6 +283,7 @@ pub struct Ui {
     clip: Option<transfer::Clip>,
     clip_request: u32,
     paste_sample: usize,
+    paste_wheel: i32,
     dock: Value,
     island: Value,
     catalog: Vec<Value>,
@@ -338,6 +339,7 @@ impl Ui {
             clip: None,
             clip_request: 0,
             paste_sample: 0,
+            paste_wheel: 0,
             dock: dock::model(),
             island: island_time::model(),
             catalog: catalog::CARDS.iter().map(catalog::module).collect(),
@@ -393,6 +395,7 @@ impl Ui {
         self.draft = None;
         self.motion.clear();
         self.demo_start = None;
+        self.paste_wheel = 0;
         self.hits.clear();
         self.page_at = Some(self.tick);
     }
@@ -712,6 +715,7 @@ impl Ui {
         match event {
             Event::Move(x, y) => self.move_pointer(x, y),
             Event::Down(x, y) => {
+                self.paste_wheel = 0;
                 self.focus.clear();
                 self.draft = None;
                 self.pressed = self.find(x, y).cloned();
@@ -754,6 +758,7 @@ impl Ui {
                 }
             }
             Event::Leave => {
+                self.paste_wheel = 0;
                 self.over.clear();
                 self.pressed = None;
                 self.draft = None;
@@ -761,11 +766,12 @@ impl Ui {
             Event::Wheel(x, y, amount) => {
                 if amount.is_finite()
                     && amount != 0.
+                    && self.pressed.is_none()
                     && self
                         .find(x, y)
                         .is_some_and(|h| matches!(h.action, Control::PasteSample(_)))
                 {
-                    self.cycle_sample(amount < 0.);
+                    self.scroll_samples(amount);
                 } else if self.memo() && amount.is_finite() && amount != 0. {
                     self.memo_key(if amount < 0. { 34 } else { 33 });
                 } else if self.prompt.is_none()
@@ -777,6 +783,7 @@ impl Ui {
                     self.pressed = None;
                     self.draft = None;
                     self.over.clear();
+                    self.paste_wheel = 0;
                     self.target = (self.target - amount * 0.65).clamp(0., self.limit)
                 }
             }
@@ -791,6 +798,7 @@ impl Ui {
                 }
             }
             Event::Blur => {
+                self.paste_wheel = 0;
                 if self.recording() {
                     self.reset_focus();
                 }

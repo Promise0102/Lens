@@ -26,11 +26,21 @@ enum class Restore : unsigned {Skip,Stop,Inline,Decode,Sidecar};
 struct Decision {Restore action;unsigned effect;std::size_t bytes;bool fits;};
 enum class File : unsigned {Other,Temporary,Image};
 struct Save {bool image,stored,metadata,migrate;};
+struct Record {Clip clip;Metadata metadata;Bytes thumbnail;};
+struct Archive {const void* ctx;std::size_t count;Record (*read)(const void*,std::size_t) noexcept;};
+struct Target {
+    void* ctx;
+    bool (*admit)(void*,const Record*,Restore,bool) noexcept;
+    bool (*stash)(void*,Text) noexcept;
+};
+static_assert(sizeof(Record)==136&&sizeof(Archive)==24&&sizeof(Target)==24);
 static_assert(sizeof(Clip)==96&&sizeof(History)==24&&sizeof(Plan)==24&&sizeof(Decision)==24&&sizeof(Save)==4);
 extern "C" {
 extern const std::size_t lens_clip_max_image,lens_clip_max_path,lens_clip_max_files,lens_clip_disk_limit;
 extern const std::size_t lens_clip_max_rows,lens_clip_stash_limit;
 extern const unsigned lens_clip_schema;
+bool lens_clip_encode(const Archive*,Paths,const void*,bool (*)(const void*,Bytes) noexcept) noexcept;
+bool lens_clip_decode(Bytes,const Target*) noexcept;
 bool lens_clip_files_valid(Paths) noexcept;
 bool lens_clip_stash(Paths,Text) noexcept;
 std::uint64_t lens_clip_hash(Bytes) noexcept;

@@ -6,7 +6,6 @@ namespace lume::shell {
 using namespace platform::windows;
 namespace {
 constexpr widget::Limits Limits{400,190,320,152,720,720};
-extern "C" bool lens_panel_event(const widget_panel::Panel*,HWND,UINT,WPARAM,LPARAM,LRESULT*);
 }
 struct AlmanacSession::Impl : widget_panel::Owner {
     Now now;
@@ -39,14 +38,9 @@ struct AlmanacSession::Impl : widget_panel::Owner {
         return 0;
     }
     WidgetWindowPorts Ports(){
-        auto ports=Common();
+        WidgetWindowPorts ports{};
         ports.draw=[this](WidgetCanvas& c,float w,float h){view.Draw(c,w,h);};
         ports.panels=[this](float w,float h){return view.Panels(w,h);};
-        ports.event=[this](HWND h,UINT m,WPARAM w,LPARAM l)->std::optional<LRESULT>{
-            LRESULT result{};
-            if(handle&&lens_panel_event(handle,h,m,w,l,&result))return result;
-            return {};
-        };
         ports.glassScope=glass_scope::Almanac;
         ports.createLabel=L"新建黄历";
         return ports;

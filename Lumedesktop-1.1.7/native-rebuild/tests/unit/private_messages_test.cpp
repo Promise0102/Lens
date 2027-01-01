@@ -29,17 +29,17 @@ Number Address(const Record& r) {
 }
 
 int main() {
-    const fs::path root = LUME_SOURCE_ROOT;
+    const fs::path root = fs::u8path(LUME_SOURCE_ROOT);
     std::map<Record, std::string> found;
     const std::regex literal(R"(WM_APP\s*\+\s*(0[xX][0-9a-fA-F]+|[0-9]+))");
     const std::regex assertion(R"(^\s*static_assert\s*\(.+==\s*$)");
     const auto scan = [&](const fs::path& top, bool rust) {
-        if (!fs::is_directory(top)) { Fail("missing message source tree: " + top.generic_string()); return; }
+        if (!fs::is_directory(top)) { Fail("missing message source tree: " + top.generic_u8string()); return; }
         for (const auto& entry : fs::recursive_directory_iterator(top)) {
             const auto ext = entry.path().extension();
             if (!entry.is_regular_file()) continue;
             if (rust ? ext != ".rs" : (ext != ".cpp" && ext != ".h" && ext != ".hpp" && ext != ".inl")) continue;
-            const auto relative = entry.path().lexically_relative(root).generic_string();
+            const auto relative = entry.path().lexically_relative(root).generic_u8string();
             if (relative.find("/upstream/") != std::string::npos) continue;
             std::ifstream in(entry.path());
             if (!in) { Fail("could not read " + relative); continue; }

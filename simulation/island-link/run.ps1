@@ -18,7 +18,11 @@ try{
     $wic=Read-IslandSection $helpers 'void Check(' 'struct Sample {'
     [IO.File]::WriteAllText("$build\actions.inl",$code,[Text.UTF8Encoding]::new($false))
     [IO.File]::WriteAllText("$build\wic.inl",$wic,[Text.UTF8Encoding]::new($false))
-    & cl.exe /nologo /std:c++17 /W4 /WX /utf-8 /EHsc /MT /O2 /DUNICODE /D_UNICODE /DNOMINMAX /D_WIN32_WINNT=0x0A00 /DWINVER=0x0A00 /DWIN32_LEAN_AND_MEAN "/I$native" "/I$build" "/Fo:$build\fixture.obj" "/Fe:$build\fixture.exe" "$PSScriptRoot\fixture.cpp" "$lib\lume-widget-ui.lib" /link d2d1.lib dwrite.lib ole32.lib windowscodecs.lib gdi32.lib user32.lib gdiplus.lib
+    $refs=& "$PSScriptRoot\..\host-libs.ps1" -BuildDir $lib
+    Push-Location $lib
+    try{
+    & cl.exe /nologo /std:c++17 /W4 /WX /utf-8 /EHsc /MT /O2 /DUNICODE /D_UNICODE /DNOMINMAX /D_WIN32_WINNT=0x0A00 /DWINVER=0x0A00 /DWIN32_LEAN_AND_MEAN "/I$native" "/I$build" "/Fo:$build\fixture.obj" "/Fe:$build\fixture.exe" "$PSScriptRoot\fixture.cpp" /link /OPT:REF @refs
+    }finally{Pop-Location}
     if($LASTEXITCODE){throw 'MSVC compilation failed'}
     Push-Location $PSScriptRoot
     try{& "$build\fixture.exe";if($LASTEXITCODE){throw 'Offline test failed'}}finally{Pop-Location}

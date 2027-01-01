@@ -110,6 +110,7 @@ struct Timing {bool checkScreens;UINT artwork;};
 struct Refresh {bool skip,reset,notify,prewarm;};
 struct Startup {bool active,running,idle,animation,stopped,helper,task,applying;};
 struct Motion {bool enabled,poll;UINT delay;};
+enum class MotionCompletion : unsigned { Done, Reconcile, Error };
 enum class Restore:unsigned {Wait,Cancel,Retry};
 enum class Drop:unsigned {None,Recycle,Group,Pin};
 enum class Group:unsigned {Ignore,Rename,Delete,Pin,Unpin,Reveal,Move};
@@ -185,6 +186,7 @@ Watch lens_dock_watch(bool,bool,bool,bool,bool) noexcept;
 Timing lens_dock_timing(bool,ULONGLONG,ULONGLONG,ULONGLONG,bool) noexcept;
 Refresh lens_dock_refresh(bool,bool,bool,bool,bool,bool,bool) noexcept;
 Motion lens_dock_motion_plan(const Startup*) noexcept;
+MotionCompletion lens_dock_motion_complete(bool,bool,bool) noexcept;
 Restore lens_dock_restore_tick(bool,bool,bool,bool) noexcept;
 UINT lens_dock_restore_delay(UINT,bool,bool,bool) noexcept;
 UINT lens_dock_event_delay(bool,bool) noexcept;
@@ -1307,9 +1309,11 @@ struct DockSession::Impl {
         }
         if (motionTask.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) return;
         const bool ok = FinishMotion();
-        // A second transition while busy supersedes the previous request.
-        if (motionEnabling != MotionSettings(prefs).enabled) { BeginMotion(); return; }
-        if (ok) return;
+        switch(session::lens_dock_motion_complete(motionEnabling,MotionPlan(prefs).enabled,ok)){
+        case session::MotionCompletion::Done:return;
+        case session::MotionCompletion::Reconcile:BeginMotion();return;
+        case session::MotionCompletion::Error:break;
+        }
         const auto state = animation.Snapshot();
         diag::Log("dock", std::string("animation unavailable: ") + MinimizeAnimationErrorName(state.error) +
                   " win32=" + std::to_string(state.systemError) + " attempt=" + std::to_string(motionAttempts));

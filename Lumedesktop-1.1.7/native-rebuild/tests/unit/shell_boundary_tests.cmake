@@ -31,7 +31,8 @@ set_tests_properties(lume-music-library-coordinator-test PROPERTIES TIMEOUT 10 L
 add_executable(lume-notes-material-selection-test notes_material_selection_test.cpp
   ${PROJECT_SOURCE_DIR}/apps/shell/notes_session.cpp)
 target_include_directories(lume-notes-material-selection-test PRIVATE ${PROJECT_SOURCE_DIR})
-target_compile_definitions(lume-notes-material-selection-test PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+# This fixture supplies its own fake NotesPageWindow, without a WebView SDK.
+target_compile_definitions(lume-notes-material-selection-test PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX LENS_NOTES_WINDOW_HOST)
 target_link_libraries(lume-notes-material-selection-test PRIVATE lume-core lume-platform-windows user32)
 set_target_properties(lume-notes-material-selection-test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 lume_enable_native_warnings(lume-notes-material-selection-test)

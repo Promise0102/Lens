@@ -137,6 +137,12 @@ impl Ui {
             return None;
         }
         let kind = snapshot["type"].as_str()?;
+        if kind == "clipboard-count" {
+            // A count notification is independent from the settings response.
+            // Never retain clipboard content or acknowledge in-flight changes.
+            self.quick_count(snapshot["count"].as_u64()?);
+            return None;
+        }
         if kind == "island-clip-preview" {
             self.receive_clip(snapshot);
             return None;

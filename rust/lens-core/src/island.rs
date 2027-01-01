@@ -21,6 +21,7 @@ pub mod notifications;
 mod overlay;
 mod paint;
 mod picker;
+pub use picker::picker_colors;
 mod playback;
 mod popup;
 mod preferences;

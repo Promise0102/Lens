@@ -65,7 +65,12 @@ void Tester(){
     using Zone=Sheet::Zone;
     const auto a=GetTickCount64();
     s.Aim(Zone::Tray,a);
-    Check(s.Transition(a+45)&&!s.Transition(a+145)&&s.Highlight(Zone::Tray,a+45)>.01f,"brief left animation");
+    // Switching halfway samples the live Rust interpolation. Neither the
+    // C++ fixture nor the contact list computes the easing curve.
+    auto reversed=s.State();
+    Check(s.Transition(a+45)&&!s.Transition(a+145)&&
+          island_link::lens_island_destination_aim(&reversed,static_cast<unsigned>(Zone::Phones),a+45)&&
+          reversed.from[0]>.01f&&reversed.from[0]<1.f&&reversed.from[1]==0.f,"brief left animation");
     s.zoneTick=0;
     Draw(s,L"drag-left.png");
     Check(r.LinkZone({30,75})==Zone::Tray&&r.LinkZone({194,80})==Zone::None&&r.LinkZone({310,80})==Zone::Phones,"drag halves");

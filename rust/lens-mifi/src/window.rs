@@ -1,4 +1,4 @@
-//! Native Win32 controls. WebView owns only the embedded device viewport.
+//! Native Win32 controls. WebView is only created for explicit compatibility operations.
 //! Queue commands for the main loop so COM message pumping cannot re-enter App.
 use crate::{
     Screen, Settings,
@@ -37,6 +37,13 @@ pub enum Command {
     Changed,
     Resize,
     Network,
+    SignIn,
+    Remember,
+    SignOut,
+    Compatibility,
+    Refresh,
+    Previous,
+    Next,
 }
 use Command::*;
 const TRAY: u32 = WM_APP + 1;
@@ -61,14 +68,27 @@ const BANNER: usize = 11;
 const RETRY: usize = 12;
 const STATE: usize = 13;
 const NAV: usize = 14;
-const RESTORE: usize = 18;
-const QUIT: usize = 19;
-const FULL: usize = 20;
-const HIDE: usize = 21;
-const CLOSE: usize = 22;
-const CHANGED: usize = 23;
-const RESIZE: usize = 24;
-const NETWORK: usize = 25;
+const PASSWORD: usize = 18;
+const LOGIN: usize = 19;
+const REMEMBER: usize = 20;
+const LOGOUT: usize = 21;
+const COMPAT: usize = 22;
+const REFRESH: usize = 23;
+const SENDER: usize = 24;
+const BODY: usize = 25;
+const COUNT: usize = 26;
+const PREV: usize = 27;
+const NEXT: usize = 28;
+const HINT2: usize = 29;
+const METRIC: usize = 30;
+const RESTORE: usize = METRIC + 10;
+const QUIT: usize = 41;
+const FULL: usize = 42;
+const HIDE: usize = 43;
+const CLOSE: usize = 44;
+const CHANGED: usize = 45;
+const RESIZE: usize = 46;
+const NETWORK: usize = 47;
 const BG: COLORREF = COLORREF(0x0c0907);
 
 fn material(hwnd: HWND) {
@@ -100,6 +120,13 @@ fn material(hwnd: HWND) {
 
 fn translate(id: usize) -> Option<Command> {
     Some(match id {
+        LOGIN => SignIn,
+        REMEMBER => Remember,
+        LOGOUT => SignOut,
+        COMPAT => Compatibility,
+        REFRESH => Refresh,
+        PREV => Previous,
+        NEXT => Next,
         PIN => Pin,
         OPTIONS => Options,
         CONNECT => Connect,
@@ -155,12 +182,21 @@ fn font(size: i32, weight: i32) -> HFONT {
 }
 fn read(hwnd: HWND) -> String {
     let mut buf = [0u16; 2048];
+    // A long SMS must not be reassigned every time a layout changes. Doing
+    // so would reset the user's scroll and text selection in the read view.
+    let count = unsafe { GetWindowTextLengthW(hwnd) };
+    if count >= buf.len() as i32 {
+        let mut text = vec![0u16; count.min(16_384) as usize + 1];
+        let len = unsafe { GetWindowTextW(hwnd, &mut text) };
+        return String::from_utf16_lossy(&text[..len as usize]);
+    }
     let len = unsafe { GetWindowTextW(hwnd, &mut buf) };
     String::from_utf16_lossy(&buf[..len as usize])
 }
 fn paint(item: &DRAWITEMSTRUCT) {
     let id = item.CtlID as usize;
-    let label = matches!(id, TITLE | HINT | BANNER | STATE);
+    let label =
+        matches!(id, TITLE | HINT | HINT2 | SENDER | COUNT | BANNER | STATE) || id >= METRIC;
     let dc = item.hDC;
     let mut r = item.rcItem;
     let text = read(item.hwndItem);
@@ -171,6 +207,65 @@ fn paint(item: &DRAWITEMSTRUCT) {
         let bg = CreateSolidBrush(if glass { COLORREF(0) } else { BG });
         FillRect(dc, &r, bg);
         let _ = DeleteObject(bg.into());
+        if (METRIC..RESTORE).contains(&id) {
+            let brush = CreateSolidBrush(COLORREF(0x28231f));
+            let saved = SelectObject(dc, brush.into());
+            let pen = SelectObject(dc, GetStockObject(NULL_PEN));
+            let _ = RoundRect(dc, 0, 0, r.right, r.bottom, 16, 16);
+            SelectObject(dc, pen);
+            SelectObject(dc, saved);
+            let _ = DeleteObject(brush.into());
+            let dpi = GetDpiForWindow(item.hwndItem).max(96) as i32;
+            let (label, value) = text.split_once('\n').unwrap_or(("", &text));
+            let compact = r.bottom * 96 / dpi < 45;
+            let half = r.bottom / 2;
+            SetBkMode(dc, TRANSPARENT);
+            for (caption, top, bottom, size, color, weight) in [
+                (
+                    label,
+                    if compact {
+                        0
+                    } else {
+                        (half - 20 * dpi / 96).max(0)
+                    },
+                    half,
+                    if compact { 10 } else { 12 },
+                    0xc8b9ac,
+                    400,
+                ),
+                (
+                    value,
+                    half,
+                    if compact {
+                        r.bottom
+                    } else {
+                        (half + 27 * dpi / 96).min(r.bottom)
+                    },
+                    if compact { 12 } else { 16 },
+                    0xfff7ef,
+                    600,
+                ),
+            ] {
+                let face = font(size * dpi / 96, weight);
+                let old = SelectObject(dc, face.into());
+                SetTextColor(dc, COLORREF(color));
+                let mut box_rect = RECT {
+                    left: 6,
+                    top,
+                    right: r.right - 6,
+                    bottom,
+                };
+                DrawTextW(
+                    dc,
+                    &mut caption.encode_utf16().collect::<Vec<_>>(),
+                    &mut box_rect,
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+                );
+                SelectObject(dc, old);
+                let _ = DeleteObject(face.into());
+            }
+            return;
+        }
         if !label {
             let color = if item.itemState.0 & ODS_SELECTED.0 != 0 {
                 0x74422a
@@ -294,6 +389,14 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 } else if w.0 >> 16 == 0 {
                     send(hwnd, id);
                 }
+            }
+            WM_CTLCOLORSTATIC if GetDlgCtrlID(HWND(l.0 as *mut _)) == BODY as i32 => {
+                let dc = HDC(w.0 as *mut _);
+                let color = COLORREF(0x28231f);
+                SetTextColor(dc, COLORREF(0xfff7ef));
+                SetBkColor(dc, color);
+                SetDCBrushColor(dc, color);
+                return LRESULT(GetStockObject(DC_BRUSH).0 as isize);
             }
             WM_DRAWITEM if l.0 != 0 => {
                 paint(&*(l.0 as *const DRAWITEMSTRUCT));
@@ -505,7 +608,21 @@ impl Host {
             let mut items = [HWND::default(); RESTORE];
             let edit_font = font(15 * GetDpiForWindow(hwnd).max(96) as i32 / 96, 400);
             for (i, item) in items.iter_mut().enumerate().skip(1) {
-                let (class, style) = if i == ADDRESS {
+                let (class, style) = if i == PASSWORD {
+                    (
+                        w!("EDIT"),
+                        WINDOW_STYLE((ES_PASSWORD | ES_AUTOHSCROLL) as u32)
+                            | WS_BORDER
+                            | WS_TABSTOP,
+                    )
+                } else if i == BODY {
+                    (
+                        w!("EDIT"),
+                        WINDOW_STYLE((ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32)
+                            | WS_VSCROLL
+                            | WS_TABSTOP,
+                    )
+                } else if i == ADDRESS {
                     (
                         w!("EDIT"),
                         WINDOW_STYLE(ES_AUTOHSCROLL as u32) | WS_BORDER | WS_TABSTOP,
@@ -514,7 +631,9 @@ impl Host {
                     (
                         w!("BUTTON"),
                         WINDOW_STYLE(BS_OWNERDRAW as u32)
-                            | if matches!(i, TITLE | HINT | BANNER | STATE) {
+                            | if matches!(i, TITLE | HINT | HINT2 | SENDER | COUNT | BANNER | STATE)
+                                || i >= METRIC
+                            {
                                 WS_DISABLED
                             } else {
                                 WS_TABSTOP
@@ -543,6 +662,21 @@ impl Host {
                 Some(LPARAM(1)),
             );
             SendMessageW(items[ADDRESS], EM_SETLIMITTEXT, Some(WPARAM(1024)), None);
+            for control in [PASSWORD, BODY] {
+                SendMessageW(
+                    items[control],
+                    WM_SETFONT,
+                    Some(WPARAM(edit_font.0 as usize)),
+                    Some(LPARAM(1)),
+                );
+            }
+            SendMessageW(items[PASSWORD], EM_SETLIMITTEXT, Some(WPARAM(1024)), None);
+            SendMessageW(
+                items[PASSWORD],
+                EM_SETCUEBANNER,
+                Some(WPARAM(1)),
+                Some(LPARAM(w!("设备管理密码").as_ptr() as isize)),
+            );
             if SetTimer(Some(hwnd), 1, 80, None) == 0 {
                 return Err(Error::from_thread());
             }
@@ -628,6 +762,26 @@ impl Host {
             );
         }
     }
+    pub fn take_password(&self) -> zeroize::Zeroizing<String> {
+        let mut buf = zeroize::Zeroizing::new([0u16; 1025]);
+        let len =
+            unsafe { GetWindowTextW(self.items[PASSWORD], buf.as_mut_slice()) }.max(0) as usize;
+        self.clear_password();
+        zeroize::Zeroizing::new(String::from_utf16_lossy(&buf[..len]))
+    }
+    pub fn clear_password(&self) {
+        unsafe {
+            let _ = SetWindowTextW(self.items[PASSWORD], w!(""));
+            SendMessageW(self.items[PASSWORD], EM_EMPTYUNDOBUFFER, None, None);
+        }
+    }
+    pub fn focus_password(&self) {
+        if !cfg!(any(test, feature = "fixture")) {
+            unsafe {
+                let _ = SetFocus(Some(self.items[PASSWORD]));
+            }
+        }
+    }
     pub fn address(&self) -> String {
         read(self.items[ADDRESS])
     }
@@ -695,6 +849,9 @@ impl Host {
         ready: bool,
         view: Option<&View>,
         hidden: bool,
+        panel: Option<&crate::dashboard::Dashboard>,
+        remember: bool,
+        signing: bool,
     ) {
         let mut rect = RECT::default();
         unsafe {
@@ -712,7 +869,7 @@ impl Host {
             unsafe {
                 let changed =
                     SetWindowLongPtrW(item, GWLP_USERDATA, selected as isize) != selected as isize;
-                if id != ADDRESS && read(item) != title {
+                if id != ADDRESS && id != PASSWORD && read(item) != title {
                     let _ = SetWindowTextW(item, &HSTRING::from(title));
                 }
                 let _ = SetWindowPos(
@@ -744,7 +901,25 @@ impl Host {
         } else {
             "未连接"
         };
-        place(STATE, 16, 7, width - 196, 30, state, false);
+        if view.is_some() && !cfg!(feature = "fixture") {
+            place(COMPAT, 12, 7, 100, 30, "返回原生", false);
+        } else {
+            place(
+                STATE,
+                16,
+                7,
+                width - 196,
+                30,
+                if screen == Screen::Login {
+                    "设备登录"
+                } else if !note.is_empty() && online {
+                    note
+                } else {
+                    state
+                },
+                false,
+            );
+        }
         place(
             PIN,
             width - 172,
@@ -805,7 +980,183 @@ impl Host {
                 );
             }
         }
-        if !online {
+        if screen == Screen::Login {
+            let address = self.address();
+            let w = (width - 40).min(390);
+            let x = (width - w) / 2;
+            let y = ((height - 310) / 2 + 10).max(44);
+            place(TITLE, x, y, w, 34, "登录 WiFi 设备", false);
+            place(
+                HINT,
+                x,
+                y + 36,
+                w,
+                42,
+                if note.is_empty() { &address } else { note },
+                false,
+            );
+            place(PASSWORD, x, y + 85, w, 34, "", false);
+            place(
+                REMEMBER,
+                x,
+                y + 128,
+                w,
+                31,
+                if remember {
+                    "✓  本机加密保留会话"
+                } else {
+                    "仅本次登录  ·  点此保留会话"
+                },
+                remember,
+            );
+            place(
+                LOGIN,
+                x,
+                y + 170,
+                w,
+                38,
+                if signing { "正在登录…" } else { "登录" },
+                true,
+            );
+            place(COMPAT, x, y + 218, w / 2 - 4, 34, "完整操作", false);
+            place(
+                DEMO,
+                x + w / 2 + 4,
+                y + 218,
+                w / 2 - 4,
+                34,
+                "离线体验",
+                false,
+            );
+            place(
+                HINT2,
+                x,
+                y + 262,
+                w,
+                30,
+                "只在可信网络使用，密码不会保存。",
+                false,
+            );
+            unsafe {
+                let _ = EnableWindow(self.items[LOGIN], !signing);
+            }
+        } else if online && view.is_none() {
+            let panel = panel.expect("native screen has a model");
+            let sms = active == "sms";
+            let y = top + 3;
+            let w = width - 28;
+            place(
+                TITLE,
+                14,
+                y,
+                w - 89,
+                36,
+                if !panel.received {
+                    "正在读取…"
+                } else if !panel.available {
+                    "设备数据不可用"
+                } else {
+                    LABELS[PAGES.iter().position(|p| *p == active).unwrap_or(0)]
+                },
+                false,
+            );
+            place(REFRESH, width - 96, y + 2, 82, 32, "刷新", false);
+            let controls = height - 96;
+            if !demo {
+                place(LOGOUT, 14, controls, (w - 8) / 3, 32, "退出登录", false);
+                place(
+                    COMPAT,
+                    22 + (w - 8) / 3,
+                    controls,
+                    w - (w - 8) / 3 - 8,
+                    32,
+                    match active {
+                        "traffic" => "限额与重置  ·  完整操作",
+                        "advanced" => "频段与锁定  ·  完整操作",
+                        "sms" => "发送与管理  ·  完整操作",
+                        _ => "完整操作",
+                    },
+                    false,
+                );
+            } else {
+                place(COMPAT, 14, controls, w, 32, "完整操作  ·  离线体验", false);
+            }
+            let first = y + 42;
+            if sms {
+                let total = panel.rows.len();
+                if let Some((sender, body)) = panel.rows.get(panel.index) {
+                    place(SENDER, 14, first, w, 33, sender, true);
+                    place(
+                        BODY,
+                        14,
+                        first + 37,
+                        w,
+                        (controls - first - 86).max(35),
+                        body,
+                        false,
+                    );
+                    place(PREV, 14, controls - 42, 84, 32, "上一条", false);
+                    place(
+                        COUNT,
+                        104,
+                        controls - 42,
+                        w - 180,
+                        32,
+                        &format!("{} / {total}", panel.index + 1),
+                        false,
+                    );
+                    place(NEXT, width - 98, controls - 42, 84, 32, "下一条", false);
+                } else {
+                    place(
+                        HINT,
+                        14,
+                        first + 24,
+                        w,
+                        42,
+                        if panel.received && panel.available {
+                            "收件箱暂无短信"
+                        } else if panel.received {
+                            "暂时无法读取短信"
+                        } else {
+                            "正在读取收件箱…"
+                        },
+                        false,
+                    );
+                }
+            } else if !panel.rows.is_empty() && panel.available {
+                let rows = panel.rows.len().min(10).div_ceil(2) as i32;
+                // A 380 × 432 window has only about 170 DIP below the banner.
+                // Keep the last metric row above the operations and tab bars.
+                let row_height = ((controls - first) / rows).clamp(26, 103);
+                let cell = (w - 8) / 2;
+                for (index, (label, text)) in panel.rows.iter().take(10).enumerate() {
+                    let col = (index % 2) as i32;
+                    place(
+                        METRIC + index,
+                        14 + col * (cell + 8),
+                        first + index as i32 / 2 * row_height,
+                        cell,
+                        row_height - 5,
+                        &format!("{label}\n{text}"),
+                        false,
+                    );
+                }
+            } else {
+                place(
+                    HINT,
+                    14,
+                    first + 14,
+                    w,
+                    42,
+                    if panel.received {
+                        "请检查设备网络，或点「完整操作」打开原管理页。"
+                    } else {
+                        "正在获取设备信息…"
+                    },
+                    false,
+                );
+            }
+        } else if !online {
             let w = (width - 36).min(400);
             let x = (width - w) / 2;
             let y = (height - 288) / 2 + 12;
@@ -887,6 +1238,9 @@ impl Host {
             if !show {
                 unsafe {
                     let _ = ShowWindow(self.items[i], SW_HIDE);
+                    if i == BODY && GetWindowTextLengthW(self.items[i]) > 0 {
+                        let _ = SetWindowTextW(self.items[i], w!(""));
+                    }
                 }
             }
         }
@@ -902,6 +1256,78 @@ impl Host {
             );
         }
     }
+    #[cfg(all(feature = "fixture", test))]
+    pub fn validate_native(&self, panel: &crate::dashboard::Dashboard) {
+        // These controls belong only to our hidden, offline test HWND.
+        unsafe {
+            assert!(!IsWindowVisible(self.hwnd).as_bool());
+            let dpi = GetDpiForWindow(self.hwnd) as i32;
+            for (w, h) in [(380, 432), (464, 680)] {
+                SetWindowPos(
+                    self.hwnd,
+                    None,
+                    0,
+                    0,
+                    w * dpi / 96,
+                    h * dpi / 96,
+                    SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOMOVE,
+                )
+                .unwrap();
+                for (screen, demo) in [
+                    (Screen::Online, true),
+                    (Screen::Online, false),
+                    (Screen::Login, false),
+                ] {
+                    self.render(
+                        screen,
+                        false,
+                        demo,
+                        false,
+                        panel.request.page,
+                        "",
+                        true,
+                        None,
+                        false,
+                        Some(panel),
+                        false,
+                        false,
+                    );
+                    let mut client = RECT::default();
+                    GetClientRect(self.hwnd, &mut client).unwrap();
+                    let mut origin = POINT::default();
+                    assert!(ClientToScreen(self.hwnd, &mut origin).as_bool());
+                    let mut items: Vec<(usize, RECT)> = Vec::new();
+                    for (i, &item) in self.items.iter().enumerate().skip(1) {
+                        if GetWindowLongW(item, GWL_STYLE) as u32 & WS_VISIBLE.0 == 0 {
+                            continue;
+                        }
+                        let mut r = RECT::default();
+                        GetWindowRect(item, &mut r).unwrap();
+                        let _ = OffsetRect(&mut r, -origin.x, -origin.y);
+                        assert!(
+                            r.top >= 0
+                                && r.left >= 0
+                                && r.right <= client.right
+                                && r.bottom <= client.bottom,
+                            "control {i} outside client at {w}x{h}"
+                        );
+                        for (j, prior) in &items {
+                            assert!(
+                                r.right <= prior.left
+                                    || r.left >= prior.right
+                                    || r.bottom <= prior.top
+                                    || r.top >= prior.bottom,
+                                "control {i} overlaps {j} at {w}x{h}"
+                            );
+                        }
+                        items.push((i, r));
+                    }
+                    assert!(items.iter().any(|(i, _)| *i == COMPAT));
+                }
+            }
+        }
+    }
+
     #[cfg(feature = "fixture")]
     pub fn exercise(&self, view: &View) -> Result<String> {
         // Use only the hidden fixture HWND. Verify real styles and rectangles,
@@ -959,6 +1385,9 @@ impl Host {
                         "",
                         true,
                         Some(view),
+                        false,
+                        None,
+                        false,
                         false,
                     );
                     let mut client = RECT::default();
@@ -1025,6 +1454,7 @@ impl Host {
                     match m.wParam.0 {
                         0x4c if ctrl => return Some(Some(Options)),
                         0x54 if ctrl => return Some(Some(Pin)),
+                        13 if m.hwnd == self.items[PASSWORD] => return Some(Some(SignIn)),
                         13 if m.hwnd == self.items[ADDRESS] => return Some(Some(Connect)),
                         27 => return Some(Some(Back)),
                         9 => {

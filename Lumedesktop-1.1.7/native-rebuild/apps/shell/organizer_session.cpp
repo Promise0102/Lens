@@ -149,7 +149,7 @@ enum class Fold:unsigned{Stay,Finish,Strip,Previous,Live};
 struct FoldPlan{Fold target;float from;};
 struct MotionInput{
     WidgetRect viewport;OrganizerPoint point;float scroll,maxScroll,progress;
-    bool pointer,collapsed,drag,external,marquee,folding,active;
+    bool pointer,collapsed,drag,external,marquee,folding,active,suspended;
 };
 struct MotionPlan{float scroll;UINT interval;bool preview,marquee;};
 struct WindowSize{int width,height,minWidth,minHeight,maxWidth,maxHeight;};
@@ -386,7 +386,10 @@ struct OrganizerSession::Impl {
             },false,true,false,{}
         },[this](float width,float height){
             return shelf::lens_organizer_radius(width,height,Collapsed(),view.folding,view.unfold);
-        },[this](float w,float h){return RevealBounds(w,h);},[this](bool visible){PlanIconRetry(visible);})){}
+        },[this](float w,float h){return RevealBounds(w,h);},[this](bool visible){
+                if(!visible)PauseMotion();
+                PlanIconRetry(visible);
+            })){}
         ~Entry(){Stop();}
         // id names the host collection that owns this window; Collection() is
         // the visible tab whose items are shown and edited.
@@ -525,14 +528,19 @@ struct OrganizerSession::Impl {
         }
         shelf::MotionPlan MotionTick(const OrganizerLayout& layout,float elapsed)const{
             const shelf::MotionInput input{layout.viewport,pointer.value_or(OrganizerPoint{}),view.scroll,layout.maxScroll,view.unfold,
-                pointer.has_value(),pointer&&Collapsed(),interaction.Dragging(),externalDrop,marquee.has_value(),view.folding,motion.Active()};
+                pointer.has_value(),pointer&&Collapsed(),interaction.Dragging(),externalDrop,marquee.has_value(),view.folding,motion.Active(),!window.ContentVisible()};
             return shelf::lens_organizer_motion_tick(&input,elapsed);
+        }
+        void PauseMotion(){
+            if(motionTimer&&window.Handle())KillTimer(window.Handle(),MotionTimer);
+            motionTimer=false;
+            lastMotionTick=lastScrollTick=0;
         }
         void ScheduleMotion(const OrganizerLayout& layout){
             const auto hwnd=window.Handle();if(!hwnd)return;
             const auto plan=MotionTick(layout,shelf::lens_organizer_elapsed(0,0,true));
             if(plan.interval&&!motionTimer)motionTimer=SetTimer(hwnd,MotionTimer,plan.interval,nullptr)!=0;
-            else if(!plan.interval&&motionTimer){KillTimer(hwnd,MotionTimer);motionTimer=false;lastScrollTick=0;}
+            else if(!plan.interval&&motionTimer)PauseMotion();
         }
         void RefreshMotionSettings(){
             BOOL enabled=TRUE;
@@ -733,7 +741,7 @@ struct OrganizerSession::Impl {
             PlanIconRetry(false);missingIcons=false;
             shownId.clear();wasFolded=false;
             motionTimer=false;motion.Reset();interaction.Clear();interaction.EndDrag();pointer.reset();marquee.reset();
-            externalDrop=false;externalCount=0;lastMotionTick=0;dragPrimary.clear();
+            externalDrop=false;externalCount=0;lastMotionTick=lastScrollTick=0;dragPrimary.clear();
             dropHoverPending=false;dropHoverTarget.clear();dropExpanded=false;view.dropTarget=false;view.dropTab.reset();
             DestroyEditor();icons.Stop();window.Stop();iconUpdatePosted=false;
             view={};hover.reset();pressed.reset();lastClick=0;stopping=false;
@@ -1339,6 +1347,8 @@ struct OrganizerSession::Impl {
                 return 0;
             }
             if(message==WM_TIMER&&w==MotionTimer){
+                if(!motionTimer)return 0;
+                if(!window.ContentVisible()){PauseMotion();return 0;}
                 const auto now=GetTickCount64();
                 if(view.folding||view.unfold<1.f){
                     view.unfold=shelf::lens_organizer_fold(foldFrom,view.folding,now-unfoldStart);

@@ -115,6 +115,29 @@ fn history(data: &Value) -> Option<Value> {
     Some(json!({"revision":revision,"items":items}))
 }
 impl Ui {
+    pub(super) fn quick_count(&mut self, count: u64) {
+        let Some(link) = self.states.get_mut(LINK) else {
+            return;
+        };
+        let Some(limit @ 1..=50) = link["pasteLimit"].as_u64() else {
+            return;
+        };
+        if count > limit || (count != 0 && link["pasteHistory"] != true) {
+            return;
+        }
+        link["pasteCount"] = json!(count);
+        // A full list can receive a different clip without changing its count.
+        // Never reuse consent for the previous list. Leave unrelated dialogs
+        // and an in-progress appearance slider untouched.
+        if matches!(
+            self.prompt,
+            Some(Prompt::Confirm(
+                Confirm::Clear | Confirm::Disable | Confirm::Limit(LINK, "pasteLimit", _)
+            ))
+        ) {
+            self.reset_focus();
+        }
+    }
     fn panel_active(&self, scope: Id) -> bool {
         !self.hidden
             && matches!(

@@ -8,6 +8,12 @@ try {
     $common=@('--manifest-path',$manifest,'--target',$target,'--locked','--offline','-p','lens-mifi')
     & cargo test @common
     if($LASTEXITCODE){throw 'WiFi unit tests failed.'}
+    if($Fixture){
+        # Also exercise the production native navigation path with an isolated
+        # simulated device, before starting the WebView compatibility fixture.
+        & cargo test @common --features fixture
+        if($LASTEXITCODE){throw 'Native WiFi fixture tests failed.'}
+    }
     if($TestOnly){return}
     $mode=if($Fixture){'debug'}else{'release'}
     $extra=@('--release')

@@ -267,6 +267,87 @@ fn commands(input: &[i32]) -> Vec<i32> {
     menu
 }
 
+// Route 81 is shared by the header, Android input lane, permission sheet and
+// native timeline. No peer ID, session key, draft, image or clipboard payload
+// crosses JNI. A permission change may disarm a service, never start one.
+fn sync_surface(input: &[i32]) -> Vec<i32> {
+    let &[
+        phase,
+        current,
+        background,
+        connected,
+        notify,
+        pending,
+        busy,
+        diagnostic,
+    ] = input
+    else {
+        return vec![];
+    };
+    if !(0..=6).contains(&phase) || input[1..].iter().any(|&v| !matches!(v, 0 | 1)) {
+        return vec![];
+    }
+    let foreground = current != 0;
+    let running = matches!(phase, 0..=3);
+    let can_send = foreground && running && busy == 0;
+    let can_stop = background != 0;
+    let enabled = foreground && (can_stop || running && pending == 0);
+    let revoked = can_stop && notify == 0;
+    let tint = match phase {
+        2 => 1,         // live
+        0 | 1 | 3 => 2, // joining
+        4 => 0,         // paused
+        _ => 3,         // closed or closing
+    };
+    let link = match (can_stop, revoked, connected) {
+        (_, true, _) => 3,
+        (true, _, 1) => 2,
+        (true, _, _) => 1,
+        _ => 0,
+    };
+    let actions = i32::from(foreground && phase != 5)
+        | (i32::from(foreground && diagnostic != 0) << 1)
+        | (i32::from(foreground && running) << 2)
+        | (i32::from(can_send) << 3)
+        | (i32::from(enabled) << 4)
+        | (i32::from(revoked) << 5);
+    vec![1, tint, link, actions]
+}
+
+#[cfg(test)]
+#[test]
+fn sync_header_and_commands_follow_the_live_route_and_notification_access() {
+    for phase in 0..=6 {
+        for bits in 0..128 {
+            let input = [
+                phase,
+                bits & 1,
+                (bits >> 1) & 1,
+                (bits >> 2) & 1,
+                (bits >> 3) & 1,
+                (bits >> 4) & 1,
+                (bits >> 5) & 1,
+                (bits >> 6) & 1,
+            ];
+            let result = sync_surface(&input);
+            let mask = result[3];
+            assert_eq!(result[0], 1);
+            assert_eq!(mask & 8 != 0, phase < 4 && input[1] == 1 && input[6] == 0);
+            assert_eq!(mask & 32 != 0, input[2] == 1 && input[4] == 0);
+            assert_eq!(result[2] == 2, input[2..5] == [1, 1, 1]);
+            if input[1] == 0 {
+                assert_eq!(mask & 31, 0);
+            }
+            if input[2] == 0 && input[5] == 1 {
+                assert_eq!(mask & 16, 0);
+            }
+        }
+    }
+    assert!(sync_surface(&[7, 0, 0, 0, 0, 0, 0, 0]).is_empty());
+    assert!(sync_surface(&[2, 1, 1, 5, 0, 0, 0, 0]).is_empty());
+    assert!(sync_surface(&[2]).is_empty());
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_doraemon_windsend_ui_rust_RustUi_page(
     env: JNIEnv,
@@ -322,6 +403,7 @@ pub extern "system" fn Java_com_doraemon_windsend_ui_rust_RustUi_page(
         78 => super::lists::history_controls(&input),
         79 => super::forms::preferences(&input),
         80 => super::widgets::home_frame(&input),
+        81 => sync_surface(&input),
         49 => super::palette::scheme(&input),
         50 => super::palette::theme(&input),
         // Size and line height in sp, font weight, tracking in hundredths

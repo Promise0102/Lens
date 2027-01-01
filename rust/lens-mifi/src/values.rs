@@ -15,6 +15,8 @@ pub struct Data {
     pub band: Option<String>,
     pub inbox: Option<String>,
     pub unauthorized: bool,
+    pub request: crate::transport::Request,
+    pub extra: [Option<String>; 2],
 }
 
 #[derive(Default)]
@@ -71,7 +73,7 @@ fn temperature(v: &Value) -> Option<String> {
     }
     Some(format!("{} °C", (n * 10.).round() / 10.))
 }
-fn timestamp(v: &Value) -> Option<i64> {
+pub(crate) fn timestamp(v: &Value) -> Option<i64> {
     let s = scalar(v);
     if s.len() > 64 {
         return None;
@@ -92,7 +94,7 @@ fn timestamp(v: &Value) -> Option<i64> {
             .timestamp_millis(),
     )
 }
-fn object(s: &str) -> Option<Value> {
+pub(crate) fn object(s: &str) -> Option<Value> {
     fn bounded(v: &Value, depth: usize) -> bool {
         match v {
             Value::Object(m) => depth < 12 && m.values().all(|v| bounded(v, depth + 1)),

@@ -293,8 +293,8 @@ impl Scene<'_> {
         if self.ui.point.page == "clipboard" {
             self.note(
                 self.t(
-                    "长按 Ctrl+V，使用滚轮或 V 选择历史文本。",
-                    "Hold Ctrl+V and scroll or press V to select a recent clip.",
+                    "长按 Ctrl+V，滚轮或 V 切换，松开两键粘贴，Esc 取消。",
+                    "Hold Ctrl+V. Wheel or V selects, release both to paste, Esc cancels.",
                 ),
                 DIM,
             );
@@ -315,8 +315,15 @@ impl Scene<'_> {
                 );
                 self.note(
                     self.t(
-                        "关闭快捷粘贴将清空本机列表。缩小上限会移除超出的旧记录。",
-                        "Turning off clears this list. Lower limits discard older clips.",
+                        "记录仅存于内存，锁屏、关闭快捷粘贴或退出 Lens 后清空。",
+                        "In memory only. Lock, disable or quit Lens to clear the list.",
+                    ),
+                    DIM,
+                );
+                self.note(
+                    self.t(
+                        "调低上限会移除超出的旧记录，不影响系统剪贴板和灵动岛历史。",
+                        "Lower limits remove older clips only from this list.",
                     ),
                     DIM,
                 );

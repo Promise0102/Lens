@@ -18,8 +18,8 @@ use windows_sys::Win32::UI::{
 
 mod events;
 mod guides;
-mod panels;
 mod paint;
+mod panels;
 pub(super) use guides::Drag;
 use paint::Glass;
 
@@ -103,6 +103,7 @@ struct Host {
 
 struct Widget {
     h: Host,
+    panel: panels::Link<panels::Session>,
     alive: Cell<bool>,
     window: Cell<HWND>,
     display: Cell<HWND>,
@@ -155,10 +156,15 @@ impl Widget {
         if visible && self.pending.get() && !self.configuring.get() {
             self.paint();
         }
-        if self.alive.get()
-            && let Some(call) = self.h.visibility
-        {
-            (call)(self.h.data, visible)
+        if self.alive.get() {
+            self.panel.route(
+                |panel| panel.visible(visible),
+                || {
+                    if let Some(call) = self.h.visibility {
+                        call(self.h.data, visible)
+                    }
+                },
+            );
         }
     }
     fn current_bounds(&self) -> Preferences {
@@ -181,9 +187,14 @@ impl Widget {
         if matches!(action, Action::Bounds) {
             self.prefs.set(self.current_bounds())
         }
-        if let Some(call) = self.h.action {
-            call(self.h.data, action, &self.prefs.get())
-        }
+        self.panel.route(
+            |panel| panel.action(action, &self.prefs.get()),
+            || {
+                if let Some(call) = self.h.action {
+                    call(self.h.data, action, &self.prefs.get())
+                }
+            },
+        );
     }
     fn placement(&self, mut p: Preferences) -> Option<RECT> {
         if !self.live() {
@@ -483,6 +494,7 @@ extern "C" fn lens_widget_host_new(h: &Host) -> *const Widget {
     widgets::lens_surface_start(&mut motion, -1, true, false, 0);
     Rc::into_raw(Rc::new(Widget {
         h: *h,
+        panel: panels::Link::default(),
         alive: Cell::new(true),
         window: Cell::default(),
         display: Cell::default(),

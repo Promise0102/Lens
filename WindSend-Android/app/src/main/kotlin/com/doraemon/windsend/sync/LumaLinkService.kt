@@ -45,9 +45,18 @@ internal class LumaLinkService : Service() {
             .build()
     }
 
+    // Re-check platform grants when doing work, including after channel or
+    // permission changes in Settings. Never poll the clipboard for this.
+    private fun permitted(): Boolean {
+        if (canNotify(this)) return true
+        owner?.endBackground()
+        stopSelf()
+        return false
+    }
+
     private fun message(title: String, text: String) {
         scope.launch {
-            if (owner?.background?.value != true) return@launch
+            if (owner?.background?.value != true || !permitted()) return@launch
             val redacted = NotificationCompat.Builder(this@LumaLinkService, ALERTS)
                 .setSmallIcon(R.drawable.ic_sync_alt).setContentTitle("棱光互联").setContentText("收到一条电脑提醒").build()
             val card = NotificationCompat.Builder(this@LumaLinkService, ALERTS)
@@ -89,7 +98,7 @@ internal class LumaLinkService : Service() {
             if (notifications.getNotificationChannel(LIVE)?.importance == NotificationManager.IMPORTANCE_NONE) return@runCatching false
             ServiceCompat.startForeground(this, 9081, ongoing("正在连接电脑"),
                 if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0)
-            active.beginBackground { lock != null && !lock.isDeviceLocked }
+            active.beginBackground { lock != null && !lock.isDeviceLocked && permitted() }
         }.getOrDefault(false)
         if (!started) { stopSelf(); return START_NOT_STICKY }
         graph.islandInbox.background(id)
@@ -99,6 +108,7 @@ internal class LumaLinkService : Service() {
         scope.launch {
             var previous = 0L
             active.uiState.map { it.phase }.distinctUntilChanged().collectLatest { phase ->
+                if (!permitted()) return@collectLatest
                 val wait = DropProtocol.recoveryMs(
                     active.background.value, phase == ClipboardSyncUiPhase.ACTIVE,
                     phase == ClipboardSyncUiPhase.CLOSED,
@@ -113,7 +123,7 @@ internal class LumaLinkService : Service() {
                     wait > 0L -> {
                         delay(wait)
                         previous = wait
-                        if (active.background.value) active.reconnectNow()
+                        if (active.background.value && permitted()) active.reconnectNow()
                     }
                 }
             }
@@ -121,9 +131,10 @@ internal class LumaLinkService : Service() {
 
         scope.launch {
             combine(active.uiState.map { it.phase }.distinctUntilChanged(),active.islandConnected) { phase, ready ->
+                if (!permitted()) return@combine null
                 graph.islandInbox.background(id, ready)
                 DropProtocol.status(phase == ClipboardSyncUiPhase.ACTIVE, ready).decodeToString()
-            }.distinctUntilChanged().collectLatest { status -> runCatching { notifications.notify(9081,ongoing(status)) } }
+            }.distinctUntilChanged().collectLatest { status -> if (status != null) runCatching { notifications.notify(9081,ongoing(status)) } }
         }
         val link = LumaDropReceiver(applicationContext,
             { graph.deviceRepository.findById(id) },
@@ -153,7 +164,10 @@ internal class LumaLinkService : Service() {
         private const val ALERTS = "lumadesk.alerts"
         fun canNotify(context: Context) = (Build.VERSION.SDK_INT < 33 ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) &&
-            context.getSystemService(NotificationManager::class.java)?.areNotificationsEnabled() == true
+            context.getSystemService(NotificationManager::class.java)?.let {
+                it.areNotificationsEnabled() && (Build.VERSION.SDK_INT < 26 ||
+                    it.getNotificationChannel(LIVE)?.importance != NotificationManager.IMPORTANCE_NONE)
+            } == true
         fun start(context: Context, deviceId: String): Boolean = runCatching {
             ContextCompat.startForegroundService(context, Intent(context, LumaLinkService::class.java).putExtra(DEVICE, deviceId))
         }.isSuccess

@@ -58,7 +58,7 @@
 #include "core/ui/music_library_protocol.h"
 #include "platform/windows/clock_runtime.h"
 #include "platform/windows/local_settings_file_store.h"
-#include "platform/windows/webview_page_window.h"
+#include "platform/windows/manager_window.h"
 #include "platform/windows/reminder/local_reminder_runtime.h"
 #include "platform/windows/music_system_fonts.h"
 #include "platform/windows/widget_ui/desktop_level.h"
@@ -1548,7 +1548,7 @@ struct DesktopApplication::State {
     MusicFontAssetSession musicFonts;
     std::deque<ui::MusicPageCommand> musicCommands;
     LocalReminderRuntime reminders;
-    WebViewPageWindow window;
+    ManagerWindow window;
     std::unique_ptr<ApplicationTray> tray;
     std::unique_ptr<desktop_level::Watcher> desktopLevel;
     MaterialCapturePermissionSession materialPermission;

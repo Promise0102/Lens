@@ -325,7 +325,7 @@ fn glass_repair(release: &Release, bytes: &[u8], root: &Path) {
 }
 
 fn retirement(mut release: Release, bytes: &[u8], root: &Path) {
-    assert_eq!(release.retired.len(), 52);
+    assert_eq!(release.retired.len(), 58);
     for (name, digest) in &mut release.retired {
         let file = root.join(name);
         put(&file, "old release fixture");
@@ -335,7 +335,10 @@ fn retirement(mut release: Release, bytes: &[u8], root: &Path) {
     let extra = root.join(r"Plugins\user.plugin");
     put(&extra, "mine");
     put(root.join(custom), "custom");
-    assert_eq!(release.pending(root).unwrap().len(), 51);
+    assert_eq!(
+        release.pending(root).unwrap().len(),
+        release.retired.len() - 1
+    );
     interrupt(&release, bytes, root);
     for name in release.retired.keys() {
         if *name != custom {
@@ -460,4 +463,94 @@ fn rollback_conflict_preserves_modified_file_and_backup() {
         .path();
     assert_eq!(text(archive.join(r"ui\图标.txt")), "prior");
     assert_eq!(app_version(&root.join(APP)), Some(VERSION));
+}
+
+/// Optional acceptance of the actual setup/portable pair. Never start the app,
+/// change real shortcuts or pass a live installation to the installer.
+#[test]
+#[ignore = "installer/self-test.ps1 -Package ... -Setup ..."]
+fn staged_rust_package_upgrade_and_interrupted_rollback() {
+    let Some(package) = env::var_os("LENS_CHECK_RELEASE_ZIP") else {
+        return;
+    };
+    let setup = env::var_os("LENS_CHECK_RELEASE_EXE").expect("matching setup");
+    let bytes = fs::read(package).unwrap();
+    unsafe {
+        let module = LoadLibraryExW(
+            wide(setup).as_ptr(),
+            null_mut(),
+            LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE,
+        );
+        assert!(!module.is_null());
+        let item = FindResourceW(module, 102 as _, 10 as _);
+        assert!(!item.is_null());
+        let len = SizeofResource(module, item) as usize;
+        let data = LockResource(LoadResource(module, item));
+        assert!(!data.is_null());
+        assert!(std::slice::from_raw_parts(data.cast::<u8>(), len) == bytes);
+        FreeLibrary(module);
+    }
+    let root = sandbox().join("rust-release");
+    let release = Release::default();
+    assert!(install(&release, &bytes, &root).unwrap().is_none());
+    let app = root.join(APP);
+    let launcher = sha256(&app).unwrap();
+    let prior = sandbox().join(r"prior-release\Lens");
+    if prior.is_dir() {
+        let marker = prior.join(r"Data\local-only.json");
+        let transfer = prior.join(r"Link\config.yaml");
+        let engine = prior.join(r"Glass\Windhawk\AppData\Engine\settings.ini");
+        let prior_loader = prior.join("WebView2Loader.dll");
+        let existing = sha256(&prior.join(APP)).unwrap();
+        let existing_loader = sha256(&prior_loader).unwrap();
+        assert_ne!(existing, launcher);
+        put(&marker, "isolated");
+        put(&transfer, "fixture");
+        let glass = sha256(&engine).unwrap();
+        interrupt(&release, &bytes, &prior);
+        assert_eq!(sha256(&prior.join(APP)).unwrap(), existing);
+        assert_eq!(sha256(&prior_loader).unwrap(), existing_loader);
+        assert_eq!(text(&marker), "isolated");
+        let restored = install(&release, &bytes, &prior).unwrap().unwrap();
+        assert_eq!(sha256(&restored.join(APP)).unwrap(), existing);
+        assert_eq!(
+            sha256(&restored.join("WebView2Loader.dll")).unwrap(),
+            existing_loader
+        );
+        assert_eq!(sha256(&prior.join(APP)).unwrap(), launcher);
+        assert_eq!(sha256(&engine).unwrap(), glass);
+        assert_eq!(text(&marker), "isolated");
+        assert_eq!(text(&transfer), "fixture");
+        assert!(!prior_loader.exists());
+        assert!(!prior.join(r"Brim\Lens.Brim.dll").exists());
+        assert!(prior.join(r"Brim\lens_brim.dll").is_file());
+        assert!(install(&release, &bytes, &prior).unwrap().is_none());
+    }
+    assert_eq!(app_version(&app), Some(VERSION));
+    assert!(!root.join("WebView2Loader.dll").exists());
+    assert!(!root.join(r"ui\index.html").exists());
+    assert!(!root.join(r"ui-recovery\index.html").exists());
+    assert!(root.join(r"Brim\lens_brim.dll").is_file());
+    assert!(
+        root.join(r"Link\Android\LumaLink-1.8.1-Android.apk")
+            .is_file()
+    );
+    let state = root.join(r"Data\preferences.json");
+    let paired = root.join(r"Link\config.yaml");
+    put(&state, "local settings");
+    put(&paired, "fixture");
+    let original = root.join(r"ui\assets\lume-prism.png");
+    let artwork = sha256(&original).unwrap();
+    put(&original, "older");
+    interrupt(&release, &bytes, &root);
+    assert_eq!(text(&original), "older");
+    assert_eq!(sha256(&app).unwrap(), launcher);
+    assert_eq!(text(&state), "local settings");
+    assert_eq!(text(&paired), "fixture");
+    let backup = install(&release, &bytes, &root).unwrap().unwrap();
+    assert_eq!(text(backup.join(r"ui\assets\lume-prism.png")), "older");
+    assert_eq!(sha256(&original).unwrap(), artwork);
+    assert_eq!(text(state), "local settings");
+    assert_eq!(text(paired), "fixture");
+    assert!(install(&release, &bytes, &root).unwrap().is_none());
 }

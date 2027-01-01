@@ -1519,7 +1519,7 @@ struct IslandWindow::Impl : std::enable_shared_from_this<Impl>, island_motion::A
         suppressed = next;
         if(suppressed)ResetLink();
         if (suppressed) { EndHistorySearch(true);copyFeedback=false;copiedHit=-1;PresentNotice(false); expanded = hoverExpanded = notificationDetail = false; Publish({},0); SyncNoticeLayer(); WatchOutside(false); SyncPerformance(); Settle(); }  // Leave at once, no animation over a game.
-        else Animate();
+        else {SyncPerformance();Animate();}
         Pulse();
     }
     // --- Lifecycle -----------------------------------------------------------
@@ -1564,9 +1564,9 @@ struct IslandWindow::Impl : std::enable_shared_from_this<Impl>, island_motion::A
         RefreshTools(false);
         faceMotion=Animations();
         if (!lens_island_host_online(hwnd,this)) { Stop(); return false; }
-        SyncPerformance();
         if(CaptionSurface())SyncNoticeLayer(true);
         suppressed = FullscreenInFront();
+        SyncPerformance();
         Targets();
         width.Snap(width.target);
         height.Snap(height.target);
@@ -1585,24 +1585,33 @@ struct IslandWindow::Impl : std::enable_shared_from_this<Impl>, island_motion::A
     bool ExpandedPerformance() const {
         return dynamic_island::HasExpandedWidget(display.expandedWidgets,dynamic_island::ExpandedWidget::System);
     }
-    // Only visible meters consume samples. The sampler reacquires a fresh
-    // baseline after suspension; hidden expanded cards do not keep it warm.
+    island_runtime::Sampling MeterState() const {
+        // Match the actual layout. A focused music card hides its siblings.
+        const island_runtime::MeterView state{
+            preview!=nullptr,hwnd!=nullptr,hwnd&&!suppressed&&window_layer::ContentVisible(hwnd),
+            CompactPerformance(),ExpandedPerformance(),expanded,page==IslandPage::Music&&Workspace(),
+            notificationDetail||linkSheet.Active()||copyFeedback||bool(notice)};
+        return island_runtime::lens_island_sampling(&state);
+    }
     void SyncPerformance() {
-        const bool want = preview != nullptr || (hwnd && (CompactPerformance()||ExpandedPerformance()));
-        if (want) {
-            performance.SetActive(preview!=nullptr||(window_layer::ContentVisible(hwnd)&&
-                (expanded?(!notificationDetail&&page==IslandPage::Music&&ExpandedPerformance()):(!notice&&CompactPerformance()))));
-            // A preview may have started sampling before the HWND existed.
-            performanceTarget = hwnd;
-            if (!performance.Running()) {
+        using island_runtime::Sampling;
+        const auto state=MeterState();
+        if(state!=Sampling::Sample){
+            performanceTarget=nullptr;
+            if(state==Sampling::Sleep){
+                if(performance.Running())performance.SetActive(false);
+            }else{
+                if(performance.Running())performance.Stop();
                 performanceSample.reset();
-                performance.Start();
-            } else performanceSample = performance.Latest();
-        } else {
-            performanceTarget = nullptr;
-            if (performance.Running()) performance.Stop();
-            performanceSample.reset();
+            }
+            return;
         }
+        performanceTarget=hwnd;
+        performance.SetActive(true);
+        if(!performance.Running()){
+            performanceSample.reset();
+            performance.Start();
+        }else performanceSample=performance.Latest();
     }
     void Stop() {
         if(stopping)return;
@@ -2362,11 +2371,8 @@ struct IslandWindow::Impl : std::enable_shared_from_this<Impl>, island_motion::A
         case PerformanceMessage:
             if (!self->performanceTarget.load()) return 0;  // a late sample after shutdown
             self->performanceSample = self->performance.Latest();
-            // Warming a collapsed expanded-widget is data-only. Compact
-            // meters and the visible performance page still repaint normally.
-            if (self->visible && !self->clock.Running() &&
-                (self->expanded ? (!self->notificationDetail&&self->page==IslandPage::Music&&self->ExpandedPerformance()) :
-                                  (!self->notice&&self->CompactPerformance()))) self->Place();
+            if(self->visible&&!self->clock.Running()&&self->MeterState()==island_runtime::Sampling::Sample)
+                self->Place();
             return 0;
         case PlayerIconMessage:
             if(self->playerIcon.Complete()&&self->visible&&!self->clock.Running())self->Place();

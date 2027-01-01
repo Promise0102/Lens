@@ -1,6 +1,7 @@
 //! Island clipboard policy. All UTF-16 paths, bitmaps and rows are borrowed
 //! for one synchronous call. A plan refers to original row positions, never
 //! copies image bytes and never needs to decrypt a file to compare two clips.
+mod codec;
 use super::{Text, c_void};
 use std::collections::HashSet;
 
@@ -312,7 +313,7 @@ struct Metadata {
     thumb_bytes: usize,
 }
 #[repr(u32)]
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Clone, Copy)]
 enum Restore {
     Skip,
     Stop,

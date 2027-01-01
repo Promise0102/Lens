@@ -26,6 +26,37 @@ class TimelineSceneTest {
     private fun scene(s: ClipboardSyncUiState) = TimelineScene(s, true, timelineMetadata(s.timeline, s.sessionId))
 
     @Test
+    fun syncSurfaceClosesStaleCommandsAndKeepsAnExitWhenThePlanIsMissing() {
+        fun panel(phase: ClipboardSyncUiPhase, current: Boolean = true, notify: Boolean = true) =
+            SyncSurface.build(phase, current, true, true, notify, false, false, true)
+        val live = panel(ClipboardSyncUiPhase.ACTIVE)
+        assertTrue(live.edit && live.send && live.changeLink && live.diagnose)
+        assertEquals(2, live.link)
+        val covered = panel(ClipboardSyncUiPhase.ACTIVE, current = false)
+        assertFalse(covered.toggle || covered.diagnose || covered.edit || covered.send || covered.changeLink)
+        assertFalse(panel(ClipboardSyncUiPhase.PAUSED).edit)
+        assertFalse(panel(ClipboardSyncUiPhase.CLOSING).toggle)
+        assertTrue(panel(ClipboardSyncUiPhase.ACTIVE, notify = false).revoked)
+        for (frame in listOf(null, intArrayOf(1), intArrayOf(0, 1, 2, 63))) {
+            val fallback = SyncSurface.decode(frame, true, true, false)
+            assertTrue(fallback.changeLink && fallback.revoked)
+            assertFalse(fallback.send || fallback.edit)
+        }
+    }
+
+    @Test
+    fun notificationConsentIsOnlyValidForItsOriginalForegroundSession() {
+        val consent = LinkConsent(state)
+        assertTrue(consent.valid(state, true, false))
+        assertFalse(consent.valid(state.copy(deviceId = "different"), true, false))
+        assertFalse(consent.valid(state.copy(sessionId = "newer"), true, false))
+        assertFalse(consent.valid(state.copy(phase = ClipboardSyncUiPhase.CLOSING), true, false))
+        assertFalse(consent.valid(state.copy(phase = ClipboardSyncUiPhase.PAUSED), true, false))
+        assertFalse(consent.valid(state, false, false))
+        assertFalse(consent.valid(state, true, true))
+    }
+
+    @Test
     fun editStatesPreserveTheCursorAndNeverEnableAnEmptyOrDuplicateSend() {
         val plan = ComposerPlan(256, 1600)
         assertEquals(48, plan.frame[3])

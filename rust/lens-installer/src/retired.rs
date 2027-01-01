@@ -1,5 +1,31 @@
 // Only these exact bytes from previously shipped releases can be archived.
 pub const RETIRED: &[(&str, &str)] = &[
+    // Exact desktop runtime files from v1.1.7.24. A modified or user-provided
+    // file stays in place. The WiFi compatibility runtime is independent.
+    (
+        r"Brim\Lens.Brim.deps.json",
+        "B17E44E81E50C8777609800785F0F6F56C347F40C9389B06CD96CAFDA0B493F1",
+    ),
+    (
+        r"Brim\Lens.Brim.dll",
+        "2BC30656DDFF3E0FABDB5A838E9F46DD4BB69BF2EEE552467E7DABE3E91B98CA",
+    ),
+    (
+        r"Brim\Lens.Brim.runtimeconfig.json",
+        "96BC2946DFF8790400D652EC7F8DE7BB043E954980D59470C112788B68A1FBD3",
+    ),
+    (
+        r"WebView2-LICENSE.txt",
+        "0AF8F1B807512AAE39C2AC1AA4D0CAE65CABECB6FD554B8439A5162A0D6ECA55",
+    ),
+    (
+        r"WebView2-NOTICE.txt",
+        "106423785C5B7EBA0A8E61D1837F2132E9C828E20AD530F565D981C1DF60DD90",
+    ),
+    (
+        r"WebView2Loader.dll",
+        "462B36FD1BE6CA9F7563466A89E57C41EF4A4DEF3E0A84FA885D203AEA4A3AAF",
+    ),
     (
         r"Plugins\LumaDeskLyrics-1.0.0.plugin",
         "D61384E642A3CAE5CF4E5D44670AEEDE23A59139F95565ED1D2765906E2CCBA4",

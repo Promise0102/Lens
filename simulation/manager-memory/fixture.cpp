@@ -16,6 +16,8 @@ static bool cancelStartup=false;
 static UINT_PTR FixtureTimer(HWND,UINT_PTR,UINT,TIMERPROC);
 #define SetTimer FixtureTimer
 #define ShowWindow ShowFixture
+#define LENS_WEBVIEW_VERIFICATION 1
+#include "platform/windows/manager_window.cpp"
 #include "platform/windows/webview_page_window.cpp"
 #undef ShowWindow
 #undef SetTimer

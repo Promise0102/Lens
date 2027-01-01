@@ -19,9 +19,6 @@ bool lens_panel_busy(const Panel*);
 PerformanceLook lens_panel_look(const Panel*);
 bool lens_panel_sample(const Panel*,Timed*,bool*);
 void lens_panel_color(const Panel*,unsigned,BYTE,widget_paint::Writer);
-void lens_panel_visible(const Panel*,bool);
-void lens_panel_menu(const Panel*,UINT);
-void lens_panel_update(const Panel*);
 }
 }
 struct PerformanceSession::Impl : widget_panel::Owner {
@@ -40,21 +37,18 @@ struct PerformanceSession::Impl : widget_panel::Owner {
             Value(s.upload),s.used,s.total,timed.millis};
     }
     WidgetWindowPorts Ports(){
-        auto ports=Common();
+        WidgetWindowPorts ports{};
         ports.draw=[this](WidgetCanvas& c,float w,float h){
             if(!handle)return;
             bool failed{};
             const auto sample=Sample(failed);
             DrawPerformance(c,w,h,sample,failed,1.f,lens_panel_look(handle));
         };
-        ports.update=[this]{if(handle)lens_panel_update(handle);};
-        ports.contentVisibilityChanged=[this](bool visible){if(handle)lens_panel_visible(handle,visible);};
         ports.glassScope=glass_scope::Performance;
         ports.menu=[this](HWND owner,POINT point,const widget::Preferences& p){
             return LumeWidgetMenu::ShowPerformance(owner,point,lens_panel_look(handle).style,p.frosted,
                 p.locked,create?L"新建性能":nullptr,p.transparent,true,p.acrylic);
         };
-        ports.command=[this](UINT cmd,const widget::Preferences&){if(handle)lens_panel_menu(handle,cmd);};
         return ports;
     }
     std::wstring EditColor(HWND owner){

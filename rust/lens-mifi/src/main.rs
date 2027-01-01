@@ -1,14 +1,17 @@
 #![windows_subsystem = "windows"]
 
+mod dashboard;
 mod inbox;
 mod ipc;
 mod navigation;
+mod session;
 mod settings;
 mod transport;
 mod values;
 mod web;
 mod window;
 
+use dashboard::Dashboard;
 use ipc::{Action, Instance, Link};
 use settings::{PAGES, Settings};
 use std::{
@@ -18,13 +21,14 @@ use std::{
     thread,
     time::Instant,
 };
-use transport::Transport;
+use transport::{LoginResult, Request, Transport};
 use values::{Card, Data};
 use web::{Event, View};
 use window::{Command, Host};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Screen {
+    Login,
     Opening,
     Online,
     Edit,
@@ -34,6 +38,7 @@ enum Screen {
 #[derive(Default)]
 struct Summary {
     card: Card,
+    panel: Dashboard,
     transport: Option<Transport>,
     work: Option<Receiver<Data>>,
     login: bool,
@@ -52,6 +57,23 @@ impl Drop for Summary {
     }
 }
 impl Summary {
+    fn suspend(&mut self) -> Option<Transport> {
+        // Native and browser sessions may belong to different users. Keep
+        // only the original transport, never an inbox or an in-flight reply.
+        let transport = self.transport.take();
+        *self = Self::default();
+        transport
+    }
+    fn resume(&mut self, previous: Option<Transport>, origin: &str) {
+        if let Some(transport) = previous {
+            *self = Self::default();
+            if transport.at_origin(origin) {
+                self.transport = Some(transport);
+            } else {
+                transport.cancel();
+            }
+        }
+    }
     fn recheck(&mut self) {
         if self.transport.is_some() {
             self.awaiting_identity = true;
@@ -98,31 +120,54 @@ impl Summary {
         }
         self.awaiting_identity = false;
     }
-    fn receive(&mut self) {
+    fn receive(&mut self) -> bool {
         // Consume a completed 401 before sending a card or revealing a
         // revalidated summary. Other sessions never share this receiver.
-        if let Some(data) = self.work.as_ref().and_then(|rx| rx.try_recv().ok()) {
+        if let Some(result) = self.work.as_ref().map(|rx| rx.try_recv()) {
+            let data = match result {
+                Ok(data) => data,
+                Err(mpsc::TryRecvError::Empty) => return false,
+                Err(mpsc::TryRecvError::Disconnected) => Data {
+                    request: self.panel.request,
+                    ..Data::default()
+                },
+            };
             self.work = None;
             if data.unauthorized {
                 *self = Self::default();
                 self.login = true;
-                return;
+                return true;
             }
-            self.card
-                .update(&data, chrono::Local::now().timestamp_millis());
-            self.sampled = true;
+            self.panel.update(&data);
+            if data.request.card
+                || self.panel.request.page.is_empty() && data.request.page.is_empty()
+            {
+                self.card
+                    .update(&data, chrono::Local::now().timestamp_millis());
+                self.sampled = true;
+            }
+            return true;
         }
+        false
     }
-    fn sample(&mut self, now: i64, demo: bool, view: Option<&View>) {
+    fn sample(&mut self, now: i64, demo: bool, view: Option<&View>) -> bool {
+        let mut changed = false;
         if self.awaiting_identity {
-            return;
+            return false;
         }
         let local = chrono::Local::now().timestamp_millis();
         if self.work.is_none() && now >= self.next {
+            let mut request = self.panel.request;
+            if request.page.is_empty() {
+                request.card = true;
+            }
             if demo {
-                let data = web::sample();
+                let data = web::sample(request);
                 #[cfg(feature = "fixture")]
-                let data = if self.sampled {
+                // A page/pipe transition can force a second sample before the
+                // first heartbeat reaches the simulation receiver. New mail
+                // must follow the initial three-row baseline on the wire.
+                let data = if self.sampled && now >= 15_000 {
                     let mut data = data;
                     if let Some(inbox) = &mut data.inbox {
                         inbox.insert_str(1,r#"{"id":97,"timestamp":1989999999,"sender":"测试助手","content":"仅用于模拟新短信到达"},"#);
@@ -131,16 +176,18 @@ impl Summary {
                 } else {
                     data
                 };
+                self.panel.update(&data);
+                changed = true;
                 self.card.update(&data, local);
                 self.sampled = true;
             } else if let Some(t) = self.transport.clone() {
                 let (tx, rx) = mpsc::channel();
                 self.work = Some(rx);
                 thread::spawn(move || {
-                    let _ = tx.send(t.read());
+                    let _ = tx.send(t.read_for(request));
                 });
             } else {
-                return;
+                return false;
             }
             self.next = now + 15000;
         }
@@ -154,6 +201,7 @@ impl Summary {
                 self.marks = marks;
             }
         }
+        changed
     }
     fn packet(&self, demo: bool, loading: bool) -> String {
         if self.awaiting_identity {
@@ -217,7 +265,10 @@ struct App {
     host: Host,
     instance: Instance,
     screen: Screen,
+    signing: Option<Receiver<LoginResult>>,
+    remember: bool,
     view: Option<View>,
+    native_login: Option<Transport>,
     ready: bool,
     demo: bool,
     active: String,
@@ -249,7 +300,10 @@ impl App {
             host,
             instance,
             screen: Screen::Opening,
+            signing: None,
+            remember: false,
             view: None,
+            native_login: None,
             ready: false,
             demo: cfg!(feature = "fixture"),
             active: String::new(),
@@ -284,6 +338,9 @@ impl App {
             self.ready,
             self.view.as_ref(),
             self.hidden,
+            Some(&self.summary.panel),
+            self.remember,
+            self.signing.is_some(),
         );
     }
     fn save(&mut self) {
@@ -304,12 +361,161 @@ impl App {
         self.health = None;
         self.health_at = self.now + 25000;
         self.summary = Summary::default();
+        self.summary.resume(self.native_login.take(), &self.cfg.url);
         self.draw();
     }
     fn connect(&mut self, demo: bool) {
+        // The desktop widget and each built-in read view run without a browser.
+        // Legacy WebView is entered only through the explicit compatibility
+        // command (or the isolated WebView regression fixture).
         let demo = demo || cfg!(feature = "fixture");
-        self.summary.loading(&self.cfg.url, self.demo != demo);
+        self.summary.resume(self.native_login.take(), &self.cfg.url);
+        self.signing = None;
+        self.host.clear_password();
+        self.host.set_address(&self.cfg.url);
+        if self.demo != demo
+            || self
+                .summary
+                .transport
+                .as_ref()
+                .is_some_and(|t| !t.at_origin(&self.cfg.url))
+        {
+            self.summary = Summary::default();
+        }
         self.demo = demo;
+        self.view = None;
+        self.warning = false;
+        self.health = None;
+        self.busy_until = 0;
+        self.check_at = 0;
+        self.retry = false;
+        self.note = "";
+        self.summary.awaiting_identity = false;
+        if !demo && self.summary.transport.is_none() && !self.summary.login {
+            if let Some(proof) = session::restore(&self.home, &self.cfg.url) {
+                self.summary.session(&self.cfg.url, &proof);
+            }
+        }
+        if !demo && self.summary.transport.is_none() {
+            self.summary.login = true;
+            self.screen = Screen::Login;
+            self.ready = false;
+            self.active.clear();
+        } else {
+            self.ready = true;
+            self.screen = Screen::Online;
+            let page = if !self.page.is_empty() {
+                dashboard::selected(&self.page)
+            } else if !self.active.is_empty() && PAGES.contains(&self.active.as_str()) {
+                dashboard::selected(&self.active)
+            } else if demo {
+                "sms"
+            } else {
+                dashboard::selected(&self.cfg.page)
+            };
+            self.active = page.into();
+            self.page.clear();
+            if self.cfg.page != page && !demo && !self.hidden {
+                self.cfg.page = page.into();
+                self.save();
+            }
+            self.summary.next = 0;
+        }
+        self.sync_panel();
+        self.draw();
+        if !self.hidden && self.screen == Screen::Login {
+            self.host.focus_password();
+        }
+        #[cfg(feature = "fixture")]
+        if !self.hidden && env::args().any(|a| a == "--exercise-window") {
+            self.compatible();
+        }
+    }
+    fn sync_panel(&mut self) {
+        let page =
+            if self.ready && !self.hidden && self.view.is_none() && self.screen == Screen::Online {
+                dashboard::selected(&self.active)
+            } else {
+                ""
+            };
+        if self.summary.panel.select(Request {
+            page,
+            card: self.channel.connected,
+        }) {
+            self.summary.next = 0;
+        }
+    }
+    fn signin(&mut self) {
+        if self.hidden || self.screen != Screen::Login || self.signing.is_some() || self.demo {
+            return;
+        }
+        let password = self.host.take_password();
+        if password.is_empty() {
+            self.note = "请输入管理密码。";
+            self.host.focus_password();
+            return;
+        }
+        let origin = self.cfg.url.clone();
+        let (tx, rx) = mpsc::channel();
+        self.signing = Some(rx);
+        self.note = "";
+        thread::spawn(move || {
+            let _ = tx.send(Transport::login(&origin, password));
+        });
+    }
+    fn sign_result(&mut self) {
+        let Some(rx) = &self.signing else { return };
+        let result = match rx.try_recv() {
+            Ok(r) => r,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => Err("连接中断，请重试。"),
+        };
+        self.signing = None;
+        if self.screen != Screen::Login || self.hidden {
+            return;
+        }
+        match result {
+            Ok(proof) => {
+                self.summary.session(&self.cfg.url, &proof);
+                let stored = if self.remember && self.summary.transport.is_some() {
+                    session::remember(&self.home, &self.cfg.url, &proof)
+                } else {
+                    session::forget(&self.home)
+                };
+                self.remember = false;
+                self.connect(false);
+                if !stored {
+                    self.note = "会话保存失败";
+                }
+            }
+            Err(note) => {
+                self.note = note;
+                self.host.focus_password();
+            }
+        }
+        self.draw();
+    }
+    fn compatible(&mut self) {
+        if self.hidden || self.card_only {
+            return;
+        }
+        self.signing = None;
+        self.host.clear_password();
+        if self.view.is_some() {
+            if self.summary.awaiting_identity {
+                self.summary = Summary::default();
+            }
+            self.connect(self.demo);
+            return;
+        }
+        if PAGES.contains(&self.active.as_str()) {
+            self.page = self.active.clone();
+        }
+        if !self.demo {
+            self.native_login = self.summary.suspend();
+        } else {
+            self.summary.panel = Dashboard::default();
+        }
         self.ready = false;
         self.active.clear();
         self.view = None;
@@ -319,22 +525,12 @@ impl App {
         self.retry = false;
         self.health = None;
         self.health_at = self.now + 25000;
-        self.busy_until = self.now + if self.card_only { 12000 } else { 10000 };
+        self.busy_until = self.now + 10000;
         self.check_at = 0;
         self.host.set_address(&self.cfg.url);
         self.draw();
-        if self.card_only && self.demo {
-            self.screen = Screen::Online;
-            self.busy_until = 0;
-            return;
-        }
         let target = if self.demo { web::DEMO } else { &self.cfg.url };
-        match View::open(
-            self.host.hwnd,
-            &self.home.join("Browser"),
-            target,
-            self.card_only,
-        ) {
+        match View::open(self.host.hwnd, &self.home.join("Browser"), target, false) {
             Ok(view) => self.view = Some(view),
             Err(_) => {
                 self.fail("请检查 Microsoft Edge WebView2 运行时后重试。", false);
@@ -345,6 +541,9 @@ impl App {
     }
     fn external_action(&mut self, action: Action) {
         self.channel.open(action, &mut self.summary);
+        if self.view.is_none() {
+            self.summary.awaiting_identity = false;
+        }
         self.action(action);
     }
     fn action(&mut self, action: Action) {
@@ -379,13 +578,20 @@ impl App {
         self.hidden = true;
         self.card_only = to_card;
         self.host.hide(!to_card);
+        self.signing = None;
+        self.host.clear_password();
+        self.summary.panel = Dashboard::default();
         if to_card {
             self.view = None;
+            self.summary.resume(self.native_login.take(), &self.cfg.url);
             self.ready = false;
             if (self.summary.transport.is_none() || self.summary.awaiting_identity)
                 && !self.demo
                 && !self.summary.login
             {
+                if self.summary.awaiting_identity {
+                    self.summary = Summary::default();
+                }
                 self.connect(false);
             }
         } else if let Some(v) = &self.view {
@@ -394,11 +600,14 @@ impl App {
         self.draw();
     }
     fn edit(&mut self) {
+        self.host.clear_password();
+        self.signing = None;
         if self.hidden {
             self.action(Action::Restore);
         }
         if !self.ready {
             self.view = None;
+            self.summary.resume(self.native_login.take(), &self.cfg.url);
             self.busy_until = 0;
         }
         self.note = "";
@@ -409,6 +618,27 @@ impl App {
     }
     fn command(&mut self, cmd: Command) {
         match cmd {
+            Command::SignIn => self.signin(),
+            Command::Remember => {
+                if self.screen == Screen::Login && self.signing.is_none() {
+                    self.remember = !self.remember;
+                }
+            }
+            Command::SignOut => {
+                if !self.demo && !self.hidden && self.view.is_none() {
+                    self.summary = Summary::default();
+                    self.summary.login = true;
+                    self.remember = false;
+                    let forgotten = session::forget(&self.home);
+                    self.connect(false);
+                    if !forgotten {
+                        self.note = "本机已保存的会话未能移除。";
+                    }
+                }
+            }
+            Command::Compatibility => self.compatible(),
+            Command::Refresh => self.summary.next = 0,
+            Command::Previous | Command::Next => self.summary.panel.step(cmd == Command::Next),
             Command::Action(action) => self.action(action),
             Command::Close => {
                 if self.channel.connected {
@@ -459,6 +689,10 @@ impl App {
                         return;
                     }
                     if self.cfg.url != url.as_str() {
+                        self.summary = Summary::default();
+                        self.remember = false;
+                        self.active.clear();
+                        let _ = session::forget(&self.home);
                         self.cfg.page = "monitor".into();
                         self.page.clear();
                     }
@@ -650,7 +884,18 @@ impl App {
         while let Some(event) = self.view.as_ref().and_then(|v| v.rx.try_recv().ok()) {
             self.event(event);
         }
-        self.summary.receive();
+        self.sign_result();
+        if self.summary.receive() {
+            if self.summary.login && !self.demo && self.view.is_none() {
+                let _ = session::forget(&self.home);
+                if self.screen != Screen::Edit {
+                    self.connect(false);
+                }
+            }
+            if !self.hidden {
+                self.draw();
+            }
+        }
         self.link_tick();
         if self.busy_until > 0 && self.now >= self.busy_until {
             self.fail("连接超时，请确认路由器网络。", true);
@@ -661,14 +906,11 @@ impl App {
                 v.check();
             }
         }
-        if !self.warning
-            && (self.channel.connected
-                || (!self.hidden
-                    && self.ready
-                    && self.screen == Screen::Online
-                    && self.active == "sms"))
-        {
+        self.sync_panel();
+        let native = self.view.is_none() && !self.summary.panel.request.page.is_empty();
+        if !self.warning && (self.channel.connected || !self.hidden) {
             if self.ready
+                && self.view.is_some()
                 && !self.demo
                 && !self.summary.login
                 && self.active != "locked"
@@ -684,9 +926,16 @@ impl App {
                     v.session();
                 }
             }
-            self.summary.sample(self.now, self.demo, self.view.as_ref());
+            if (self.channel.connected
+                || native
+                || (self.ready && self.screen == Screen::Online && self.active == "sms"))
+                && self.summary.sample(self.now, self.demo, self.view.as_ref())
+                && native
+            {
+                self.draw();
+            }
         }
-        if !self.demo && (!self.hidden || self.channel.connected) {
+        if !self.demo && !self.hidden && (self.view.is_some() || self.screen == Screen::Failed) {
             if let Some(ok) = self.health.as_ref().and_then(|rx| rx.try_recv().ok()) {
                 self.health = None;
                 if self.ready {
@@ -805,6 +1054,27 @@ mod session_tests {
         s.next = 14_000;
         s.marks_at = 2_500;
         s
+    }
+    #[test]
+    fn leaving_a_compatibility_page_does_not_reuse_browser_sms_or_leak_across_devices() {
+        let mut summary = active();
+        let previous = summary.suspend();
+        assert!(!summary.sampled && summary.transport.is_none());
+        summary.session(LOCAL, "browser-identity");
+        summary.sampled = true;
+        let browser = summary.transport.clone().unwrap();
+        summary.resume(previous, LOCAL);
+        assert!(!summary.sampled && !browser.at_origin(LOCAL));
+        assert!(
+            summary
+                .transport
+                .as_ref()
+                .unwrap()
+                .matches(LOCAL, "local-test")
+        );
+        let previous = summary.suspend();
+        summary.resume(previous, OTHER);
+        assert!(summary.transport.is_none() && !summary.sampled);
     }
     #[test]
     fn reload_requires_the_same_session_and_preserves_the_original_highlight_deadline() {
@@ -931,4 +1201,42 @@ mod session_tests {
             }
         }
     }
+}
+
+#[cfg(all(test, feature = "fixture"))]
+#[test]
+fn native_widget_and_four_pages_do_not_create_a_browser() {
+    let temp = tempfile::tempdir().unwrap();
+    let instance = Instance::start(Action::Widget)
+        .unwrap()
+        .expect("isolated fixture instance");
+    let mut app = App::new(Action::Widget, instance, temp.path().to_path_buf()).unwrap();
+    app.channel = CardChannel {
+        connected: true,
+        ..Default::default()
+    };
+    app.connect(true);
+    app.tick();
+    assert!(app.hidden && app.view.is_none() && app.summary.sampled);
+    for action in [
+        Action::Monitor,
+        Action::Advanced,
+        Action::Traffic,
+        Action::Sms,
+    ] {
+        app.action(action);
+        app.tick();
+        assert!(app.ready && app.view.is_none());
+        assert_eq!(app.active, action.page().unwrap());
+        assert!(app.summary.panel.available && !app.summary.panel.rows.is_empty());
+        app.host.validate_native(&app.summary.panel);
+    }
+    app.command(Command::Next);
+    assert_eq!(app.summary.panel.index, 1);
+    app.command(Command::Previous);
+    assert_eq!(app.summary.panel.index, 0);
+    app.command(Command::Close);
+    assert!(app.card_only && app.hidden && app.view.is_none());
+    assert!(app.summary.panel.rows.is_empty());
+    assert!(!temp.path().join("Browser").exists());
 }

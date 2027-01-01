@@ -225,6 +225,9 @@ fn next_command(manager: &Manager) -> Value {
     serde_json::from_str(&String::from_utf16(&wire).unwrap()).unwrap()
 }
 fn synthetic_frame(manager: &Manager, name: &str) -> ui::Frame {
+    // Showing the hidden harness refreshes the clock from Windows. Pin it
+    // again before recording so time and the Island face are reproducible.
+    manager.ui.borrow_mut().set_time(10, 24, 36);
     manager.ui.borrow_mut().set_motion(false);
     let mut frame = manager.ui.borrow_mut().frame(660., 480., 250);
     if let Some(dir) = std::env::var_os("LENS_MANAGER_VERIFY_DIR") {
@@ -562,6 +565,52 @@ fn hidden_city_picker_and_notification_inputs_in_two_languages() {
             json!({"version":1,"scope":"island-notifications","action":"set","key":"offWorkTime","value":"16:30"})
         );
     });
+}
+
+#[test]
+fn synthetic_wide_picker_uses_only_demo_rows() {
+    let mut ui = Ui::new();
+    ui::fixture(&mut ui);
+    ui.set_motion(false);
+    ui.set_time(10, 24, 36);
+    ui.apply_snapshot(&json!({"version":1,"type":"link-state","enabled":false,
+        "pasteCount":0,"pasteHistory":true,"pasteLimit":18,
+        "pasteAppearance":{"position":2,"material":1,"offsetX":0,"offsetY":0,
+            "radius":15,"fontSize":13,"width":316,"opacity":85,"accent":0x6769ee}}));
+    ui.apply_snapshot(
+        &json!({"version":1,"type":"navigate","page":"clipboard","section":"appearance"}),
+    );
+    let mut frame = ui.frame(1280., 720., 250);
+    assert!(
+        frame
+            .commands
+            .iter()
+            .any(|c| matches!(c, Draw::Text{text,..} if text=="1 / 18"))
+    );
+    assert!(
+        frame
+            .commands
+            .iter()
+            .any(|c| matches!(c, Draw::Text{text,..} if text=="#6769EE"))
+    );
+    if let Some(path) = std::env::var_os("LENS_MANAGER_VERIFY_DIR") {
+        let mut draw = renderer();
+        frame.commands.insert(
+            0,
+            Draw::Rect {
+                x: 0.,
+                y: 0.,
+                w: 1280.,
+                h: 720.,
+                r: 0.,
+                fill: 0xff161923,
+                stroke: 0,
+                thickness: 0.,
+            },
+        );
+        assert!(draw.paint(1280, 720, 1., &frame.commands));
+        draw.save(&PathBuf::from(path).join("controls-appearance-1280x720.png"));
+    }
 }
 
 #[test]

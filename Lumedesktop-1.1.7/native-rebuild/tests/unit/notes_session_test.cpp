@@ -204,6 +204,26 @@ int main() {
         std::string widgetJson;
         widget::Encode(geometry, widgetJson, notes::DesktopLimits);
         legacyFiles.values["notes-widget.json"] = widgetJson;
+#ifdef LENS_NOTES_MODEL_ONLY
+        // The normal executable does not have a notes browser. With the old
+        // widget enabled, restoring must still leave both files unchanged.
+        const auto beforeRestore = legacyFiles.values;
+        auto nativeOptions = options;
+        nativeOptions.files = &legacyFiles;
+        nativeOptions.verification = false;
+        {
+            shell::NotesSession native(GetModuleHandleW(nullptr), nativeOptions);
+            Expect(native.Restore() && !native.Active() && !native.OpenWindow() && !native.Handle(),
+                   "no window host is needed to restore a pinned document");
+            const auto state = Parse(native.State());
+            Expect(state["enabled"] == true && state["running"] == false && state["windowOpen"] == false &&
+                   state["desktopIds"].size() == 1 && state["desktopIds"][0] == "n-a",
+                   "stored visibility and live host state remain distinct");
+            native.Shutdown();
+        }
+        Expect(legacyFiles.values == beforeRestore, "host-free startup preserves legacy document and layout");
+        Expect(!GetModuleHandleW(L"WebView2Loader.dll"), "model-only notes must not load the browser");
+#endif
         auto legacyOptions = options; legacyOptions.files = &legacyFiles;
         shell::NotesSession legacy(GetModuleHandleW(nullptr), legacyOptions);
         Expect(legacy.Restore() && legacy.Snapshot().desktopNotes.size() == 1 &&

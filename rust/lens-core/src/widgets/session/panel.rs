@@ -183,20 +183,40 @@ impl Model {
         ui.repaint();
         true
     }
+    // Switching between strip and square changes two files. Do not leave
+    // the new look attached to the old geometry if the second write fails.
+    fn apply_appearance(&self, ui: &impl Surface, next: Window, look: Look) -> bool {
+        let Some(path) = &self.look_path else {
+            return false;
+        };
+        let write = |value: &Look| perf::save(&self.store.0, Str::new(path), value);
+        if !write(&look) {
+            self.error.set("save");
+            return false;
+        }
+        let previous = self.look.replace(look);
+        let saved = self.apply(ui, next);
+        if !saved {
+            self.look.set(previous);
+            if !write(&previous) {
+                self.error.set("rollback");
+            }
+        }
+        ui.repaint();
+        saved
+    }
     fn style(&self, ui: &impl Surface, style: i32) -> bool {
         let old = self.look();
         if style == old.style {
             return true;
         }
-        if !self.save_look(ui, Look { style, ..old }) {
-            return false;
-        }
+        let look = Look { style, ..old };
         if (style == 3) == (old.style == 3) {
-            return true;
+            return self.save_look(ui, look);
         }
         let mut p = self.window();
         lens_widget_fit(&mut p, self.limits, style == 3);
-        self.apply(ui, p)
+        self.apply_appearance(ui, p, look)
     }
     pub fn color(&self, ui: &impl Surface, rgb: u32, alpha: u8) -> bool {
         self.save_look(
@@ -225,17 +245,14 @@ impl Model {
         if code == 0 {
             return None;
         }
-        let mut ok = self.apply(ui, next);
         if performance && code == 2 {
-            ok = self.save_look(
-                ui,
-                Look {
-                    style: self.look().style,
-                    ..DEFAULT
-                },
-            ) && ok;
+            let look = Look {
+                style: self.look().style,
+                ..DEFAULT
+            };
+            return Some(self.apply_appearance(ui, next, look));
         }
-        Some(ok)
+        Some(self.apply(ui, next))
     }
     pub fn native(&self, ui: &impl Surface, id: i32, bounds: &Window) -> Option<bool> {
         let mut next = self.window();

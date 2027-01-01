@@ -17,7 +17,7 @@
 | Inno Setup | 6.x | 只用于生成安装程序（可选） |
 | innounp | 任意版本 | 打包脚本用它解开安装包做校验（可选） |
 
-首次配置时 CMake 会从 nuget.org 下载固定版本的 WebView2 SDK（1.0.2903.40，校验 SHA-256），
+默认原生管理中心无需 WebView2 SDK。仅显式启用 BUILD_TESTING=ON 和 LENS_WEBVIEW_VERIFICATION=ON 的旧网页测试会从 nuget.org 下载固定版本的 WebView2 SDK（1.0.2903.40，校验 SHA-256），
 需要能访问网络；下载后缓存在 `build-artifacts/dependencies/`。如果代理或防火墙导致下载失败
 （例如报 `SSL peer certificate ... was not OK`），可以手动下载
 `https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.2903.40/microsoft.web.webview2.1.0.2903.40.nupkg`，
@@ -103,7 +103,7 @@ node tools/extract-music-3d.mjs --check
 | `native-rebuild/apps/` | 各程序入口：shell（主程序）、launcher、music-host 等 |
 | `native-rebuild/core/` | 与平台无关的模型与逻辑 |
 | `native-rebuild/platform/windows/` | Windows 实现：窗口、壁纸、任务栏、组件、材质、音乐协议 |
-| `native-rebuild/ui/` | 设置与音乐界面（WebView2 页面，原生 ES 模块，无需打包） |
+| `native-rebuild/ui/` | 原生界面资源及旧网页测试夹具（正式版仅提取 assets） |
 | `native-rebuild/music-runtime/` | 在线音乐运行库、固定依赖清单与 Folia 适配器源码 |
 | `native-rebuild/vendor/` | 随附的第三方代码与运行时 |
 | `native-rebuild/tests/` | 单元测试与打包脚本 |

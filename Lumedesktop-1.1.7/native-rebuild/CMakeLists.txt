@@ -12,7 +12,16 @@ endif()
 
 include(CTest)
 include(cmake/NativeWarnings.cmake)
-include(cmake/WebView2Sdk.cmake)
+option(LENS_WEBVIEW_VERIFICATION "Build legacy browser fixtures (never package this output)" OFF)
+if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+  message(FATAL_ERROR "Lens requires a 64-bit Windows toolchain")
+endif()
+if(LENS_WEBVIEW_VERIFICATION)
+  if(NOT BUILD_TESTING)
+    message(FATAL_ERROR "The browser harness requires BUILD_TESTING=ON")
+  endif()
+  include(cmake/WebView2Sdk.cmake)
+endif()
 
 set(LUME_SIGNED_TASKBAR_SOURCE "" CACHE PATH "Verified and signed taskbar payload prepared by the package script")
 set(lume_taskbar_source "${CMAKE_CURRENT_SOURCE_DIR}/vendor/taskbar-runtime/2026.1")
@@ -31,7 +40,7 @@ add_subdirectory(tests/unit)
 # Packaging consumes exact paths for a focused release probe set. Broader
 # developer tests remain available through CTest and are not a release gate.
 set(lume_acceptance_probe_targets
-  lume-webview-page-window-test lume-organizer-icon-fixture lume-ui-integrity-test
+  lens-native-manager-test lume-organizer-icon-fixture lume-ui-integrity-test
   lume-application-settings-protocol-test
   lume-application-settings-file-test lume-application-settings-session-test
   lume-local-settings-file-store-test lume-desktop-settings-account-test
@@ -43,6 +52,9 @@ set(lume_acceptance_probe_targets
   lume-taskbar-payload-test lume-taskbar-frameworks-test
   lume-installer-shutdown-test lume-application-settings-installer-test
   lume-shell-activation-test)
+if(LENS_WEBVIEW_VERIFICATION)
+  list(APPEND lume_acceptance_probe_targets lume-webview-page-window-test)
+endif()
 set(lume_acceptance_probe_json "{\n")
 set(lume_acceptance_probe_separator "")
 foreach(probe IN LISTS lume_acceptance_probe_targets)

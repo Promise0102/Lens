@@ -99,7 +99,17 @@ void NativeChecks(bool save){
     Check(tall>normalHeight,"captions extend below the clock");
     const auto live=m;
     m.playing=false;island.Update(view);island.Settle();
-    Check(height()==normalHeight&&width()==normal,"pause retracts compact captions");
+    // The native player keeps a paused recording actionable for two seconds.
+    // Repeated snapshots inside this interval must neither close nor prolong it.
+    const auto expirePause = [&]() {
+        Sleep(2040);
+        island.Update(view);island.Settle();
+    };
+    Check(height()==tall,"pause preserves the current line during resume grace");
+    island.Update(view);island.Settle();
+    Check(height()==tall,"poll during grace keeps the caption");
+    expirePause();
+    Check(height()==normalHeight&&width()==normal,"pause retracts compact captions after grace");
     display.compactTimeEnabled=false;
     Check(island.SetDisplay(display),"disable compact clock");
     island.Settle();
@@ -119,6 +129,7 @@ void NativeChecks(bool save){
     m.liveLyric.clear();m.liveLyricNext.clear();island.Update(view);island.Settle();
     Check(width()>plainWidth&&width()<lineWidth&&height()==normalHeight,"song title fits in a shorter row");
     m=live;m.playing=false;island.Update(view);island.Settle();
+    expirePause();
     Check(width()==plainWidth&&height()==plainHeight,"pause restores the plain bar");
     display.compactTimeEnabled=true;
     Check(island.SetDisplay(display),"restore compact clock");
@@ -154,6 +165,7 @@ void NativeChecks(bool save){
     m.artwork.clear();island.Update(view);island.Settle();
     Check(coverPixel()==fallback,"expired artwork clears");
     m.playing=false;island.Update(view);island.Settle();
+    expirePause();
     Check(height()==normalHeight,"paused identified track retracts");
     m.neteaseSongId.clear();m.app="browser.exe";m.playing=true;
     island.Update(view);island.Settle();

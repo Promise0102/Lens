@@ -57,7 +57,8 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import com.doraemon.windsend.R
 import com.doraemon.windsend.sync.ClipboardSyncController
 import com.doraemon.windsend.sync.ClipboardSyncTimelineItem
-import com.doraemon.windsend.sync.ClipboardSyncUiPhase
+import androidx.compose.ui.platform.LocalContext
+import com.doraemon.windsend.sync.LumaLinkService
 import com.doraemon.windsend.sync.ManualTextSendOutcome
 import com.doraemon.windsend.ui.feedback.ActionFeedback
 import com.doraemon.windsend.ui.history.InlineModalFeedback
@@ -101,6 +102,25 @@ internal fun ClipboardSyncScreen(
     var modalFeedback by remember { mutableStateOf<InlineModalFeedback?>(null) }
 
     val diagnostic = state.lastDiagnosticOpId ?: state.sessionId
+    val context = LocalContext.current
+    val background by controller.background.collectAsState()
+    val connected by controller.islandConnected.collectAsState()
+    var notifications by remember(controller) { mutableStateOf(LumaLinkService.canNotify(context)) }
+    var pending by remember(controller) { mutableStateOf<LinkConsent?>(null) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        notifications = LumaLinkService.canNotify(context)
+    }
+    val surface = remember(state.phase, isCurrentRoute, background, connected, notifications,
+        pending, isSendingManualText, diagnostic.isNotBlank()) {
+        SyncSurface.build(state.phase, isCurrentRoute, background, connected, notifications,
+            pending != null, isSendingManualText, diagnostic.isNotBlank())
+    }
+    LaunchedEffect(controller, surface.revoked, isCurrentRoute, state.sessionId, state.phase) {
+        if (surface.revoked && !LumaLinkService.canNotify(context)) controller.endBackground()
+        if (pending?.valid(controller.uiState.value, isCurrentRoute, controller.background.value) == false) {
+            pending = null
+        }
+    }
     // Resolve all slots against one immutable snapshot. Long-lived actions
     // are checked again against the controller at the point of use.
     val items = state.timeline
@@ -128,7 +148,7 @@ internal fun ClipboardSyncScreen(
     fun transfer(item: ClipboardSyncTimelineItem.EventItem, save: Boolean, sheet: SyncTarget? = null) {
         val target = sheet ?: SyncTarget(state, item)
         scope.launch {
-            if (!target.available(controller.uiState.value, isCurrentRoute)) return@launch
+            if (!target.available(controller.uiState.value, active === controller)) return@launch
             val (message, failed) = if (save) {
                 val saved = controller.saveImageItem(item)
                 if (saved == null) resources.getString(R.string.sync_image_save_failed) to true
@@ -142,18 +162,19 @@ internal fun ClipboardSyncScreen(
                     else -> R.string.sync_clipboard_write_failed
                 }) to !ok
             }
+            if (!target.available(controller.uiState.value, active === controller)) return@launch
             if (sheet == null) onPostFeedback(ActionFeedback(id = 0L, message = message, isError = failed))
             else if (preview === sheet) showModalFeedback(message, failed)
         }
     }
 
-    val statusDotColor = resolveStatusDotColor(state.phase)
+    val statusDotColor = resolveStatusDotColor(surface.tint)
     val phaseLabel = ClipboardSyncFormatting.formatPhaseLabel(resources, state.phase, state.transportMode)
 
     fun submitManualText() {
         val rawDraft = draftText
         val text = rawDraft.trim()
-        if (text.isEmpty() || !state.isRunning || isSendingManualText || active !== controller) return
+        if (text.isEmpty() || !surface.send || isSendingManualText || active !== controller) return
         val request = DraftRequest(state, revision)
         isSendingManualText = true
         scope.launch {
@@ -206,6 +227,7 @@ internal fun ClipboardSyncScreen(
     }
 
     fun triggerCurrentClipboardPush() {
+        if (!surface.send || isSendingManualText || active !== controller) return
         val request = DraftRequest(state, revision)
         scope.launch {
             if (!request.current(controller.uiState.value, active === controller)) return@launch
@@ -253,7 +275,9 @@ internal fun ClipboardSyncScreen(
                 },
                 actions = {
                     RustIconButton(
+                        enabled = surface.diagnose,
                         onClick = {
+                            if (active !== controller) return@RustIconButton
                             val query = state.sessionId.ifBlank { state.lastDiagnosticOpId.orEmpty() }
                             onOpenDiagnostics(query)
                         },
@@ -265,8 +289,10 @@ internal fun ClipboardSyncScreen(
                     }
                     RustPanel("switch", modifier = Modifier.padding(end = 12.dp).size(56.dp, 48.dp),
                         open = state.isRunning,
-                        actions = listOf(UiAction("main", stringResource(R.string.sync_title)) {
-                            controller.toggleRunning(!state.isRunning)
+                        actions = listOf(UiAction("main", stringResource(R.string.sync_title), enabled = surface.toggle) {
+                            if (active === controller && controller.uiState.value.sessionId == state.sessionId) {
+                                controller.toggleRunning(!state.isRunning)
+                            }
                         }))
                 },
             )
@@ -279,7 +305,8 @@ internal fun ClipboardSyncScreen(
                 .imePadding(),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            LumaLinkToggle(controller, state.deviceId, state.isRunning)
+            LumaLinkToggle(controller, state, isCurrentRoute, surface, background, { pending },
+                onPending = { pending = it }, onNotificationAccess = { notifications = it })
             RustBox(
                 modifier = Modifier
                     .weight(1f)
@@ -312,7 +339,7 @@ internal fun ClipboardSyncScreen(
                 SyncComposerBar(
                     draftText = draftText,
                     sending = isSendingManualText,
-                    isRunning = isCurrentRoute && state.isRunning,
+                    isRunning = surface.edit,
                     onDraftChanged = { revision++; draftText = it },
                     onSendCurrentClipboard = ::triggerCurrentClipboardPush,
                     onSendManualText = ::submitManualText,
@@ -401,19 +428,13 @@ private fun MissingSyncDeviceScaffold(onBack: () -> Unit) {
 }
 
 @Composable
-private fun resolveStatusDotColor(phase: ClipboardSyncUiPhase): Color {
+private fun resolveStatusDotColor(tint: Int): Color {
     val isDarkSurface = MaterialTheme.colorScheme.surface.luminance() < 0.5f
-    return when (phase) {
-        ClipboardSyncUiPhase.ACTIVE -> if (isDarkSurface) STATUS_ACTIVE_GREEN_DARK else STATUS_ACTIVE_GREEN_LIGHT
-        ClipboardSyncUiPhase.CONNECTING,
-        ClipboardSyncUiPhase.SUBSCRIBING,
-        ClipboardSyncUiPhase.RECONNECTING,
-        -> if (isDarkSurface) STATUS_CONNECTING_AMBER_DARK else STATUS_CONNECTING_AMBER_LIGHT
-
-        ClipboardSyncUiPhase.PAUSED -> MaterialTheme.colorScheme.onSurfaceVariant
-        ClipboardSyncUiPhase.CLOSING,
-        ClipboardSyncUiPhase.CLOSED,
-        -> MaterialTheme.colorScheme.error
+    return when (tint) {
+        1 -> if (isDarkSurface) STATUS_ACTIVE_GREEN_DARK else STATUS_ACTIVE_GREEN_LIGHT
+        2 -> if (isDarkSurface) STATUS_CONNECTING_AMBER_DARK else STATUS_CONNECTING_AMBER_LIGHT
+        0 -> MaterialTheme.colorScheme.onSurfaceVariant
+        else -> MaterialTheme.colorScheme.error
     }
 }
 

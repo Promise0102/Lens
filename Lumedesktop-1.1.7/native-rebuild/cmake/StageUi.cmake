@@ -32,6 +32,11 @@ if(NOT EXISTS "${UI_SOURCE}/island-customization.js")
   file(REMOVE "${UI_DESTINATION}/island-customization.js")
 endif()
 foreach(relative IN LISTS ui_files)
+  # Native manager, desktop and island all consume ui/assets. Browser-only
+  # scripts, historical demos, vendor bundles and pages are fixtures.
+  if(NOT UI_BROWSER AND NOT relative MATCHES "^assets/")
+    continue()
+  endif()
   # The control center ships as a native panel. Exclude the obsolete HTML demo.
   if(relative MATCHES "^control-center[.](html|js|css)$")
     file(REMOVE "${UI_DESTINATION}/${relative}")

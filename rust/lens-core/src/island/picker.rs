@@ -194,6 +194,15 @@ extern "C" fn lens_paste_view_ink(rgb: u32) -> u32 {
     }
 }
 
+/// Shared by the desktop picker and its synthetic settings preview.
+/// RGB values for the selected fill, foreground and lighter accent.
+pub fn picker_colors(accent: u32) -> (u32, u32, u32) {
+    let highlight = lens_paste_view_highlight(accent);
+    let ink = lens_paste_view_ink(highlight);
+    let pale = channels(accent, |v| (v + 255) / 2);
+    (highlight, ink, pale)
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn lens_paste_view_preview(input: Text, output: &mut [u16; 257]) -> usize {
     let mut len = 0;
@@ -244,10 +253,7 @@ extern "C" fn lens_paste_view_draw(
 ) {
     let width = look.width as f32;
     let font = look.font_size as f32;
-    let accent = look.accent as u32;
-    let highlight = lens_paste_view_highlight(accent);
-    let ink = lens_paste_view_ink(highlight);
-    let pale = channels(accent, |v| (v + 255) / 2);
+    let (highlight, ink, pale) = picker_colors(look.accent as u32);
     let radius = look.radius as f32;
     let inner = (radius * 0.55).min(10.);
     let stride = lens_paste_view_stride(look);

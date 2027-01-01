@@ -1,11 +1,24 @@
 #include "platform/windows/widget_ui/desktop_level.h"
 #include <cstdio>
+#include <imm.h>
 #include "apps/shell/balanced_game_policy.h"
 #include <atomic>
+#include <filesystem>
 #include <thread>
 using namespace lume::platform::windows;
 namespace {
 int failures=0;
+bool AttachFixtureDesktop(HDESK desktop){
+    if(!SetThreadDesktop(desktop))return false;
+    BOOL input=TRUE;
+    DWORD bytes=0;
+    if(!GetUserObjectInformationW(desktop,UOI_IO,&input,sizeof(input),&bytes)||input)return false;
+    // There is no input method service on this private desktop. Its repeated
+    // activation waits on first-window creation can dominate the whole suite.
+    // Zero scopes this call to this test thread only, before its first HWND.
+    ImmDisableIME(0);
+    return true;
+}
 void Check(bool value,const char* why){if(!value){std::fprintf(stderr,"FAIL: %s\n",why);++failures;}}
 LRESULT CALLBACK Proc(HWND h,UINT m,WPARAM w,LPARAM l){return DefWindowProcW(h,m,w,l);}
 HWND Make(const wchar_t* name,RECT r,DWORD ex=WS_EX_TOOLWINDOW,HWND owner=nullptr,DWORD style=WS_POPUP|WS_VISIBLE){
@@ -213,7 +226,7 @@ void BlockedMaterialRestackScenario(){
     BlockedGlassFixture fixture;fixture.owner=owner;
     std::atomic<HWND> glass{nullptr};
     std::thread worker([&]{
-        if(!SetThreadDesktop(desktop)){SetEvent(ready);return;}
+        if(!AttachFixtureDesktop(desktop)){SetEvent(ready);return;}
         const HWND surface=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,type.lpszClassName,L"Blocked material fixture",WS_POPUP|WS_VISIBLE,
             40,40,200,160,nullptr,nullptr,type.hInstance,&fixture);
         if(surface)SetPropW(surface,lume::window_ids::GlassSurfaceOwnerProp,owner);
@@ -651,7 +664,27 @@ int main(){
     wchar_t name[80]{};swprintf_s(name,L"LumeLayerPolicy-%lu",GetCurrentProcessId());
     HDESK desktop=CreateDesktopW(name,nullptr,nullptr,0,GENERIC_ALL,nullptr);
     if(!desktop)return 2;
-    std::thread test([&]{if(!SetThreadDesktop(desktop)){++failures;return;}BalancedGames();ShellGamePause();FullscreenProtectionDisabled();PopupContentOcclusion();DesktopPeekScenario();BlockedMaterialRestackScenario();ShellTransitionScenario();MaximizedWorkAreaTransitionScenario();FullscreenInputReleaseScenario();Scenario();DesktopRestoreScenario();DesktopMenuScenario();ImmediateRestackScenario();});test.join();CloseDesktop(desktop);
+    std::thread test([&]{
+        if(!AttachFixtureDesktop(desktop)){
+            Check(false,"test thread must run on a private, non-input desktop");
+            return;
+        }
+        BalancedGames();
+        ShellGamePause();
+        FullscreenProtectionDisabled();
+        PopupContentOcclusion();
+        DesktopPeekScenario();
+        BlockedMaterialRestackScenario();
+        ShellTransitionScenario();
+        MaximizedWorkAreaTransitionScenario();
+        FullscreenInputReleaseScenario();
+        Scenario();
+        DesktopRestoreScenario();
+        DesktopMenuScenario();
+        ImmediateRestackScenario();
+    });
+    test.join();
+    CloseDesktop(desktop);
     if(!failures)std::puts("PASS isolated display policy: fullscreen, multimonitor, families, late callbacks and application ceilings");
     return failures?1:0;
 }

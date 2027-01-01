@@ -555,7 +555,12 @@ impl Renderer {
     }
     pub(super) fn present(&self, target: HDC) -> bool {
         self.surface.as_ref().is_some_and(|s| unsafe {
+            // A completely occluded or hidden window can have a valid BeginPaint
+            // DC but no drawable pixels. On a non-input desktop BitBlt then
+            // reports failure. Preserve the frame and accept the next repaint.
+            // An invalid DC returns RGN_ERROR and remains a hard failure.
             BitBlt(target, 0, 0, s.width, s.height, s.dc, 0, 0, SRCCOPY) != 0
+                || GetClipBox(target, &mut Default::default()) == NULLREGION
         })
     }
 
@@ -622,6 +627,26 @@ mod tests {
             assert_eq!(pixel, 0);
         }
     }
+    #[test]
+    fn empty_clip_keeps_the_frame_but_missing_surface_or_invalid_dc_fails() {
+        let mut draw = Renderer::new(PathBuf::new()).unwrap();
+        let target = Surface::new(8, 8).unwrap();
+        assert!(!draw.present(target.dc));
+        assert!(draw.paint(8, 8, 1., &[]));
+        unsafe {
+            let empty = CreateRectRgn(0, 0, 0, 0);
+            assert!(!empty.is_null());
+            let result = SelectClipRgn(target.dc, empty);
+            DeleteObject(empty);
+            assert_ne!(result, RGN_ERROR);
+            assert_eq!(GetClipBox(target.dc, &mut Default::default()), NULLREGION);
+            assert!(draw.present(target.dc));
+            assert_ne!(SelectClipRgn(target.dc, null_mut()), RGN_ERROR);
+        }
+        assert!(draw.present(target.dc));
+        assert!(!draw.present(null_mut()));
+    }
+
     #[test]
     fn packaged_rasters_only() {
         let root = Path::new("ui/assets");

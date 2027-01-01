@@ -105,7 +105,8 @@ bool ValidShortcut(unsigned code) {
 }
 
 bool Valid(const Preferences& preferences) {
-    return ValidShortcut(preferences.shortcutCode);
+    // Schema 1 permits at most one optional material override.
+    return !(preferences.transparent && preferences.acrylic) && ValidShortcut(preferences.shortcutCode);
 }
 
 bool Encode(const Preferences& preferences, std::string& output) {
@@ -134,10 +135,14 @@ bool Decode(const std::string& input, Preferences& output) {
                 throw std::invalid_argument("duplicate radial preference");
             return true;
         });
-        if (!json.is_object() || (json.size() != 4 && json.size() != 5) || !json.at("version").is_number_integer() ||
-            json.at("version") != 1 || !json.at("enabled").is_boolean() ||
-        !json.at("frosted").is_boolean() || (json.contains("transparent") && !json.at("transparent").is_boolean()) ||
-        (json.contains("acrylic") && !json.at("acrylic").is_boolean())) return false;
+        // The four required keys are checked below. A fifth key must be
+        // exactly one recognized override, never an arbitrary extension.
+        if (!json.is_object() || (json.size() != 4 && json.size() != 5)) return false;
+        if (json.size() == 5 && !json.contains("transparent") && !json.contains("acrylic")) return false;
+        if (!json.at("version").is_number_integer() || json.at("version") != 1 ||
+            !json.at("enabled").is_boolean() || !json.at("frosted").is_boolean() ||
+            (json.contains("transparent") && !json.at("transparent").is_boolean()) ||
+            (json.contains("acrylic") && !json.at("acrylic").is_boolean())) return false;
         const auto& shortcut = json.at("shortcutCode");
         if (!shortcut.is_number_integer() ||
             (!shortcut.is_number_unsigned() && shortcut.get<std::int64_t>() < 0)) return false;

@@ -10,5 +10,5 @@ try {
     $info=& cargo metadata --manifest-path $manifest --locked --offline --no-deps --format-version 1
     if ($LASTEXITCODE) {throw 'Rust workspace metadata failed.'}
     Join-Path ($info | ConvertFrom-Json).target_directory "$target\release\lens_core.lib"
-    'kernel32.lib','ntdll.lib','userenv.lib','ws2_32.lib','dbghelp.lib'
+    'kernel32.lib','ntdll.lib','userenv.lib','ws2_32.lib','dbghelp.lib','dwmapi.lib','synchronization.lib','user32.lib'
 } finally { $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS=$flags }

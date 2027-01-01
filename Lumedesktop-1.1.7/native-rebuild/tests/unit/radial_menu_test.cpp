@@ -23,7 +23,8 @@ bool Near(float value, double expected) {
 
 bool Same(const Preferences& left, const Preferences& right) {
     return left.enabled == right.enabled && left.frosted == right.frosted &&
-        left.shortcutCode == right.shortcutCode;
+        left.shortcutCode == right.shortcutCode && left.transparent == right.transparent &&
+        left.acrylic == right.acrylic;
 }
 
 Point Polar(double degrees, double radius = 114.0) {
@@ -167,8 +168,15 @@ void PreferenceEncoding() {
     Check(Encode({}, text) && Json::parse(text) == Document(), "canonical default JSON has exactly four fields");
     const auto first = text;
     Check(Encode({}, text) && text == first, "encoding is deterministic");
-    Preferences output{true, true, Code(70, 2)};
+    Preferences output{true, false, Code(70, 2), true, false};
     Check(Decode(text, output) && Same(output, {}), "default roundtrip replaces all fields");
+    for (const auto& input : {Preferences{true, false, 9, true, false}, Preferences{true, false, 9, false, true}}) {
+        Check(Encode(input, text) && Decode(text, output) && Same(input, output),
+              "recognized material override roundtrips and clears the previous material");
+    }
+    text = "untouched";
+    Check(!Encode({true, false, 9, true, true}, text) && text == "untouched",
+          "conflicting overrides cannot produce an unreadable document");
     for (const bool enabled : {false, true}) {
         for (const bool frosted : {false, true}) {
             for (unsigned code = 1; code < 4096; ++code) {
@@ -187,7 +195,7 @@ void PreferenceEncoding() {
 }
 
 void StrictDecode() {
-    Preferences output{true, true, Code(70, 2)};
+    Preferences output{true, false, Code(70, 2), false, true};
     const auto saved = output;
     const auto reject = [&](const std::string& text) {
         Check(!Decode(text, output) && Same(output, saved), "invalid decode preserves every destination field: " + text.substr(0, 100));
@@ -205,7 +213,7 @@ void StrictDecode() {
         document["version"] = value;
         reject(document.dump());
     }
-    for (const auto* field : {"enabled", "frosted"}) {
+    for (const auto* field : {"enabled", "frosted", "transparent", "acrylic"}) {
         for (const auto& value : {Json(0), Json(1), Json("false"), Json::array(), Json::object()}) {
             auto document = Document();
             document[field] = value;
@@ -221,6 +229,10 @@ void StrictDecode() {
     }
     auto value = Document();
     value["unknown"] = false;
+    reject(value.dump());
+    value = Document();
+    value["transparent"] = true;
+    value["acrylic"] = true;
     reject(value.dump());
     value = Document();
     value["material"] = "liquid-glass";

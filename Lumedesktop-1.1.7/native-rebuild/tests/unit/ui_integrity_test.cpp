@@ -23,7 +23,7 @@ int main(){
     const auto root=built/L"verification"/L"ui-integrity"/(std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64()));
     const auto ui=root/L"ui",backup=root/L"ui-recovery",cache=root/L"private-cache";
     std::vector<UiIntegrityEntry> entries;
-    for(const auto name:{L"index.html",L"localization.js",L"music-collections.js",L"music-visualizers/reference/preference-protocol.js"}){
+    for(const auto name:{L"assets/lume-prism.png",L"assets/island-preview/cover.png",L"assets/weather/locations.json",L"assets/notifications/off-work-countdown.wav"}){
         const auto entry=std::find_if(BuiltUiManifest().begin(),BuiltUiManifest().end(),[&](const auto& value){return value.relative==name;});
         Check(entry!=BuiltUiManifest().end(),"regression file is in the compiled manifest");entries.push_back(*entry);
         for(const auto& target:{ui,backup}){
@@ -34,7 +34,7 @@ int main(){
     Check(result.directory==ui&&!result.recovered&&!fs::exists(cache),"healthy UI needs no recovery cache or writes");
     for(std::size_t index=1;index<entries.size();++index)Zero(ui,entries[index]);
     result=PrepareUiDirectory(ui,backup,cache,entries);
-    Check(result.directory==backup&&result.recovered&&result.damaged==3&&!fs::exists(cache),"the three real all-zero scripts recover immediately from the exact-version backup without copying");
+    Check(result.directory==backup&&result.recovered&&result.damaged==3&&!fs::exists(cache),"the three real all-zero assets recover immediately from the exact-version backup without copying");
     Zero(backup,entries[0]);
     result=PrepareUiDirectory(ui,backup,cache,entries);
     Check(result.directory==cache&&result.recovered,"partly damaged independent trees can build a fully verified private mirror");
@@ -53,6 +53,6 @@ int main(){
     Check(PrepareUiDirectory(ui,backup,longCache,entries).directory==longCache,"long installation and cache paths support durable temporary files");
     auto invalid=entries;invalid[0].relative=L"../settings.json";
     Check(PrepareUiDirectory(ui,backup,root/L"escape-cache",invalid).directory.empty()&&!fs::exists(root/L"settings.json"),"manifest paths cannot escape the dedicated UI tree");
-    Check(PrepareUiDirectory(ui,backup,{},entries).directory.empty(),"failed cache availability does not launch unverified scripts");
+    Check(PrepareUiDirectory(ui,backup,{},entries).directory.empty(),"failed cache availability does not launch unverified assets");
     std::cout<<"PASS UI integrity: real zero-file regression, exact hashes, cache repair/reuse, bad backup and path boundary; manifest="<<BuiltUiManifest().size()<<"\n";
 }

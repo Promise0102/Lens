@@ -30,8 +30,6 @@ bool lens_panel_restore(const Panel*);
 widget::Preferences lens_panel_snapshot(const Panel*);
 void lens_panel_state(const Panel*,Writer);
 bool lens_panel_page(const Panel*,ui::PageCommand,Writer);
-void lens_panel_action(const Panel*,WidgetAction,const widget::Preferences*);
-void lens_panel_changed(const Panel*);
 }
 
 // Keep std::function targets and the local store alive until the derived
@@ -69,12 +67,6 @@ struct Owner {
                               widget::bridge::Port(files?*files:localFiles));
     }
     void Release(){lens_panel_drop(std::exchange(handle,nullptr));}
-    WidgetWindowPorts Common(){
-        WidgetWindowPorts ports{};
-        ports.action=[this](WidgetAction a,const widget::Preferences& p){if(handle)lens_panel_action(handle,a,&p);};
-        ports.materialChanged=[this]{if(handle)lens_panel_changed(handle);};
-        return ports;
-    }
     std::wstring State()const{
         std::wstring result;
         lens_panel_state(handle,widget_paint::To(&result));

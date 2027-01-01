@@ -2,15 +2,15 @@
 
 Lens 是基于 [Lumedesktop 1.1.7](https://github.com/HloongDev/Lumedesktop/tree/v1.1.7) 的独立 Windows 桌面工具。可以把常用文件分组放在桌面上，在灵动岛看歌词和消息，或把文件拖到岛上发给已配对的安卓手机。
 
-**Windows x64**　·　[下载 v1.1.7.24](https://github.com/Promise0102/Lens/releases/tag/v1.1.7.24)　·　[安卓互联 APK](https://github.com/Promise0102/Lens/releases/download/v1.1.7.24/LumaLink-1.8.1-Android.apk)　·　[使用说明](使用说明.md)　·　[本地构建](BUILD-LOCAL.md)
+**Windows x64 · Rust 开发分支**　·　[迁移记录](RUST-HANDOFF.md)　·　[使用说明](使用说明.md)　·　[本地构建](BUILD-LOCAL.md)　·　[旧架构正式版 v1.1.7.24](https://github.com/Promise0102/Lens/releases/tag/v1.1.7.24)
 
 ## 快速开始
 
-1. 在 [Releases](https://github.com/Promise0102/Lens/releases) 下载 `Setup-x64.exe` 结尾的安装包，或完整解压 `Windows-x64.zip` 并启动其中的 `Lens.exe`。部分页面依赖 Microsoft Edge WebView2 运行时。旧版 Brim 音乐与通知模块依赖 .NET 10 Desktop Runtime x64。本分支构建的 Brim 使用随包提供的 Rust 动态库。
+1. 开发版建议先解压到独立的可写文件夹。管理中心、桌面组件、WiFi 卡片和四个只读设备页面使用原生窗口。WiFi 的「完整操作」兼容页仍需要 Microsoft Edge WebView2。Brim 音乐与通知使用随包提供的 Rust 动态库。
 2. 在「桌面美化」打开需要的模块。点击卡片标题可调整外观和行为。主界面关闭后，已启用的组件可以继续运行。
 3. 升级前请通过托盘退出旧版并备份程序目录中的 `Data`。便携版请解压到可写目录。
 
-使用手机互联时，请将电脑端和手机端一起更新。安卓端「棱光互联」仍显示 1.8.1，本次构建号为 1080200。可以直接覆盖安装旧版，程序目录 `Link/Android` 中也有同一个 APK。
+使用手机互联时，请使用同一版的电脑端和手机端。安卓开发包包含四种 ABI，未签名包仅供构建验证。覆盖安装需要同包名、兼容版本和原签名。请勿把配对配置和签名文件放入发行目录。
 
 ## 灵动岛
 

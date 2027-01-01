@@ -1,5 +1,5 @@
-//! Same-origin, read-only card transport. Neither credentials nor complete
-//! responses are written to disk or passed to the desktop card pipe.
+//! Fixed same-origin card and panel reads. The only POST is initiated by
+//! submitting the native sign-in form. Never put secrets in the card pipe.
 use crate::{settings, values::Data};
 use std::{
     ffi::c_void,
@@ -40,10 +40,38 @@ impl Http {
     }
 }
 
-const PATHS: [(&str, usize); 3] = [
+#[derive(Copy, Clone, Default, Debug, PartialEq, Eq)]
+pub struct Request {
+    pub page: &'static str,
+    pub card: bool,
+}
+
+impl Request {
+    pub fn paths(self) -> impl Iterator<Item = (usize, &'static str, usize)> {
+        PATHS
+            .into_iter()
+            .enumerate()
+            .filter(move |(i, _)| match i {
+                0 | 1 => self.card || matches!(self.page, "monitor" | "advanced"),
+                2 => self.card || self.page == "sms",
+                3 | 4 => self.page == "traffic",
+                5 | 6 => self.page == "advanced",
+                _ => false,
+            })
+            .map(|(i, (path, max))| (i, path, max))
+    }
+}
+
+pub type LoginResult = Result<Zeroizing<String>, &'static str>;
+const LOGIN_PATH: &str = "/api/auth/login";
+const PATHS: [(&str, usize); 7] = [
     ("/api/info", 65536),
     ("/api/current_band", 65536),
     ("/api/sms", 2 << 20),
+    ("/api/get/Total", 65536),
+    ("/api/get/set", 65536),
+    ("/api/bands", 131072),
+    ("/api/cells", 262144),
 ];
 impl Transport {
     pub fn reachable(origin: &str) -> bool {
@@ -94,7 +122,60 @@ impl Transport {
     pub fn cancel(&self) {
         self.stop.store(true, Ordering::Release);
     }
+    pub fn login(origin: &str, password: Zeroizing<String>) -> LoginResult {
+        #[derive(serde::Serialize)]
+        struct Form<'a> {
+            password: &'a str,
+        }
+        #[derive(serde::Deserialize)]
+        struct Login {
+            token: String,
+        }
+        const UNAVAILABLE: &str = "无法连接设备，请核对地址和网络。";
+        if cfg!(feature = "fixture") || password.is_empty() || password.len() > 4096 {
+            return Err("请输入有效的管理密码。");
+        }
+        let origin = settings::parse(origin).ok_or(UNAVAILABLE)?;
+        #[cfg(test)]
+        if origin.host_str() != Some("127.0.0.1") {
+            return Err(UNAVAILABLE);
+        }
+        let request = Self {
+            origin,
+            proof: Arc::new(Zeroizing::new(String::new())),
+            stop: Arc::default(),
+        };
+        let body = Zeroizing::new(
+            serde_json::to_vec(&Form {
+                password: &password,
+            })
+            .map_err(|_| UNAVAILABLE)?,
+        );
+        let (status, reply) = request
+            .request(LOGIN_PATH, 16384, Some(body.as_slice()))
+            .ok_or(UNAVAILABLE)?;
+        let reply = Zeroizing::new(reply);
+        if matches!(status, 400 | 401 | 403) {
+            return Err("登录未通过，请核对管理密码。");
+        }
+        if status != 200 {
+            return Err("设备不支持当前登录方式，请使用完整操作。");
+        }
+        let result =
+            serde_json::from_str::<Login>(&reply).map_err(|_| "请核对密码或使用完整操作登录。")?;
+        let proof = Zeroizing::new(result.token);
+        if proof.is_empty() || proof.len() > 4096 || !proof.bytes().all(|v| v.is_ascii_graphic()) {
+            return Err("设备返回的会话无效。");
+        }
+        Ok(proof)
+    }
     fn get(&self, path: &str, limit: usize) -> Option<(u32, String)> {
+        self.request(path, limit, None)
+    }
+    fn request(&self, path: &str, limit: usize, body: Option<&[u8]>) -> Option<(u32, String)> {
+        if body.is_some() && (path != LOGIN_PATH || !self.proof.is_empty()) {
+            return None;
+        }
         let deadline = Instant::now() + Duration::from_secs(7);
         let host = match self.origin.host()? {
             Host::Domain(s) => s.into(),
@@ -127,7 +208,11 @@ impl Transport {
             let connection = Http::handle(WinHttpConnect(agent.0, &HSTRING::from(host), port, 0))?;
             let req = Http::handle(WinHttpOpenRequest(
                 connection.0,
-                w!("GET"),
+                if body.is_some() {
+                    w!("POST")
+                } else {
+                    w!("GET")
+                },
                 &HSTRING::from(path),
                 null,
                 null,
@@ -145,6 +230,9 @@ impl Transport {
                     .encode_utf16()
                     .collect::<Vec<_>>(),
             );
+            if body.is_some() {
+                headers.extend("Content-Type: application/json\r\n".encode_utf16());
+            }
             if !self.proof.is_empty() {
                 headers.reserve(self.proof.len() + 32);
                 headers.extend("Authorization: Bearer ".encode_utf16());
@@ -154,7 +242,16 @@ impl Transport {
             if self.stop.load(Ordering::Acquire) {
                 return None;
             }
-            WinHttpSendRequest(req.0, Some(&headers), None, 0, 0, 0).ok()?;
+            let n = body.map_or(0, |v| v.len() as u32);
+            WinHttpSendRequest(
+                req.0,
+                Some(&headers),
+                body.map(|v| v.as_ptr().cast()),
+                n,
+                n,
+                0,
+            )
+            .ok()?;
             WinHttpReceiveResponse(req.0, std::ptr::null_mut()).ok()?;
             let mut status = 0u32;
             let mut n = 4u32;
@@ -186,18 +283,28 @@ impl Transport {
         }
         None
     }
-    pub fn read(&self) -> Data {
+    #[cfg(all(test, not(feature = "fixture")))]
+    fn read(&self) -> Data {
+        self.read_for(Request {
+            page: "",
+            card: true,
+        })
+    }
+    pub fn read_for(&self, request: Request) -> Data {
         let (tx, rx) = mpsc::channel();
         let until = Instant::now() + Duration::from_secs(7);
-        for (i, (path, limit)) in PATHS.iter().enumerate() {
+        for (i, path, limit) in request.paths() {
             let sender = tx.clone();
             let worker = self.clone();
             thread::spawn(move || {
-                let _ = sender.send((i, worker.get(path, *limit)));
+                let _ = sender.send((i, worker.get(path, limit)));
             });
         }
         drop(tx);
-        let mut out = Data::default();
+        let mut out = Data {
+            request,
+            ..Data::default()
+        };
         while Instant::now() < until && !self.stop.load(Ordering::Acquire) {
             match rx.recv_timeout(Duration::from_millis(50)) {
                 Ok((_, Some((401 | 403, _)))) => {
@@ -210,7 +317,8 @@ impl Transport {
                 Ok((i, Some((200, v)))) => match i {
                     0 => out.info = Some(v),
                     1 => out.band = Some(v),
-                    _ => out.inbox = Some(v),
+                    2 => out.inbox = Some(v),
+                    _ => out.extra[(i - 3) % 2] = Some(v),
                 },
                 Err(mpsc::RecvTimeoutError::Disconnected) => return out,
                 _ => {}
@@ -223,6 +331,65 @@ impl Transport {
             out
         }
     }
+}
+
+#[cfg(all(test, not(feature = "fixture")))]
+#[test]
+fn sign_in_only_posts_the_supplied_form_to_the_exact_origin() {
+    use std::{
+        io::{BufRead, BufReader, Read, Write},
+        net::TcpListener,
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}/", listener.local_addr().unwrap());
+    let server = thread::spawn(move || {
+        for (status, response) in [
+            ("200 OK", r#"{"token":"synthetic-only"}"#),
+            ("401 Unauthorized", "{}"),
+            ("200 OK", r#"{"token":"bad\r\nvalue"}"#),
+            ("302 Found\r\nLocation: /redirect", "{}"),
+        ] {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut reader = BufReader::new(&socket);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert!(line.starts_with("POST /api/auth/login "));
+            let mut size = 0;
+            let mut json = false;
+            loop {
+                line.clear();
+                assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                if line.trim().is_empty() {
+                    break;
+                }
+                let name = line.to_ascii_lowercase();
+                assert!(!name.starts_with("authorization:") && !name.starts_with("cookie:"));
+                if let Some(v) = name.strip_prefix("content-length:") {
+                    size = v.trim().parse::<usize>().unwrap();
+                }
+                if name.starts_with("content-type: application/json") {
+                    json = true;
+                }
+            }
+            assert!(json && size > 0 && size < 100);
+            let mut body = vec![0; size];
+            reader.read_exact(&mut body).unwrap();
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+                serde_json::json!({"password":"示例\"测试"})
+            );
+            write!(socket,"HTTP/1.1 {status}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{response}",response.len()).unwrap();
+        }
+    });
+    let run = || Transport::login(&origin, Zeroizing::new("示例\"测试".into()));
+    assert_eq!(run().unwrap().as_str(), "synthetic-only");
+    for _ in 0..3 {
+        assert!(run().is_err());
+    }
+    server.join().unwrap();
 }
 
 #[cfg(all(test, not(feature = "fixture")))]

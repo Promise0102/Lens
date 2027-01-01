@@ -1,3 +1,4 @@
+param([string]$Package,[string]$Setup,[string]$PreviousPackage)
 $ErrorActionPreference='Stop'
 $repo=Split-Path -Parent $PSScriptRoot
 $manifest=Join-Path $repo 'rust\Cargo.toml'
@@ -7,6 +8,21 @@ $sandbox=Join-Path $testBase $unique
 $fixture=Join-Path $sandbox 'payload'
 $root=Join-Path $fixture 'Lens'
 $previous=$env:LENS_SETUP_FIXTURES
+$priorZip=$env:LENS_CHECK_RELEASE_ZIP
+$priorExe=$env:LENS_CHECK_RELEASE_EXE
+if([bool]$Package -xor [bool]$Setup){throw 'Supply both -Package and -Setup.'}
+if($Package){
+    $zipInput=(Resolve-Path -LiteralPath $Package).Path
+    $setupInput=(Resolve-Path -LiteralPath $Setup).Path
+}
+
+if($PreviousPackage){
+    if(!$Package){throw 'Supply the current installer and ZIP for an upgrade test.'}
+    $oldArchive=(Resolve-Path -LiteralPath $PreviousPackage).Path
+    if((Get-FileHash -LiteralPath $oldArchive).Hash -ine '70725883c1e0f688c03e0df5f4233b0efc85112603694f9b750a5a9141067fb0'){
+        throw 'Expected the unmodified public 1.1.7.24 Windows ZIP.'
+    }
+}
 
 function New-LauncherFixture([string]$File,[string]$Title,[string]$Company,[string]$Version) {
     $name=[IO.Path]::GetFileName($File)
@@ -77,11 +93,19 @@ try {
         }
         & "$PSScriptRoot\build.ps1" -Package $sample -Output "$sandbox\$format.exe"
     }
+    if($PreviousPackage){
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [IO.Compression.ZipFile]::ExtractToDirectory($oldArchive,(Join-Path $sandbox 'prior-release'))
+    }
     $env:LENS_SETUP_FIXTURES=$sandbox
+    $env:LENS_CHECK_RELEASE_ZIP=$zipInput
+    $env:LENS_CHECK_RELEASE_EXE=$setupInput
     & cargo.exe test --manifest-path $manifest --locked -p lens-installer --target x86_64-pc-windows-msvc -- --include-ignored --test-threads=1
     if ($LASTEXITCODE -ne 0) {throw 'Installer checks failed.'}
 } finally {
     $env:LENS_SETUP_FIXTURES=$previous
+    $env:LENS_CHECK_RELEASE_ZIP=$priorZip
+    $env:LENS_CHECK_RELEASE_EXE=$priorExe
     if (Test-Path -LiteralPath $sandbox) {
         $resolved=(Resolve-Path -LiteralPath $sandbox).Path
         if ([IO.Path]::GetDirectoryName($resolved) -eq $testBase -and

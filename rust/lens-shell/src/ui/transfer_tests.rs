@@ -362,3 +362,160 @@ fn thumbnail_only_accepts_bounded_pixels_and_drops_on_navigation() {
     assert_eq!(std::sync::Arc::strong_count(&pix), 1);
     assert!(ui.clip.is_none() && pixels(&mut ui).is_none());
 }
+
+#[test]
+fn quick_count_only_updates_counter_without_confirming_other_actions() {
+    let mut ui = ready();
+    ui.apply_snapshot(&link());
+    ui.open("clipboard", "");
+    let update = |n: Value| {
+        json!({
+            "version":1,"type":"clipboard-count","count":n,
+            "text":"omit-private","phones":[{"name":"omit-peer"}],"pasteHistory":false
+        })
+    };
+    let clear = "cmd/link/clearPasteHistory";
+    press(&mut ui, clear);
+    assert!(ui.prompt.is_some());
+    // A replacement at capacity can leave the same count. Drop stale consent.
+    ui.apply_snapshot(&update(json!(4)));
+    assert!(ui.prompt.is_none() && ui.answer(true).is_none());
+    ui.apply_snapshot(&update(json!(0)));
+    draw(&mut ui);
+    assert!(!ui.hits.iter().any(|h| h.id == clear));
+    assert_eq!(ui.state("link")["pasteCount"], 0);
+    ui.apply_snapshot(&update(json!(3)));
+    for invalid in [json!(6), json!(-1), json!(2.5), json!("1"), Value::Null] {
+        ui.apply_snapshot(&update(invalid));
+    }
+    draw(&mut ui);
+    assert!(ui.hits.iter().any(|h| h.id == clear));
+    let mut expected = link();
+    expected["pasteCount"] = json!(3);
+    assert_eq!(ui.state("link")["pasteCount"], expected["pasteCount"]);
+    assert_eq!(ui.enabled("clipboard"), Some(true));
+    assert!(!ui.state("link").to_string().contains("omit"));
+    assert!(ui.dispatch("link", "pasteLimit", json!(2)).is_none());
+    assert!(ui.prompt.is_some());
+    ui.apply_snapshot(&update(json!(2)));
+    assert!(ui.prompt.is_none() && ui.answer(true).is_none());
+    ui.open("clipboard", "appearance");
+    let sent = sent(press(&mut ui, "paste-preset/2"));
+    assert_eq!(sent["action"], "pasteAppearance");
+    assert_eq!(sent["value"]["accent"], 0x37bba5);
+    ui.apply_snapshot(&update(json!(1)));
+    assert!(ui.busy("link"));
+    assert_eq!(ui.state(paste::SCOPE)["accent"], 0x123456);
+    ui.apply_snapshot(&link());
+    assert!(!ui.busy("link"));
+}
+
+#[test]
+fn quick_preview_uses_native_wheel_units_and_wraps_around_fifty_without_posting() {
+    let mut ui = ready();
+    let mut settings = link();
+    settings["pasteLimit"] = json!(50);
+    ui.apply_snapshot(&settings);
+    ui.open("clipboard", "appearance");
+    draw(&mut ui);
+    let row = hit(&ui, "sample/0");
+    let wheel = |ui: &mut Ui, delta| {
+        assert!(
+            ui.input(Event::Wheel(row.x + 12., row.mid(), delta))
+                .is_empty()
+        );
+    };
+    wheel(&mut ui, -30.);
+    wheel(&mut ui, -60.);
+    assert_eq!(ui.paste_sample, 0);
+    wheel(&mut ui, -30.);
+    assert_eq!(ui.paste_sample, 1);
+    wheel(&mut ui, 240.);
+    assert_eq!(ui.paste_sample, 49);
+    draw(&mut ui);
+    assert_eq!(
+        ui.hits
+            .iter()
+            .filter(|h| h.id.starts_with("sample/"))
+            .count(),
+        5
+    );
+    assert!(ui.hits.iter().any(|h| h.id == "sample/49"));
+    assert!(ui.input(Event::Key(0x56)).is_empty());
+    assert_eq!(ui.paste_sample, 0);
+    assert_eq!(ui.target, 0.);
+    assert!(ui.pending.is_empty());
+}
+
+#[test]
+fn wide_picker_preview_stays_visible_and_uses_unsaved_drag_values() {
+    let mut ui = ready();
+    ui.apply_snapshot(&link());
+    ui.open("clipboard", "appearance");
+    draw(&mut ui);
+    let sample = hit(&ui, "sample/0");
+    let width = hit(&ui, "range/paste-appearance/width");
+    assert!(sample.right() < width.x);
+    assert!(
+        ui.input(Event::Down(width.right() - 0.1, width.mid()))
+            .is_empty()
+    );
+    draw(&mut ui);
+    assert!(hit(&ui, "sample/0").w > sample.w);
+    assert_eq!(ui.state(paste::SCOPE)["width"], 316);
+    ui.input(Event::Blur);
+    ui.target = ui.limit;
+    draw(&mut ui);
+    let row = hit(&ui, "sample/0");
+    assert_eq!((sample.x, sample.y, sample.w), (row.x, row.y, row.w));
+    let red = hit(&ui, "range/paste-appearance/red");
+    assert!(
+        ui.input(Event::Down(red.right() - 0.1, red.mid()))
+            .is_empty()
+    );
+    ui.apply_snapshot(&json!({"version":1,"type":"clipboard-count","count":2}));
+    let scene = draw(&mut ui);
+    let color = lens_core::island::picker_colors(0xff3456).0 | 0xff000000;
+    assert!(
+        scene
+            .commands
+            .iter()
+            .any(|cmd| matches!(cmd,Draw::Rect{fill,..} if *fill==color))
+    );
+    assert_eq!(ui.state(paste::SCOPE)["accent"], 0x123456);
+    assert!(ui.pending.is_empty());
+    let value = sent(ui.input(Event::Up(red.right() - 0.1, red.mid())));
+    assert_eq!(value["value"]["accent"], 0xff3456);
+}
+
+#[test]
+fn paste_preview_is_bounded_at_extreme_sizes_and_offsets() {
+    let mut ui = ready();
+    ui.open("clipboard", "appearance");
+    for (w, h) in [(660., 480.), (1280., 720.), (1700., 970.)] {
+        for (offset, width, font, count) in [(-400, 260, 11, 1), (400, 480, 18, 50)] {
+            let mut data = link();
+            data["pasteLimit"] = json!(count);
+            data["pasteCount"] = json!(1);
+            let a = &mut data["pasteAppearance"];
+            a["offsetX"] = json!(offset);
+            a["offsetY"] = json!(offset);
+            a["fontSize"] = json!(font);
+            a["width"] = json!(width);
+            ui.apply_snapshot(&data);
+            ui.frame(w, h, ui.tick + 17);
+            for hit in ui.hits.iter().filter(|h| h.id.starts_with("sample/")) {
+                let r = hit.r;
+                assert!(r.x >= ui.body.x && r.right() <= ui.body.right());
+                assert!(r.y >= ui.body.y && r.end() <= ui.body.end());
+            }
+            assert_eq!(
+                ui.hits
+                    .iter()
+                    .filter(|h| h.id.starts_with("paste-preset/"))
+                    .count(),
+                6
+            );
+        }
+    }
+}

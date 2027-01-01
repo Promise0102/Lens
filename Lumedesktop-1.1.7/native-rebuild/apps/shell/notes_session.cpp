@@ -2,10 +2,12 @@
 #include "core/todo/file_port.h"
 #include "core/widget/widget_bridge.h"
 #include "platform/windows/local_settings_file_store.h"
+#include "platform/windows/widget_ui/widget_paint.h"
+#ifdef LENS_NOTES_WINDOW_HOST
 #include "platform/windows/notes/notes_page_window.h"
 #include "platform/windows/widget_ui/LumeWidgetMenu.h"
-#include "platform/windows/widget_ui/widget_paint.h"
 #include <map>
+#endif
 #include <utility>
 
 namespace lume::shell {
@@ -25,22 +27,28 @@ struct Row {
     notes::Millis created, updated;
 };
 struct Position { Text id; Preferences window; };
+struct Views {
+    void (*cursor)(int*, int*);
+    Status (*status)(void*);
+    bool (*window)(void*, Text, Operation, const Preferences*, bool);
+    void (*post)(void*, Text, Text);
+    bool (*material)(void*, Text, bool, bool);
+};
 struct Host {
     void* ctx;
     storage::Files files;
     notes::Millis (*now)(void*);
-    void (*cursor)(int*, int*);
     void (*loadWidget)(void*, Preferences*);
     bool (*saveWidget)(void*, const Preferences*);
-    Status (*status)(void*);
-    bool (*window)(void*, Text, Operation, const Preferences*, bool);
-    void (*post)(void*, Text, Text);
     void (*notify)(void*, Text);
     void (*mirror)(void*);
-    bool (*material)(void*, Text, bool, bool);
+    const Views* views;
 };
-static_assert(sizeof(Row) == 64 && sizeof(Position) == 48 && sizeof(Status) == 2 && sizeof(Host) == 136);
+static_assert(sizeof(Row) == 64 && sizeof(Position) == 48 && sizeof(Status) == 2);
+static_assert(sizeof(Views) == 40 && sizeof(Host) == 104);
+#ifdef LENS_NOTES_WINDOW_HOST
 static_assert(LumeWidgetMenu::AcrylicCommand == 1461);
+#endif
 using CopySnapshot = void (*)(notes::NotesState*, Slice<Row>, Text, Slice<Position>, bool);
 extern "C" {
 Session* lens_notes_session_new(Host, Text, widget::Limits, bool);
@@ -74,9 +82,11 @@ struct NotesSession::Impl {
     LocalSettingsFileStore localFiles;
     storage::FileBuffer buffer;
     widget::PreferencesStore widgetStore;
+#ifdef LENS_NOTES_WINDOW_HOST
     NotesPageWindow page;
     // Stable addresses keep callbacks valid through close and subsequent reopen.
     std::map<std::string, NotesPageWindow> desktops;
+#endif
     std::optional<notes::NotesState> snapshot;
     Session* session;
 
@@ -88,9 +98,18 @@ struct NotesSession::Impl {
         lens_notes_shutdown(session);
         lens_notes_session_drop(session);
     }
-    HWND Handle() const {
-        for (const auto& entry : desktops)
-            if (entry.second.IsOpen()) return entry.second.Handle();
+    HWND Handle(const std::string* key = nullptr) const {
+#ifdef LENS_NOTES_WINDOW_HOST
+        if (key) {
+            const auto entry = desktops.find(*key);
+            if (entry != desktops.end() && entry->second.IsOpen()) return entry->second.Handle();
+        } else {
+            for (const auto& entry : desktops)
+                if (entry.second.IsOpen()) return entry.second.Handle();
+        }
+#else
+        (void)key;
+#endif
         return nullptr;
     }
     // Only materialize the C++ compatibility snapshot if a caller requested it.
@@ -112,6 +131,7 @@ struct NotesSession::Impl {
             } catch (...) {}
         });
     }
+#ifdef LENS_NOTES_WINDOW_HOST
     void Dispatch(NotesPageWindow& target, const std::string& source, const std::wstring& input) {
         lens_notes_dispatch(session, Text(source), widget_paint::Borrow(input), &target, [](void* ctx, Text text) noexcept {
             try { static_cast<NotesPageWindow*>(ctx)->Post(Wide(text)); return true; }
@@ -142,26 +162,17 @@ struct NotesSession::Impl {
         return host.Open(instance, [this, id, &host](const auto& text) { Dispatch(host, id, text); },
                          [this, id] { lens_notes_closed(session, Text(id)); }, options.webviewProfile, std::move(config));
     }
-    Host Port() {
-        return {this, storage::Files{&buffer},
-            [](void* ctx) noexcept {
-                const auto& now = static_cast<Impl*>(ctx)->options.now;
-                try { if (now) return now(); } catch (...) {}
-                return SystemNow();
-            },
+#endif
+    static const Views* ViewPort() {
+#ifdef LENS_NOTES_WINDOW_HOST
+        // Rust borrows only this immutable table. All mutable state belongs
+        // to the individual session passed as the callback context.
+        static const Views callbacks{
             [](int* x, int* y) noexcept {
                 POINT point{};
                 GetCursorPos(&point);
                 *x = point.x;
                 *y = point.y;
-            },
-            [](void* ctx, Preferences* out) noexcept {
-                auto& self = *static_cast<Impl*>(ctx);
-                try { *out = self.widgetStore.Load(self.options.widgetPath).value; } catch (...) {}
-            },
-            [](void* ctx, const Preferences* value) noexcept {
-                auto& self = *static_cast<Impl*>(ctx);
-                try { return self.widgetStore.Save(self.options.widgetPath, *value); } catch (...) { return false; }
             },
             [](void* ctx) noexcept {
                 auto& self = *static_cast<Impl*>(ctx);
@@ -174,16 +185,6 @@ struct NotesSession::Impl {
                 auto& self = *static_cast<Impl*>(ctx);
                 try { (key.size ? self.desktops.at(key.Copy()) : self.page).Post(Wide(json)); } catch (...) {}
             },
-            [](void* ctx, Text json) noexcept {
-                try {
-                    const auto callback = static_cast<Impl*>(ctx)->options.notify;
-                    if (callback) callback(Wide(json));
-                } catch (...) {}
-            },
-            [](void* ctx) noexcept {
-                auto& self = *static_cast<Impl*>(ctx);
-                if (self.snapshot) self.Copy();
-            },
             [](void* ctx, Text key, bool frosted, bool acrylic) noexcept {
                 auto& self = *static_cast<Impl*>(ctx);
                 if (!self.materialSelection) return false;
@@ -194,6 +195,37 @@ struct NotesSession::Impl {
                 } catch (...) {}
                 return true;
             }};
+        return &callbacks;
+#else
+        return nullptr;
+#endif
+    }
+    Host Port() {
+        return {this, storage::Files{&buffer},
+            [](void* ctx) noexcept {
+                const auto& now = static_cast<Impl*>(ctx)->options.now;
+                try { if (now) return now(); } catch (...) {}
+                return SystemNow();
+            },
+            [](void* ctx, Preferences* out) noexcept {
+                auto& self = *static_cast<Impl*>(ctx);
+                try { *out = self.widgetStore.Load(self.options.widgetPath).value; } catch (...) {}
+            },
+            [](void* ctx, const Preferences* value) noexcept {
+                auto& self = *static_cast<Impl*>(ctx);
+                try { return self.widgetStore.Save(self.options.widgetPath, *value); } catch (...) { return false; }
+            },
+            [](void* ctx, Text json) noexcept {
+                try {
+                    const auto callback = static_cast<Impl*>(ctx)->options.notify;
+                    if (callback) callback(Wide(json));
+                } catch (...) {}
+            },
+            [](void* ctx) noexcept {
+                auto& self = *static_cast<Impl*>(ctx);
+                if (self.snapshot) self.Copy();
+            },
+            ViewPort()};
     }
 };
 
@@ -210,8 +242,7 @@ void NotesSession::SetMaterialSelectionHandler(NativeMaterialSelectionHandler ha
 }
 std::optional<std::wstring> NotesSession::HandleMaterialSelection(const NativeMaterialRequest& request) {
     if (request.target != NativeMaterialTarget::Note || !request.source || !IsWindow(request.source)) return {};
-    const auto entry = impl_->desktops.find(request.id);
-    if (entry == impl_->desktops.end() || !entry->second.IsOpen() || entry->second.Handle() != request.source) return {};
+    if (impl_->Handle(&request.id) != request.source) return {};
     if (!lens_notes_material(impl_->session, Text(request.id), request.frosted, request.acrylic)) return {};
     return State();
 }
@@ -224,7 +255,12 @@ std::optional<Replies> NotesSession::HandleMessage(const std::wstring& message) 
                              })) return {};
     return replies;
 }
-bool NotesSession::Active() const { return Running() || impl_->page.IsOpen(); }
+bool NotesSession::Active() const {
+    const auto views = Impl::ViewPort();
+    if (!views) return false;
+    const auto status = views->status(impl_.get());
+    return status.running || status.page;
+}
 bool NotesSession::OpenWindow() { return lens_notes_open(impl_->session); }
 std::wstring NotesSession::State() const {
     std::wstring result;

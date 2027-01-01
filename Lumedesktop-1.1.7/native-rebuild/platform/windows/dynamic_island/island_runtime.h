@@ -50,7 +50,13 @@ enum class Read : unsigned {Ignore,Own,Request,Wait,Excluded,Unsupported,Ready};
 struct Decision {Read op;unsigned retries,retryMs;bool notify;};
 static_assert(sizeof(Mailbox)==104&&sizeof(Offer)==48&&sizeof(NoticePlan)==24);
 static_assert(sizeof(Capture)==28&&sizeof(Decision)==16);
+struct MeterView {
+    bool preview,window,visible,compactMeter,expandedMeter,expanded,systemPage,obscured;
+};
+static_assert(sizeof(MeterView)==8);
+enum class Sampling : unsigned { Release, Sleep, Sample };
 extern "C" {
+Sampling lens_island_sampling(const MeterView*) noexcept;
 NoticePlan lens_island_popup_offer(Mailbox*,Offer,ULONGLONG) noexcept;
 unsigned lens_island_popup_filter(Mailbox*,unsigned remove) noexcept;
 unsigned lens_island_popup_advance(Mailbox*,bool clear,bool window,bool suppressed,void*,ULONGLONG (*)() noexcept,bool (*)(void*) noexcept) noexcept;

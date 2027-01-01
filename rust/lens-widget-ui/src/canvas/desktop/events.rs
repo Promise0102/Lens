@@ -113,9 +113,15 @@ impl Widget {
         if !self.current(w) {
             return None;
         }
-        let call = self.h.event?;
-        let mut value = 0;
-        (call(self.h.data, w, msg, wp, lp, &mut value) || !self.current(w)).then_some(value)
+        let result = self.panel.route(
+            |panel| panel.event(w, msg, wp, lp),
+            || {
+                let mut value = 0;
+                self.h.event?(self.h.data, w, msg, wp, lp, &mut value).then_some(value)
+            },
+        );
+        // A handler may close the window while processing the event.
+        result.or_else(|| (!self.current(w)).then_some(0))
     }
     fn show_menu(&self, w: HWND, p: POINT) {
         if !self.live() || self.menu.get() {
@@ -138,11 +144,15 @@ impl Widget {
         }
         if let Some(action) = menu_action(code) {
             self.action(action)
-        } else if code != 0
-            && self.h.custom_menu
-            && let Some(call) = self.h.command
-        {
-            call(self.h.data, code, &self.current_bounds())
+        } else if code != 0 && self.h.custom_menu {
+            self.panel.route(
+                |panel| panel.menu(code),
+                || {
+                    if let Some(call) = self.h.command {
+                        call(self.h.data, code, &self.current_bounds())
+                    }
+                },
+            );
         }
     }
 }
@@ -364,17 +374,19 @@ impl Form for Widget {
                 WM_DISPLAYCHANGE => self.work_area_changed(),
                 MATERIAL => {
                     self.paint();
-                    if self.current(w)
-                        && let Some(call) = h.changed
-                    {
-                        call(h.data)
+                    if self.current(w) {
+                        self.panel.route(panels::Session::changed, || {
+                            if let Some(call) = h.changed {
+                                call(h.data)
+                            }
+                        });
                     }
                 }
-                UPDATE => {
+                UPDATE => self.panel.route(panels::Session::update, || {
                     if let Some(call) = h.update {
                         call(h.data)
                     }
-                }
+                }),
                 WM_CLOSE => self.action(Action::Close),
                 WM_DROPFILES => DragFinish(wp as _),
                 _ => return None,
