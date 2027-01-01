@@ -116,7 +116,10 @@ struct DockWindow::Impl {
     HWND icons = nullptr, bar = nullptr;
     unsigned dpi = 96;
     bool frosted = false, visible = false, hovering = false, reducedMotion = false;
-    bool paintPending=false;
+    bool paintPending=false, renderParked=false;
+    bool Paused() const {
+        return window_layer::RenderPaused(icons) || window_layer::RenderPaused(bar);
+    }
     DockAppearance look;
     unsigned monitorDpi = 96;  // dpi is this times the icon scale
     // Reflections cached per icon bitmap (keyed by identity, dropped with it).
@@ -155,7 +158,7 @@ struct DockWindow::Impl {
         table.bar = HandleToLong(bar);
         table.icons = HandleToLong(icons);
         table.edge = static_cast<LONG>(look.edge);
-        if (visible && !desktopLayer.Covered() && layout.slots.size() == items.size()) {
+        if (visible && !Paused() && !desktopLayer.Covered() && layout.slots.size() == items.size()) {
             auto add = [&](LONG kind, ULONGLONG key, RECT r, LONG area = 0) {
                 if (key && table.count < dock_animation::Capacity)
                     table.slots[table.count++] = {kind, area, key, r.left, r.top, r.right, r.bottom};
@@ -194,7 +197,7 @@ struct DockWindow::Impl {
         }
         InterlockedIncrement(&slots->sequence);
         LONG count = 0;
-        const bool shown = visible && !desktopLayer.Covered() && layout.slots.size() == items.size();
+        const bool shown = visible && !Paused() && !desktopLayer.Covered() && layout.slots.size() == items.size();
         for (std::size_t i = 0; shown && i < items.size() && count < dock_slots::Capacity; ++i) {
             const auto& item = items[i];
             dock_slots::Slot slot{};
@@ -415,25 +418,37 @@ struct DockWindow::Impl {
         // Explorer can hide either layered window during a desktop-host
         // restart. Reinsert both windows as one pair and explicitly show
         // them so a refresh can recover without restarting Lume.
-        const bool wasCovered = desktopLayer.Covered();
         desktopLayer.Place();
-        if (desktopLayer.Covered() == wasCovered) return;
-        if (desktopLayer.Covered()) {
-            // No vblank waits or software frames behind a fullscreen game.
+        // A monitor-local pause may retain both HWNDs on screen. Neither a
+        // pause nor temporary fullscreen suppression relinquishes the bar,
+        // icon DIB, reflection cache, or its glass renderer.
+        const bool parked=Paused() || desktopLayer.Covered();
+        if (parked == renderParked) return;
+        renderParked = parked;
+        if (parked) {
             clock.Pause();
-            hovering = false;
+            hovering=false;hover=None;
             HidePreview();
-            material.Detach();
-            lastMaterial = {};
+            PublishAnimationTargets();
+        } else if (hasPending && dragged==None) {
+            auto nextLook=pendingLook;
+            Show(std::move(pending),nextLook);
         } else if (Paint()) {
             desktopLayer.Place();  // The new glass surface joins the pair.
             Animate();  // Finish any springs interrupted by fullscreen.
         }
     }
-    bool Show(std::vector<dock::Item> next, const DockAppearance& nextLook) {
+    bool Show(std::vector<dock::Item> next, const DockAppearance& nextLook, bool interaction=false) {
         if (!Create()) return false;
         // A periodic refresh must not cancel a drag; apply it when the drag ends.
-        if (dragged != None) { pending = std::move(next); pendingLook = nextLook; hasPending = true; return true; }
+        // A parked frame and its hit targets refer to the same inventory.
+        // Collapse updates to the latest snapshot. A monitor reassignment
+        // must still move the HWND so the new monitor's policy can take over.
+        if (dragged != None || (!interaction && visible && Paused() && look.monitor == nextLook.monitor)) {
+            pending=std::move(next);pendingLook=nextLook;hasPending=true;
+            if (dragged==None) RestackVisible();
+            return true;
+        }
         hasPending = false;
         BOOL animate = TRUE;
         SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animate, 0);
@@ -505,7 +520,15 @@ struct DockWindow::Impl {
         // paints one frame with a stale hover target.
         RefreshPointer(hadPointer && previousDpi == dpi &&
                        previousOrigin.x == overlayOrigin.x && previousOrigin.y == overlayOrigin.y);
-        if (!Paint()) {
+        if(interaction){
+            // Settle without starting an animation thread or replaying a
+            // backlog of item changes on a paused monitor.
+            const auto reduced=reducedMotion;
+            reducedMotion=true;hovering=false;hover=None;
+            Step();
+            reducedMotion=reduced;
+        }
+        if (!Paint(interaction)) {
             // A transient D2D/layered-window failure must not leave a
             // logically-running but unrendered Dock that future refreshes
             // would incorrectly skip.
@@ -517,7 +540,7 @@ struct DockWindow::Impl {
         return true;
     }
     void Animate(bool immediateHover = false) {
-        if (!icons || desktopLayer.Covered() || clock.Running()) return;
+        if (!icons || Paused() || desktopLayer.Covered() || clock.Running()) return;
         lastFrame = AnimationSeconds();
         // Queue the first hover frame without waiting for a second vblank. Following
         // mouse moves update the same target until the next rate-limited frame.
@@ -528,7 +551,7 @@ struct DockWindow::Impl {
         clock.Start(icons, FrameMessage);
     }
     void RequestPaint() {
-        if (icons && !paintPending) paintPending = PostMessageW(icons, PaintMessage, 0, 0) != FALSE;
+        if (icons && !Paused() && !paintPending) paintPending = PostMessageW(icons, PaintMessage, 0, 0) != FALSE;
     }
     void RecycleHover(std::string target) {
         if (recycleHover == target) return;
@@ -569,9 +592,9 @@ struct DockWindow::Impl {
     float BarCornerRadius() const {
         return std::min(widget_corner::Resolve(glass_scope::Dock, static_cast<float>(CornerRadius)), BarHeight / 2.f);
     }
-    bool Paint() {
+    bool Paint(bool interaction=false) {
         if (!icons || !visible || !iconCanvas) return false;
-        if (desktopLayer.Covered()) return true;
+        if (desktopLayer.Covered() || (Paused() && !interaction && iconSurface.Width())) return true;
         if (look.reflection) {
             for (auto it = mirrors.begin(); it != mirrors.end();)
                 it = it->second.first.expired() ? mirrors.erase(it) : std::next(it);
@@ -1310,6 +1333,7 @@ struct DockWindow::Impl {
         visible = false;
         paintPending=false;
         desktopLayer.Stop();
+        renderParked=false;hasPending=false;pending.clear();
         dragged = pressed = middlePressed = hover = gapSlot = None;
         collectTarget = discardTarget = None; dropCollection.clear();
         recycleHover.clear();
@@ -1390,7 +1414,7 @@ struct DockWindow::Impl {
             if (hwnd == self->icons && self->visible) self->Paint();
             return 0;
         }
-        if (message == desktop_level::Message()) {
+        if (message == desktop_level::Message() || message == window_layer::ContentVisibilityMessage()) {
             if (self->visible) self->RestackVisible();
             return 0;
         }
@@ -1427,6 +1451,25 @@ struct DockWindow::Impl {
             return DefWindowProcW(hwnd, message, w, l);
         }
         if (hwnd != self->icons) return DefWindowProcW(hwnd, message, w, l);
+        if (self->Paused() && message>=WM_MOUSEFIRST && message<=WM_MOUSELAST) {
+            if (window_layer::Suppressed(hwnd) || self->desktopLayer.Covered()) return 0;
+            // Keep a softly parked Dock usable. Only an explicit pointer
+            // gesture can flush a stale inventory. Never reinterpret the
+            // press as a click on a different program after a reorder.
+            if (self->hasPending && self->dragged==None) {
+                const auto before=self->Project(l);
+                const auto old=self->HitAt(before.x,before.y);
+                const auto key=old<self->keys.size()?self->keys[old]:std::string{};
+                const auto nextLook=self->pendingLook;
+                if(!self->Show(std::move(self->pending),nextLook,true))return 0;
+                if(GetCapture()==hwnd)ReleaseCapture();
+                if(message==WM_LBUTTONUP || message==WM_MBUTTONUP)return 0;
+                const auto after=self->Project(l);
+                const auto hit=self->HitAt(after.x,after.y);
+                if(key.empty() || hit>=self->keys.size() || self->keys[hit]!=key)return 0;
+            }
+            if (message==WM_MOUSEMOVE && !(w & (MK_LBUTTON|MK_RBUTTON|MK_MBUTTON))) return 0;
+        }
         if (message == DockDesktopLayer::Message || (message == WM_TIMER && w == DockDesktopLayer::FallbackTimer)) {
             if (self->desktopLayer.Consumed(w,message==WM_TIMER) && self->visible) self->RestackVisible();
             return 0;
@@ -1462,7 +1505,7 @@ struct DockWindow::Impl {
             return 0;
         case FrameMessage: {
             if (!w && !self->clock.Consumed(l)) return 0;  // Immediate hover frames do not own the clock latch.
-            if (!self->visible || self->desktopLayer.Covered()) { self->clock.Pause(); return 0; }
+            if (!self->visible || self->Paused() || self->desktopLayer.Covered()) { self->clock.Pause(); return 0; }
             // The bitmap path does a software draw, readback and layered-window
             // update. On high-refresh displays, skip surplus vblanks.
             if (AnimationSeconds() - self->lastFrame < MinFrameInterval) return 0;

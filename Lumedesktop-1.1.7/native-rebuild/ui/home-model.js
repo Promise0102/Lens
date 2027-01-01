@@ -9,7 +9,6 @@ export default {
     "radial",
     "widgets",
     "organizer",
-    "middleClose",
     "mifi",
     "systemGlass",
     "link",
@@ -37,6 +36,13 @@ export default {
   "modules": [
     {
       "action": "dock-toggle",
+      "aliases": [
+        "中键关闭窗口",
+        "中鍵關閉視窗",
+        "middle-click to close",
+        "middle click",
+        "滚轮键"
+      ],
       "description": "启动台与常用应用",
       "english": [
         "Dock",
@@ -151,25 +157,6 @@ export default {
         "saving"
       ],
       "title": "图标收纳",
-      "toggle": true
-    },
-    {
-      "action": "middleClose-toggle",
-      "caption": [
-        "中键点击任务栏或 Dock 图标",
-        "On taskbar or Dock icons"
-      ],
-      "description": "中键点击任务栏或 Dock 图标，关闭对应窗口",
-      "english": [
-        "Middle-click to close",
-        "Middle-click a taskbar or Dock icon to close its window."
-      ],
-      "id": "middleClose",
-      "pending": [
-        "saving",
-        "loading"
-      ],
-      "title": "中键关闭窗口",
       "toggle": true
     },
     {

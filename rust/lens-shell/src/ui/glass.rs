@@ -317,8 +317,12 @@ impl Scene<'_> {
         if !shape && fields.is_empty() {
             return;
         }
+        self.surface_header(p, 58.);
+        self.surface_details(p);
+    }
+    pub(super) fn surface_header(&mut self, p: Id, height: f32) {
         let ready = !self.ui.busy(p) && !self.ui.busy(SCOPE);
-        let b = self.row(58., self.t("材质细调", "Fine tuning"));
+        let b = self.row(height, self.t("材质细调", "Fine tuning"));
         let expanded = self.ui.point.glass.is_some();
         self.button(
             rect(b.right() - 157., b.mid() - 17., 137., 34.),
@@ -332,9 +336,15 @@ impl Scene<'_> {
             expanded,
             ready,
         );
-        if !expanded {
+    }
+    pub(super) fn surface_details(&mut self, p: Id) {
+        let Some(group) = self.ui.point.glass else {
             return;
-        }
+        };
+        let shape = CORNERS.contains(&p);
+        let material = self.ui.material_name();
+        let fields = params(material, group);
+        let ready = !self.ui.busy(p) && !self.ui.busy(SCOPE);
         if self.ui.state(SCOPE)["saved"] == false {
             self.note(
                 self.t(

@@ -45,6 +45,9 @@ public:
     MinimizeAnimationRuntime& operator=(const MinimizeAnimationRuntime&) = delete;
     bool Start(const minimize_animation::Preferences&);
     bool Configure(const minimize_animation::Preferences&);
+    // Disable drawing without stopping/recreating already running hosts.
+    // Like Configure(), call only from the serialized owner.
+    void Pause() noexcept;
     bool Stop();
     MinimizeAnimationSnapshot Snapshot() const;
     // Keeps timed-out destruction observable without a permanent polling thread.

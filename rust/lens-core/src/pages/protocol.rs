@@ -182,12 +182,10 @@ pub struct Settings {
     scale: i32,
     game: u32,
     flag: bool,
-    restart: bool,
     language: Text<5>,
     theme: Text<11>,
-    behaviors: [Text<6>; 5],
-    policy: Text<11>,
-    algorithm: Text<10>,
+    behaviors: [Text<7>; 6],
+    game_behavior: Text<7>,
 }
 fn settings(text: &str) -> Option<Settings> {
     if !text.is_ascii() {
@@ -221,24 +219,28 @@ fn settings(text: &str) -> Option<Settings> {
             out.game = number(&json, "value", 0, 15)? as u32;
             16
         }
+        "gameBehavior" => {
+            exact(value, 2)?;
+            out.game = number(value, "index", 0, 15)? as u32;
+            out.game_behavior = choice(value, "behavior", &["ignore", "monitor", "pause"])?;
+            17
+        }
         "interfaceScale" | "previewInterfaceScale" => {
             out.scale = number(&json, "value", 50, 75)? as i32;
             if action == "interfaceScale" { 13 } else { 14 }
         }
         "performanceSettings" => {
-            exact(value, 8)?;
+            exact(value, 6)?;
             for (field, key) in out.behaviors.iter_mut().zip([
-                "fullscreenBehavior",
                 "focusBehavior",
+                "maximizedBehavior",
+                "fullscreenBehavior",
+                "audioBehavior",
+                "displayOffBehavior",
                 "batteryBehavior",
-                "powerSaverBehavior",
-                "remoteDesktopBehavior",
             ]) {
-                *field = choice(value, key, &["pause", "ignore"])?;
+                *field = choice(value, key, &["ignore", "monitor", "pause"])?;
             }
-            out.restart = value["restartAfterLockScreen"].as_bool()?;
-            out.policy = choice(value, "displayPausePolicy", &["per-display", "all"])?;
-            out.algorithm = choice(value, "algorithm", &["foreground", "all", "grid"])?;
             4
         }
         _ => return None,
@@ -385,6 +387,51 @@ mod tests {
             }
             .is_none()
         );
+    }
+
+    #[test]
+    fn desktop_render_commands_are_bounded_and_exact() {
+        let command = |action: &str, value: Value| {
+            serde_json::json!({"version":1,"scope":"app-settings","action":action,"value":value})
+                .to_string()
+        };
+        let mut values = serde_json::json!({
+            "focusBehavior":"ignore","maximizedBehavior":"monitor","fullscreenBehavior":"pause",
+            "audioBehavior":"ignore","displayOffBehavior":"pause","batteryBehavior":"monitor"
+        });
+        assert_eq!(
+            settings(&command("performanceSettings", values.clone()))
+                .unwrap()
+                .action,
+            4
+        );
+        values["audioBehavior"] = Value::from("stop");
+        assert!(settings(&command("performanceSettings", values.clone())).is_none());
+        values["audioBehavior"] = Value::from("pause");
+        values["algorithm"] = Value::from("grid");
+        assert!(settings(&command("performanceSettings", values)).is_none());
+        for behavior in ["ignore", "monitor", "pause"] {
+            let request = command(
+                "gameBehavior",
+                serde_json::json!({"index":15,"behavior":behavior}),
+            );
+            let parsed = settings(&request).unwrap();
+            assert_eq!((parsed.action, parsed.game), (17, 15));
+            assert_eq!(
+                &parsed.game_behavior.bytes[..parsed.game_behavior.len as usize],
+                behavior.as_bytes()
+            );
+        }
+        for value in [
+            serde_json::json!({"index":-1,"behavior":"pause"}),
+            serde_json::json!({"index":16,"behavior":"ignore"}),
+            serde_json::json!({"index":0,"behavior":"pause","path":"a.exe"}),
+            serde_json::json!({"index":0,"behavior":"stop"}),
+            serde_json::json!({"index":0.0,"behavior":"monitor"}),
+        ] {
+            assert!(settings(&command("gameBehavior", value)).is_none());
+        }
+        assert!(settings(&command("chooseGame", Value::from("a.exe"))).is_none());
     }
 
     #[test]

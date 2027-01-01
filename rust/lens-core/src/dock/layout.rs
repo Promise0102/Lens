@@ -33,9 +33,6 @@ pub struct Bar {
     pub(super) width: f32,
     pub(super) stacked: bool,
 }
-const fn running(k: i32) -> bool {
-    matches!(k, 3 | 6)
-}
 pub(super) fn same_row(stacked: bool, s: Rect, y: f32) -> bool {
     !stacked || (s.y < PITCH) == (y < PITCH)
 }
@@ -78,62 +75,47 @@ pub(super) fn arrange(
     order: &[usize],
     slots: &mut [Rect],
     spacing: f32,
-    bottom: bool,
-    pinning: usize,
+    _bottom: bool,
+    _pinning: usize,
     removing: usize,
     gap_slot: usize,
     mut gap: f32,
 ) -> Bar {
-    let stacked = bottom
-        && items.iter().any(|i| running(i.kind))
-        && items.iter().any(|i| !running(i.kind) && i.kind != 4);
+    // All four edges have the same logical axis. Keep the largest running
+    // section and both trailing controls on that axis, including mid-drag.
+    // lens_dock_stage fits the resulting width to the monitor work area.
     if items.is_empty() {
         return Bar {
             width: 48.,
             stacked: false,
         };
     }
-    let (mut upper, mut lower, mut pinned) = (24f32, 24f32, 0);
+    let (mut x, mut pinned) = (24f32, 0);
     for &i in order {
         let Some(t) = items.get(i) else { continue };
         let k = t.kind;
-        let top = stacked && running(k) && i != pinning;
-        if stacked && k == 4 && (lower == 24. || items.get(i + 1).is_some_and(|t| running(t.kind)))
-        {
-            slots[i] = Rect::default();
-            continue;
-        }
-        if !top
-            && gap > 0.
+        if gap > 0.
             && ((k == 2 && pinned == gap_slot)
                 || (k == 1 && t.rank == gap_slot)
                 || matches!(k, 3 | 4 | 6 | 7 | 9))
         {
-            lower += gap;
+            x += gap;
             gap = 0.;
         }
         if k == 2 {
             pinned += 1;
         }
-        let x = if top { &mut upper } else { &mut lower };
         let w = if k == 4 { 1. } else { 58. * t.scale };
-        slots[i] = rect(*x, if stacked && !top { 21. + PITCH } else { 21. }, w, 58.);
-        *x += w + if i == removing {
+        slots[i] = rect(x, 21., w, 58.);
+        x += w + if i == removing {
             spacing * t.scale.min(1.)
         } else {
             spacing
         };
     }
-    lower += gap;
-    let span = upper.max(lower);
-    if stacked {
-        for s in slots {
-            s.x += (span - if s.y < PITCH { upper } else { lower }) / 2.;
-        }
-    }
     Bar {
-        width: 48f32.max(span - spacing + 24.),
-        stacked,
+        width: 48f32.max(x + gap - spacing + 24.),
+        stacked: false,
     }
 }
 /// # Safety
@@ -497,6 +479,55 @@ mod tests {
                 ),
                 ABSENT
             );
+        }
+    }
+    #[test]
+    fn running_apps_and_trailing_controls_remain_in_one_row() {
+        for kinds in [&[3, 3, 3, 3, 4, 9, 7][..], &[2, 1, 4, 3, 6, 4, 9, 7][..]] {
+            let mut tiles: Vec<_> = kinds
+                .iter()
+                .map(|&kind| Tile {
+                    kind,
+                    scale: 1.,
+                    rank: 0,
+                })
+                .collect();
+            let order: Vec<_> = (0..tiles.len()).collect();
+            let mut slots = vec![Rect::default(); tiles.len()];
+            for bottom in [false, true] {
+                for zoom in [1., 1.5] {
+                    tiles[0].scale = zoom;
+                    let bar = arrange(
+                        &tiles, &order, &mut slots, 10., bottom, ABSENT, ABSENT, 0, 0.,
+                    );
+                    assert!(!bar.stacked);
+                    assert_eq!(
+                        slots.last().unwrap().x + slots.last().unwrap().w + 24.,
+                        bar.width
+                    );
+                    assert!(
+                        slots
+                            .windows(2)
+                            .all(|pair| pair[0].x + pair[0].w + 10. == pair[1].x)
+                    );
+                    for (i, r) in slots.iter().enumerate() {
+                        assert_eq!(r.y, 21.);
+                        assert_eq!(
+                            hit(
+                                span(&tiles),
+                                span(&slots),
+                                span(&[]),
+                                r.x + r.w / 2.,
+                                50.,
+                                10.,
+                                bar.stacked,
+                                |_| 0.
+                            ),
+                            if tiles[i].kind == 4 { ABSENT } else { i }
+                        );
+                    }
+                }
+            }
         }
     }
     #[test]

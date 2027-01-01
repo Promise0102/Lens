@@ -36,6 +36,8 @@ inline constexpr wchar_t GlassRestackPendingProp[] = L"LumeGlassRestackPending";
 inline constexpr wchar_t DockHorizontalStageProp[] = L"LumeDockHorizontalStage";
 inline constexpr wchar_t DockVerticalStageProp[] = L"LumeDockVerticalStage";
 // Runtime-only display policy; never changes the persisted enabled preference.
+// Separate from visibility: a paused window may keep its last frame on screen.
+inline constexpr wchar_t RenderPausedProp[] = L"Lens.RenderPaused";
 inline constexpr wchar_t LayerSuppressedProp[] = L"LumeLayerSuppressed";
 inline constexpr wchar_t LayerRoleProp[] = L"LumeLayerRole";
 // Fully covered desktop content; independent of layer suppression/visibility.

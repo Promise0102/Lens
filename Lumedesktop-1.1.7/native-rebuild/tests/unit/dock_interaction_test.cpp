@@ -429,8 +429,10 @@ void Scenario(bool visual) {
     Check(!dock.Removing(), "returning to Dock cancels close feedback");
     Release(dock, back);
     Check(discarded.empty() && places == 1 && collections == 0, "dropping back into the apps section pins rather than closing or collecting");
-    Check(dock.IconBounds(2).left < dock.IconBounds(3).left && dock.IconBounds(5).bottom < dock.IconBounds(3).top,
-        "pinned icons remain below the running row");
+    const auto leftPin=dock.IconBounds(2), rightPin=dock.IconBounds(3), running=dock.IconBounds(5);
+    Check(leftPin.left < rightPin.left && rightPin.right <= running.left &&
+        std::abs((running.top+running.bottom)-(rightPin.top+rightPin.bottom))<=2,
+        "pinned icons and reordered running items share one horizontal row");
     away = Drag(dock, 5, 0, -MulDiv(200, unit, 96));
     auto refreshed = items; refreshed.erase(refreshed.begin() + 6);
     dock.Show(refreshed, false); // refresh while capture is held

@@ -64,10 +64,17 @@ fn acquire() -> Arc<Mutex<Cache>> {
 
 struct State {
     active: bool,
+    retain: bool,
     stopped: bool,
     latest: Option<Timed>,
 }
 impl State {
+    fn park(&self, source: &mut Option<Arc<Mutex<Cache>>>) -> bool {
+        if self.stopped || !self.retain && !self.active {
+            *source = None;
+        }
+        !self.stopped && !self.active
+    }
     fn publish(&mut self, value: Timed, resumed: bool) -> bool {
         if self.stopped || !self.active {
             return false;
@@ -94,21 +101,35 @@ impl Worker {
         let mut source = None;
         loop {
             let mut state = lock(&self.state);
-            if !state.active {
-                source = None;
-                state = self
-                    .wake
-                    .wait_while(state, |s| !s.active && !s.stopped)
-                    .unwrap_or_else(|e| e.into_inner());
+            // Pausing parks the thread without discarding the counter lease.
+            // Occlusion and stop still let go, including pause -> occluded.
+            let resumed = !state.active || source.is_none();
+            while state.park(&mut source) {
+                state = self.wake.wait(state).unwrap_or_else(|e| e.into_inner());
             }
             if state.stopped {
                 return;
             }
             drop(state);
             let deadline = Instant::now() + PERIOD;
-            let resumed = source.is_none();
             let cache = source.get_or_insert_with(acquire);
-            let value = lock(cache).read(Instant::now(), Sampler::read);
+            let value = {
+                let mut shared = lock(cache);
+                // A second monitor may have held the shared counters while
+                // this subscription was being parked. Don't sample on its way out.
+                let state = lock(&self.state);
+                if !state.active || state.stopped {
+                    continue;
+                }
+                drop(state);
+                let now = Instant::now();
+                if resumed && shared.next.is_some_and(|next| now >= next + PERIOD) {
+                    // Preserve the previous displayed sample, not the stale
+                    // baseline spanning the whole pause.
+                    shared.previous = None;
+                }
+                shared.read(now, Sampler::read)
+            };
             if lock(&self.state).publish(value, resumed) {
                 // No mutex spans user code. The C++ callback only posts to
                 // the UI; its lifetime ends after this worker has joined.
@@ -140,6 +161,7 @@ impl Monitor {
             worker: Arc::new(Worker {
                 state: Mutex::new(State {
                     active: true,
+                    retain: false,
                     stopped: true,
                     latest: None,
                 }),
@@ -170,6 +192,16 @@ impl Monitor {
                 false
             }
         }
+    }
+    pub(crate) fn set_activity(&self, active: bool, retain: bool) {
+        let mut state = lock(&self.worker.state);
+        if state.active == active && state.retain == retain {
+            return;
+        }
+        state.active = active;
+        state.retain = retain;
+        drop(state);
+        self.worker.wake.notify_all();
     }
     pub(crate) fn stop(&self) {
         let mut handle = lock(&self.handle);
@@ -213,8 +245,7 @@ extern "C" fn lens_monitor_stop(m: &Monitor) {
 }
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn lens_monitor_set_active(m: &Monitor, active: bool) {
-    lock(&m.worker.state).active = active;
-    m.worker.wake.notify_all();
+    m.set_activity(active, false);
 }
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn lens_monitor_running(m: &Monitor) -> bool {
@@ -266,6 +297,37 @@ mod tests {
         assert!(weak.upgrade().is_none());
     }
     #[test]
+    fn a_render_pause_retains_the_sampler_without_sampling_until_resume_or_stop() {
+        let mut source = Some(Arc::new(Mutex::new(Cache::default())));
+        let first = Arc::downgrade(source.as_ref().unwrap());
+        let mut state = State {
+            active: false,
+            retain: true,
+            stopped: false,
+            latest: None,
+        };
+        for _ in 0..4 {
+            assert!(state.park(&mut source));
+            assert_eq!(first.strong_count(), 1);
+            assert!(lock(source.as_ref().unwrap()).next.is_none());
+        }
+        state.active = true;
+        assert!(!state.park(&mut source));
+        assert!(Arc::ptr_eq(
+            source.as_ref().unwrap(),
+            &first.upgrade().unwrap()
+        ));
+        state.active = false;
+        state.retain = false;
+        assert!(state.park(&mut source));
+        assert!(first.upgrade().is_none());
+        source = Some(Arc::new(Mutex::new(Cache::default())));
+        state.retain = true;
+        state.stopped = true;
+        assert!(!state.park(&mut source));
+        assert!(source.is_none());
+    }
+    #[test]
     fn resumed_baseline_keeps_one_frame_and_failed_sources_then_clear_it() {
         let t = Instant::now();
         let mut cache = Cache::default();
@@ -274,6 +336,7 @@ mod tests {
         let mut state = State {
             stopped: false,
             active: true,
+            retain: false,
             latest: Some(valid),
         };
         assert!(state.publish(baseline, true));

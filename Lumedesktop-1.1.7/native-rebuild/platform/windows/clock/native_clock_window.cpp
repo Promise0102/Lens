@@ -24,7 +24,7 @@ struct Host {
     void (*action)(Adapter*,const clock::Action*);
     bool (*registerLayer)(HWND);
     void (*place)(HWND,bool);
-    bool (*occluded)(HWND);
+    bool (*deferRender)(HWND,bool);
     bool (*visible)(HWND);
     void (*changing)(LPARAM);
     void (*select)(HWND);
@@ -76,7 +76,10 @@ NativeClockWindow::NativeClockWindow(HINSTANCE instance,std::function<void(clock
     };
     h.registerLayer=[](HWND w){return window_layer::Register(w,window_layer::Kind::Desktop);};
     h.place=[](HWND w,bool show){desktop_level::Place(w,show);};
-    h.occluded=[](HWND w){return window_layer::ContentOccluded(w)||window_layer::Suppressed(w);};
+    h.deferRender=[](HWND w,bool placement){
+        return window_layer::RenderPaused(w)||
+            (!placement&&(window_layer::ContentOccluded(w)||window_layer::Suppressed(w)));
+    };
     h.visible=window_layer::ContentVisible;h.changing=desktop_level::Changing;
     h.select=desktop_level::Select;h.forget=desktop_level::Forget;h.hide=window_layer::WantHidden;
     h.clearAcrylic=ForgetAcrylicWindow;h.wallpaper=InvalidateAcrylicWallpaper;

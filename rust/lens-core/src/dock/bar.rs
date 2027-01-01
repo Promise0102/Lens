@@ -457,7 +457,7 @@ mod tests {
             dragged: ABSENT,
             gap_slot: ABSENT,
             last_gap: 0,
-            stacked: true,
+            stacked: bar.stacked,
             bottom: true,
             hovering: true,
             removing: false,
@@ -502,7 +502,8 @@ mod tests {
                     assert_eq!(d.label_index, 0);
                     assert!(d.label.value >= 0.65 && actors[0].motion.press.value > 0.);
                     assert!(tiles[0].scale > 1.);
-                    assert_eq!(tiles[1].scale, 1.);
+                    assert!(!frame.bar.stacked && slots[0].y == slots[1].y);
+                    assert!(tiles[1].scale > 1. && tiles[1].scale < tiles[0].scale);
                     let x = slots[0].x + 5.;
                     // SAFETY: all views refer to the same model and live through the call.
                     unsafe {
@@ -516,7 +517,7 @@ mod tests {
                                 input.pointer_y,
                                 frame.bar.width,
                                 10.,
-                                true
+                                frame.bar.stacked
                             ),
                             0
                         );

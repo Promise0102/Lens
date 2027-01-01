@@ -76,11 +76,12 @@ void Save(const IslandWindow& island,const wchar_t* file,bool enabled){
 void WidgetRecovery(window_layer::Context& context) {
     for (bool split : {false,true}) {
         unsigned draws=0,starts=0,idles=0;
+        std::uint64_t generation=0;
         WidgetWindowPorts ports{};
         ports.glass=false;
         ports.shelf=!split;
         ports.draw=[&](WidgetCanvas& c,float width,float height){
-            ++draws;c.Rounded({0,0,width,height},10,0x114488);
+            ++draws;generation=c.SurfaceGeneration();c.Rounded({0,0,width,height},10,0x114488);
         };
         if(split)ports.hitShape=[](float w,float h){return std::vector<WidgetRect>{{0,0,w,h}};};
         ports.contentVisibilityChanged=[&](bool visible){if(visible)++starts;else ++idles;};
@@ -88,6 +89,8 @@ void WidgetRecovery(window_layer::Context& context) {
         auto p=widget::Defaults({});p.enabled=true;p.transparent=true;
         Check(panel.Configure(p)&&panel.Start()&&panel.ContentVisible()&&draws,"start private static widget");
         const auto submitted=draws;
+        const auto original=panel.Handle();
+        const auto firstSurface=generation;
         context.fullscreen={{-16000,-16000,16000,16000}};
         window_layer::balancedIdle=true;window_layer::Update(context);
         Check(!panel.ContentVisible()&&idles>0,"hidden widget pauses its sampling callback");
@@ -95,7 +98,35 @@ void WidgetRecovery(window_layer::Context& context) {
         // and restore: the owner must request the first new frame itself.
         context={};window_layer::balancedIdle=false;window_layer::Update(context);
         Check(panel.ContentVisible()&&draws>submitted&&starts>=2,"resume redraws dormant surfaces and re-arms sampling");
+        Check(panel.Handle()==original&&firstSurface!=0&&generation==firstSurface,
+              "immersive pause reuses the same window and Direct2D surface");
+
+        // A rule may hold the last frame in place without hiding the window.
+        // Model and placement updates are legal, but do not paint until release.
+        auto& plan=window_layer::renderPlan;
+        const auto previous=plan;
+        const auto parked=draws;
+        plan.active=true;plan.all=true;
+        window_layer::Update(context);
+        SendMessageW(original,window_layer::ContentVisibilityMessage(),0,0);
+        Check(window_layer::RenderPaused(original)&&IsWindowVisible(original)&&!panel.ContentVisible(),
+              "visible rule pause holds the last frame");
+        p.locked=!p.locked;
+        Check(panel.Paint()&&panel.Configure(p)&&panel.Paint()&&draws==parked&&panel.Handle()==original,
+              "queued updates and configuration cannot repaint or recreate a paused widget");
+        plan=previous;
+        window_layer::Update(context);
+        SendMessageW(original,window_layer::ContentVisibilityMessage(),0,0);
+        Check(panel.ContentVisible()&&draws>parked&&generation==firstSurface&&panel.Handle()==original,
+              "one resumed frame consumes pending changes on the retained surface");
+
+        plan.active=true;plan.all=true;
+        window_layer::Update(context);
+        SendMessageW(original,window_layer::ContentVisibilityMessage(),0,0);
         panel.Stop();
+        Check(!panel.Handle()&&!IsWindow(original),"an explicit stop destroys even a paused widget");
+        plan=previous;
+        window_layer::Update(context);
     }
 }
 void NativeChecks(bool save){
@@ -284,6 +315,39 @@ void NativeChecks(bool save){
     display.rightWidget=dynamic_island::CompactWidget::Weekday;
     Check(island.SetDisplay(display),"side widgets");
     island.Settle();Save(island,L"widgets.png",save);
+    const auto savedPlan=window_layer::renderPlan;
+    const auto retained=island.Handle();
+    // The compact clock/weekday layout is intentionally independent of the
+    // current song. Verify pause against a genuinely visible music card.
+    island.Expand(true);island.Settle();
+    Check(island.Expanded()&&island.Page()==IslandPage::Music,"music card is visible before pausing");
+    const auto beforePause=island.Frame().pixels;
+    window_layer::renderPlan.active=true;
+    window_layer::renderPlan.all=true;
+    window_layer::Update(context);
+    SendMessageW(retained,window_layer::ContentVisibilityMessage(),0,0);
+    m.liveLyric=L"暂停期间的新内容";m.title=L"新曲目";island.Update(view);island.Settle();
+    Check(window_layer::RenderPaused(retained)&&!window_layer::Suppressed(retained)&&
+          island.Handle()==retained&&IsWindowVisible(retained)&&island.Frame().pixels==beforePause,
+          "soft pause retains last frame and HWND without rendering incoming media");
+    window_layer::renderPlan=savedPlan;
+    window_layer::Update(context);
+    SendMessageW(retained,window_layer::ContentVisibilityMessage(),0,0);
+    island.Settle();
+    Check(island.Expanded()&&island.Handle()==retained&&island.Frame().pixels!=beforePause,
+          "island resumes latest media on the same window");
+    island.Expand(false);island.Settle();
+    window_layer::renderPlan.active=true;window_layer::renderPlan.all=true;
+    window_layer::Update(context);
+    SendMessageW(retained,window_layer::ContentVisibilityMessage(),0,0);
+    const auto mid=MAKELPARAM(width()/2,height()/2);
+    SendMessageW(retained,WM_LBUTTONDOWN,MK_LBUTTON,mid);
+    SendMessageW(retained,WM_LBUTTONUP,0,mid);
+    Check(island.Expanded()&&window_layer::RenderPaused(retained),"an explicit click while paused expands the island");
+    window_layer::renderPlan=savedPlan;
+    window_layer::Update(context);
+    SendMessageW(retained,window_layer::ContentVisibilityMessage(),0,0);
+    island.Expand(false);island.Settle();
     context.fullscreen={screen};window_layer::balancedIdle=true;window_layer::Update(context);
     Check(!window_layer::Suppressed(island.Handle()),"ordinary fullscreen");
     m.lyricsFullscreen=false;island.Update(view);island.Settle();
@@ -296,10 +360,12 @@ void NativeChecks(bool save){
         while(PeekMessageW(&msg,island.Handle(),restack,restack,PM_REMOVE)) DispatchMessageW(&msg);
     };
     wake();
+    const auto beforeExclusive=island.Frame().pixels;
     context.exclusive=true;window_layer::Update(context);
     Check(window_layer::Suppressed(island.Handle()),"exclusive display mode");
     island.Settle();
-    Check(!island.Shown(),"settling the suppressed island clears its local visibility intent");
+    Check(!island.Shown()&&island.Handle()==retained&&island.Frame().pixels==beforeExclusive,
+          "fullscreen suppression hides the island but retains its frame");
     context={};window_layer::balancedIdle=false;window_layer::Update(context);
     wake();
     Check(island.Shown()&&IsWindowVisible(island.Handle()),"policy release wakes the island before the next tick");

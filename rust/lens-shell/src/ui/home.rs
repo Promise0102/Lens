@@ -68,13 +68,21 @@ impl Ui {
     }
 }
 
+pub(super) fn is_middle_search(query: &str) -> bool {
+    let q = query.trim().to_ascii_lowercase();
+    !q.is_empty()
+        && (q.contains("中键")
+            || q.contains("中鍵")
+            || q.contains("滚轮键")
+            || q.contains("middle"))
+}
+
 fn icon(id: &str) -> (&'static str, u32, u32) {
     match id {
         "taskbar" => ("\u{e7f4}", 0xff63c9ff, 0xff2865ec),
         "systemGlass" => ("\u{e8b9}", 0xff59bdd4, 0xff187eaa),
         "organizer" => ("\u{e8b7}", 0xffffcf75, 0xffe68b20),
         "icons" => ("\u{ed1a}", 0xfff59095, 0xffc64783),
-        "middleClose" => ("\u{e962}", 0xff7e9aff, 0xff505ed4),
         "mifi" => ("\u{e701}", 0xff47c7ed, 0xff296be0),
         "link" => ("\u{e71b}", 0xff65accd, 0xff664eca),
         "widgets" => ("\u{e80a}", 0xffac8df7, 0xff7543da),
@@ -409,7 +417,7 @@ impl Scene<'_> {
         } else {
             2
         };
-        let wide = hero && b.w >= 958.;
+        let wide = hero && b.w >= 822.;
         let height = if self.small {
             99.
         } else {
@@ -427,7 +435,7 @@ impl Scene<'_> {
         }
         let mut col = 0;
         for (i, (id, title, desc)) in cards.iter().copied().enumerate() {
-            let count = if wide { if i < 6 { 3 } else { 4 } } else { n };
+            let count = if wide { 3 } else { n };
             let width = (b.w - (count - 1) as f32 * gap) / count as f32;
             let r = rect(b.x + col as f32 * (width + gap), self.y, width, height);
             self.card(r, id, title, desc, false);
@@ -440,7 +448,18 @@ impl Scene<'_> {
     }
     fn card(&mut self, r: Box2, id: Id, title: &str, desc: &str, large: bool) {
         let name = format!("card/{id}");
-        let hot = self.hit(r, &name, Control::Open(id, ""));
+        let hot = self.hit(
+            r,
+            &name,
+            Control::Open(
+                id,
+                if id == "dock" && is_middle_search(&self.ui.point.query) {
+                    "behavior"
+                } else {
+                    ""
+                },
+            ),
+        );
         let r = rect(r.x, r.y - hot * 2., r.w, r.h);
         if large {
             let c = match (self.light, id == "dock") {

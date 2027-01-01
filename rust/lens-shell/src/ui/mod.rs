@@ -10,6 +10,7 @@ mod canvas;
 mod catalog;
 mod cities;
 mod collections;
+mod dock_layout;
 mod expanded;
 mod feature;
 mod glass;
@@ -22,6 +23,7 @@ mod paste;
 mod previews;
 mod protocol;
 mod radial;
+mod render_rules;
 mod schedule;
 mod transfer;
 
@@ -92,6 +94,7 @@ pub enum Draw {
         w: f32,
         h: f32,
         path: String,
+        radius: f32,
         reflection: Option<(f32, f32)>,
     },
     Clip {
@@ -445,6 +448,10 @@ impl Ui {
             (self.point.page == "weather" && self.point.tab == "cities").then(cities::Cities::load);
     }
     fn back(&mut self) -> Option<Action> {
+        if self.point.page == "applicationSettings" && self.point.tab == "appRules" {
+            self.open("applicationSettings", "performance");
+            return None;
+        }
         if self.clip.is_some() {
             return self.preview_clip(None);
         }
@@ -669,7 +676,12 @@ impl Ui {
             }
             13 if self.focus == "search" => {
                 if let Some(&(id, _, _)) = self.matching_cards().first() {
-                    return self.trigger(Control::Open(id, ""));
+                    let tab = if id == "dock" && home::is_middle_search(&self.point.query) {
+                        "behavior"
+                    } else {
+                        ""
+                    };
+                    return self.trigger(Control::Open(id, tab));
                 }
             }
             13 | 32 if self.focus != "search" => {

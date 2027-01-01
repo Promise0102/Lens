@@ -74,7 +74,7 @@ struct RuntimeFixture {
         file.fail = true;
         failCall = calls + 2;
         Check(!service.SetBalancedMode(false) && runtime == false &&
-              service.State().preferences.performanceSettings.fullscreenBehavior == "pause" && service.State().error == "performance-rollback" &&
+              service.State().preferences.performanceSettings.fullscreenBehavior == "monitor" && service.State().error == "performance-rollback" &&
               file.value.bytes == before, "failed rollback has no effect: runtime false and persisted preference true");
         file.fail = false;
     }
@@ -345,7 +345,7 @@ void VerifyPersistentRuntimeMismatch() {
     mismatch.FailRollback();
     const auto calls = mismatch.calls;
     Check(mismatch.service.SetLanguage("en") && mismatch.runtime == false &&
-          mismatch.service.State().preferences.language == "en" && mismatch.service.State().preferences.performanceSettings.fullscreenBehavior == "pause" &&
+          mismatch.service.State().preferences.language == "en" && mismatch.service.State().preferences.performanceSettings.fullscreenBehavior == "monitor" &&
           mismatch.service.State().error == "performance-rollback",
           "successful language save cannot hide an unresolved runtime mismatch");
     Check(mismatch.service.BeginCheck() && mismatch.service.State().error == "performance-rollback",
@@ -427,7 +427,7 @@ int main(int argc, char** argv) {
     Fixture f;
     Check(f.service.Load(), "small-file load succeeds before restoring runtime");
     Check(f.calls == 0 && f.startup.writes == 0 && f.file.writes == 0, "load is strictly read-only");
-    Check(f.service.State().preferences.language == "zh-CN" && f.service.State().preferences.performanceSettings.fullscreenBehavior == "pause",
+    Check(f.service.State().preferences.language == "zh-CN" && f.service.State().preferences.performanceSettings.fullscreenBehavior == "monitor",
           "Chinese and balanced mode defaults");
     Check(f.service.Restore() && f.calls == 1 && f.startup.writes == 0 && f.file.writes == 1 && !f.service.State().preferences.autostart,
           "首次恢复应用性能配置并保存默认关闭意图");
@@ -470,7 +470,7 @@ int main(int argc, char** argv) {
     }
     Fixture external;
     Check(external.service.Load(), "load new preferences");
-    external.file.value = {ReadStatus::Loaded, R"({"version":7})"};
+    external.file.value = {ReadStatus::Loaded, R"({"version":8})"};
     Check(!external.service.SetLanguage("en") && external.file.writes == 0 &&
           external.service.State().error == "preferences-version", "revalidate externally upgraded file before every save");
 
@@ -509,7 +509,7 @@ int main(int argc, char** argv) {
           rollback.service.State().preferences.autostart,
           "failed registry rollback reports the actual remaining registration, not the desired old value");
     Fixture protectedStorage;
-    protectedStorage.file.value = {ReadStatus::Loaded, R"({"version":7})"};
+    protectedStorage.file.value = {ReadStatus::Loaded, R"({"version":8})"};
     Check(!protectedStorage.service.Load() && protectedStorage.service.BeginCheck(), "corrupt preferences do not prevent read-only update checks");
     protectedStorage.service.FinishCheck({{"current", CurrentVersion, 0}, {}});
     Check(!protectedStorage.service.SetLanguage("en") && protectedStorage.file.writes == 0 &&
@@ -547,7 +547,7 @@ int main(int argc, char** argv) {
     Check(disabledUpdates.service.State().error == "update-disabled", "repeated disabled operations do not mislabel a compatible source");
     const auto jsonText = SerializeSnapshot(startup.service.State());
     const auto json = nlohmann::json::parse(jsonText);
-    Check(json.size() == 15 && json.at("gamePrograms").is_array() && json.at("uiTheme") == "dark-violet" &&
+    Check(json.size() == 16 && json.at("gamePrograms").is_array() && json.at("gameBehaviors").is_array() && json.at("uiTheme") == "dark-violet" &&
           json.at("updateReminders").is_boolean() && !json.at("updateReminders").get<bool>() &&
           json.at("version") == 1 && json.at("type") == "app-settings-state" &&
           json.at("revision").is_number_unsigned() && json.at("update").size() == 3 &&
@@ -568,6 +568,7 @@ int main(int argc, char** argv) {
           upgraded.preferences.wallpaperDirectory == "D:/Wallpapers" &&
           upgraded.preferences.interfaceScale == 62 && upgraded.preferences.uiTheme == "light-blue" &&
           upgraded.preferences.gamePrograms == std::vector<std::string>{"C:/Games/Example.exe"} &&
+          upgraded.preferences.gameBehaviors == std::vector<std::string>{"ignore"} &&
           !upgraded.preferences.updateReminders,
           "saving the new reminder choice preserves every existing 1.1.5 general preference");
     Fixture scale;
@@ -613,5 +614,20 @@ int main(int argc, char** argv) {
           "windowed game list survives persistence");
     Check(scale.service.SetGamePrograms({})&&DecodePreferences(scale.file.value.bytes).preferences.gamePrograms.empty(),
           "removing last game clears persisted selection");
+    const auto legacy = DecodePreferences(
+        R"({"version":6,"language":"zh-CN","uiTheme":"dark-violet","interfaceScale":75,"autostart":false,"wallpaperDirectory":"","updateReminders":false,"gamePrograms":["C:/Example.exe"],"performanceSettings":{"focusBehavior":"pause","fullscreenBehavior":"pause","batteryBehavior":"pause","powerSaverBehavior":"ignore","remoteDesktopBehavior":"pause","restartAfterLockScreen":true,"displayPausePolicy":"all","algorithm":"foreground"}})");
+    Check(legacy.error.empty() && legacy.preferences.performanceSettings.fullscreenBehavior=="pause" &&
+          legacy.preferences.performanceSettings.focusBehavior=="ignore" && legacy.preferences.performanceSettings.batteryBehavior=="ignore" &&
+          legacy.preferences.gameBehaviors==std::vector<std::string>{"pause"}, "v6 keeps fullscreen but discards inert wallpaper presets");
+    auto rendering = legacy.preferences;
+    rendering.performanceSettings.maximizedBehavior="ignore";
+    rendering.performanceSettings.audioBehavior="monitor";
+    rendering.gameBehaviors={"monitor"};
+    const auto wire=EncodePreferences(rendering);
+    const auto decoded=DecodePreferences(wire);
+    Check(decoded.error.empty() && decoded.preferences.gameBehaviors==rendering.gameBehaviors &&
+          decoded.preferences.performanceSettings==rendering.performanceSettings &&
+          nlohmann::json::parse(wire).at("version")==7 && wire.find("restartAfterLockScreen")==std::string::npos,
+          "v7 ABI and persistence round-trip desktop-only settings");
     std::cout << "application settings service passed\n";
 }

@@ -112,7 +112,11 @@ impl Scene<'_> {
             let gap = 7.;
             let width = ((b.w + gap) / tabs.len() as f32 - gap).min(119.);
             for (i, (tab, cn, en)) in tabs.iter().enumerate() {
-                let active = self.ui.point.tab == *tab || (self.ui.point.tab.is_empty() && i == 0);
+                let active = self.ui.point.tab == *tab
+                    || (self.ui.point.tab.is_empty() && i == 0)
+                    || (p == "applicationSettings"
+                        && self.ui.point.tab == "appRules"
+                        && *tab == "performance");
                 self.button(
                     rect(b.x + i as f32 * (width + gap), top, width, 36.),
                     &format!("tab/{tab}"),
@@ -256,7 +260,11 @@ impl Scene<'_> {
                 _ => {}
             }
         }
-        if self.ui.enabled(p).is_some() && tabs.first().is_none_or(|t| self.ui.point.tab == t.0) {
+        // Dock pairs its master switch with the monitor selector.
+        if p != "dock"
+            && self.ui.enabled(p).is_some()
+            && tabs.first().is_none_or(|t| self.ui.point.tab == t.0)
+        {
             self.toggle(p, "enabled", self.t("启用", "Enable"));
         }
         match p {
@@ -376,13 +384,6 @@ impl Scene<'_> {
                 self.t(
                     "单独启动或停止本地桌宠",
                     "Start or stop the local desktop pet independently.",
-                ),
-                DIM,
-            ),
-            "middleClose" => self.note(
-                self.t(
-                    "中键点击任务栏或 Dock 图标关闭对应窗口",
-                    "Middle-click a taskbar or Dock icon to close its window.",
                 ),
                 DIM,
             ),

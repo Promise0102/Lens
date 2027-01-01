@@ -25,6 +25,54 @@ fn visible(code: u32) -> Option<Vec<u32>> {
     }
     Some(ids)
 }
+type GalleryCard = (Id, Id, Id, Id, f32);
+fn gallery(widget: Id) -> (Id, &'static [GalleryCard]) {
+    if widget == "clock" {
+        (
+            "clockStyle",
+            &[
+                ("simple", "clock-simple", "简约时间", "Simple", 400. / 288.),
+                (
+                    "progress",
+                    "clock-progress",
+                    "时间进度",
+                    "Progress",
+                    400. / 288.,
+                ),
+                (
+                    "digital",
+                    "clock-digital",
+                    "数码时钟",
+                    "Digital",
+                    400. / 288.,
+                ),
+                ("date", "clock-date", "大字日期", "Large date", 400. / 288.),
+                ("flip", "clock-flip", "翻页时钟", "Flip", 400. / 288.),
+                ("pixel", "clock-pixel", "像素时钟", "Pixel", 400. / 288.),
+            ],
+        )
+    } else {
+        (
+            "calendarStyle",
+            &[
+                (
+                    "default",
+                    "calendar-weather",
+                    "日历天气",
+                    "Calendar",
+                    359. / 173.,
+                ),
+                (
+                    "chinese-almanac",
+                    "calendar-chinese-almanac",
+                    "中华万年历",
+                    "Almanac",
+                    1.,
+                ),
+            ],
+        )
+    }
+}
 impl Ui {
     pub(super) fn drop_widget(&mut self, index: usize, x: f32, y: f32) -> Option<Action> {
         let Control::Reorder(to) = self.find(x, y)?.action else {
@@ -79,9 +127,7 @@ impl Scene<'_> {
             );
         }
         self.y += 44.;
-        if !matches!(current, "clock" | "calendar-weather") {
-            self.style_sample(current);
-        }
+        self.style_sample(current);
         match current {
             "music" => {
                 let b = self.row(56., self.t("滚动歌词", "Scrolling lyrics"));
@@ -228,51 +274,7 @@ impl Scene<'_> {
     // All alternatives are visible before a style is chosen. Browsing a
     // category never enables a widget or sends a preview command to the host.
     fn style_gallery(&mut self, widget: Id) {
-        let (key, cards): (Id, &[(Id, Id, Id, Id, f32)]) = if widget == "clock" {
-            (
-                "clockStyle",
-                &[
-                    ("simple", "clock-simple", "简约时间", "Simple", 400. / 288.),
-                    (
-                        "progress",
-                        "clock-progress",
-                        "时间进度",
-                        "Progress",
-                        400. / 288.,
-                    ),
-                    (
-                        "digital",
-                        "clock-digital",
-                        "数码时钟",
-                        "Digital",
-                        400. / 288.,
-                    ),
-                    ("date", "clock-date", "大字日期", "Large date", 400. / 288.),
-                    ("flip", "clock-flip", "翻页时钟", "Flip", 400. / 288.),
-                    ("pixel", "clock-pixel", "像素时钟", "Pixel", 400. / 288.),
-                ],
-            )
-        } else {
-            (
-                "calendarStyle",
-                &[
-                    (
-                        "default",
-                        "calendar-weather",
-                        "日历天气",
-                        "Calendar",
-                        359. / 173.,
-                    ),
-                    (
-                        "chinese-almanac",
-                        "calendar-chinese-almanac",
-                        "中华万年历",
-                        "Almanac",
-                        1.,
-                    ),
-                ],
-            )
-        };
+        let (key, cards) = gallery(widget);
         let per_row = if cards.len() == 2 {
             2
         } else if self.main.w < 870. {
@@ -303,14 +305,26 @@ impl Scene<'_> {
             }
             let height = ((width - 16.) / ratio).min(92.);
             let w = height * ratio;
-            self.image(
-                rect(
-                    b.x + (width - w) / 2.,
-                    b.y + 55. - height / 2. - 2. * hot,
-                    w,
-                    height,
-                ),
+            let sample = rect(
+                b.x + (width - w) / 2.,
+                b.y + 55. - height / 2. - 2. * hot,
+                w,
+                height,
+            );
+            let inset = if asset == "calendar-weather" { 6. } else { 0. };
+            let radius = (height * 0.135).min(13.);
+            self.fill(sample, radius, 0xff000000);
+            let inner = sample.pad(inset);
+            let picture = rect(
+                sample.x + (w - inner.h * ratio) / 2.,
+                inner.y,
+                inner.h * ratio,
+                inner.h,
+            );
+            self.round_sample(
+                picture,
                 &format!("island-styles/{asset}{suffix}.png"),
+                (radius - 1.8 * inset).max(2.),
             );
             self.label(
                 rect(b.x + 8., b.y + 105., width - 16., 24.),
@@ -326,21 +340,219 @@ impl Scene<'_> {
             }
         }
     }
+    // Decode the same style IDs as the island. The bundled calendar and
+    // clock frames are outputs of the native renderer with fixed test data.
     fn style_sample(&mut self, key: Id) {
-        let (asset, ratio) = match key {
-            "music" => ("music", 464. / 288.),
-            "todos" => ("todos", 278. / 173.),
-            "system" => ("system", 552. / 288.),
-            // Both released presets share the same bundled countdown sample.
-            "countdown" => ("countdown", 400. / 288.),
+        let settings = self.ui.state(ISLAND);
+        let violet = key == "countdown" && settings["countdownStyle"] == "violet";
+        let (asset, ratio, tagline) = match key {
+            "music" => (
+                "music",
+                232. / 144.,
+                self.t("封面与滚动歌词", "Artwork and lyrics"),
+            ),
+            "todos" => ("todos", 278. / 173., self.t("今日清单", "Today's list")),
+            "system" => (
+                "system",
+                276. / 144.,
+                self.t("系统负载与外设电量", "System and batteries"),
+            ),
+            "countdown" => (
+                "countdown",
+                200. / 144.,
+                if violet {
+                    self.t("紫色", "Violet")
+                } else {
+                    self.t("标准", "Standard")
+                },
+            ),
+            "clock" | "calendar-weather" => {
+                let (field, cards) = gallery(key);
+                let active = settings[field].as_str().unwrap_or_default();
+                let &(_, asset, cn, en, ratio) =
+                    cards.iter().find(|c| c.0 == active).unwrap_or(&cards[0]);
+                (
+                    asset,
+                    ratio,
+                    if asset == "calendar-weather" {
+                        self.t("月历与天气", "Month and weather")
+                    } else {
+                        self.t(cn, en)
+                    },
+                )
+            }
             _ => return,
         };
-        let b = self.row(142., self.t("样式示例", "Style sample"));
-        let w = ratio * 122.;
-        let suffix = self.t("", "-en");
-        self.image(
-            rect(b.x + b.w * 0.66 - w / 2., b.y + 10., w, 122.),
-            &format!("island-styles/{asset}{suffix}.png"),
+        let &(_, _, name, english) = WIDGETS.iter().find(|item| item.1 == key).unwrap();
+        let height = if self.small { 148. } else { 166. };
+        let box_rect = self.row(height + 24., "");
+        let left = box_rect.x + 21.;
+        let space = box_rect.w - 176.;
+        let h = height.min((space - 28.) / ratio);
+        let w = ratio * h;
+        let x = box_rect.right() - w - (space - w) * 0.45;
+        let outer = rect(x.round(), box_rect.mid() - h / 2., w, h);
+        let width = outer.x - left - 8.;
+        let label_y = box_rect.mid() - 17.;
+        let tile = rect(left, label_y - 35., 28., 28.);
+        if key == "countdown" {
+            self.gradient(tile, 8., 0xffffae59, 0xffe04e67, 60.);
+            self.glyph(tile, "\u{e787}", 16., 0xffffffff);
+        } else {
+            self.round_sample(tile, &format!("icons/island-expanded/{key}.png"), 7.);
+        }
+        self.label(
+            rect(left + 37., tile.y, width - 37., 28.),
+            self.t("样式预览", "Preview"),
+            13.,
+            DIM,
+            false,
+            0,
+        );
+        self.label(
+            rect(left, label_y, width, 32.),
+            self.t(name, english),
+            20.,
+            WHITE,
+            true,
+            0,
+        );
+        self.label(
+            rect(left, label_y + 33., width, 24.),
+            tagline,
+            14.,
+            DIM,
+            false,
+            0,
+        );
+        let radius = (h * 0.155).min(25.);
+        self.fill(outer, radius, 0xff000000);
+        match key {
+            "music" => self.preview_song(outer),
+            "countdown" => self.preview_countdown(outer, violet),
+            _ => {
+                let suffix = self.t("", "-en");
+                let inset = if matches!(asset, "calendar-weather" | "system" | "todos") {
+                    11.
+                } else {
+                    0.
+                };
+                let path = format!("island-styles/{asset}{suffix}.png");
+                let inner = outer.pad(inset);
+                let w = inner.h * ratio;
+                self.round_sample(
+                    rect(outer.x + (outer.w - w) / 2., inner.y, w, inner.h),
+                    &path,
+                    (radius - inset * 1.8).max(2.),
+                );
+            }
+        }
+        self.panel(outer, radius, 0, 0x42dae6ff);
+    }
+    fn round_sample(&mut self, r: Box2, path: &str, radius: f32) {
+        self.frame.commands.push(Draw::Image {
+            x: r.x,
+            y: r.y,
+            w: r.w,
+            h: r.h,
+            path: path.to_owned(),
+            radius,
+            reflection: None,
+        })
+    }
+
+    fn preview_song(&mut self, b: Box2) {
+        let cx = b.x + b.w / 2.;
+        let title = self.t("林间来信", "Forest Letters");
+        let w = if title.is_ascii() { 120. } else { 96. };
+        self.round_sample(
+            rect(cx - w / 2., b.y + 12., 24., 24.),
+            "island-preview/cover.png",
+            5.,
+        );
+        self.label(
+            rect(cx - w / 2. + 31., b.y + 10., w - 25., 28.),
+            title,
+            14.,
+            0xffd4d9dc,
+            false,
+            0,
+        );
+        let current = self.t("晴光落在窗台", "Sunlight at the window");
+        let next = self.t("云影慢慢走远", "Clouds drift away");
+        self.label(
+            rect(b.x + 9., b.mid() - 29., b.w - 18., 32.),
+            current,
+            18.,
+            0xff95ddd9,
+            true,
+            1,
+        );
+        self.label(
+            rect(b.x + 9., b.mid() + 4., b.w - 18., 25.),
+            next,
+            14.,
+            0xffb0b7bd,
+            false,
+            1,
+        );
+        for (i, h) in [6., 13., 19., 10., 6.].iter().copied().enumerate() {
+            self.fill(
+                rect(
+                    cx + (i as f32 - 2.) * 6. - 1.5,
+                    b.end() - 20. - h / 2.,
+                    3.,
+                    h,
+                ),
+                1.5,
+                0xff95ddd9,
+            );
+        }
+    }
+    fn preview_countdown(&mut self, b: Box2, violet: bool) {
+        let accent = if violet { 0xffc4a3ff } else { 0xffff7868 };
+        let title = self.t("新年", "New Year");
+        let cx = b.x + b.w / 2.;
+        let w = if title.is_ascii() { 100. } else { 58. };
+        self.glyph(
+            rect(cx - w / 2., b.y + 12., 21., 26.),
+            "\u{e787}",
+            17.,
+            accent,
+        );
+        self.label(
+            rect(cx - w / 2. + 25., b.y + 12., w, 26.),
+            title,
+            16.,
+            accent,
+            true,
+            0,
+        );
+        let days = self.t("天", "days");
+        let left = cx - if days.is_ascii() { 63. } else { 54. };
+        self.label(
+            rect(left, b.mid() - 45., 88., 84.),
+            "26",
+            63.,
+            0xffffffff,
+            true,
+            1,
+        );
+        self.label(
+            rect(left + 88., b.mid() + 3., 52., 28.),
+            days,
+            16.,
+            0xffccccce,
+            true,
+            0,
+        );
+        self.label(
+            rect(b.x, b.end() - 38., b.w, 25.),
+            self.t("2028.01.01  ·  周六", "2028.01.01  ·  Sat"),
+            14.,
+            0xffb3b3b8,
+            false,
+            1,
         );
     }
 }

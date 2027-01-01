@@ -1,6 +1,6 @@
 use super::{canvas::*, *};
 impl Scene<'_> {
-    fn screen(&mut self, p: Id) {
+    pub(super) fn screen(&mut self, p: Id) {
         let m = self.ui.state(p);
         let mut ids: Vec<usize> = if let Some(screens) = m["screens"].as_array() {
             screens
@@ -26,7 +26,11 @@ impl Scene<'_> {
             })
             .collect();
         entries.push((json!(0), self.t("全部屏幕", "All screens").to_owned()));
-        self.select(p, "screen", self.t("显示器", "Display"), &entries);
+        if p == "dock" && self.main.w < self.body.w * 0.6 && entries.len() <= 3 {
+            self.dock_segments("screen", self.t("显示器", "Display"), &entries);
+        } else {
+            self.select(p, "screen", self.t("显示器", "Display"), &entries);
+        }
         if disconnected {
             self.note(
                 self.t(
@@ -35,158 +39,6 @@ impl Scene<'_> {
                 ),
                 DIM,
             );
-        }
-    }
-    fn dock_range(&mut self, key: Id, title: &str) {
-        let info = &self.ui.dock["sliders"][key];
-        if let Some(dep) = info["requires"].as_str().filter(|s| !s.is_empty()) {
-            if self.ui.state("dock")[dep] != true {
-                return;
-            }
-        }
-        let limits = &self.ui.dock["protocol"]["rules"][key];
-        if let (Some(min), Some(max)) = (limits[0].as_i64(), limits[1].as_i64()) {
-            self.range(
-                "dock",
-                key,
-                title,
-                min as i32,
-                max as i32,
-                info["unit"].as_str().unwrap_or(""),
-            );
-        }
-    }
-    pub fn dock_settings(&mut self) {
-        let p = "dock";
-        let m = self.ui.state(p);
-        match self.ui.point.tab {
-            "behavior" => {
-                self.toggle(p, "showRunning", self.t("显示运行区", "Running apps"));
-                if m["showRunning"] == true {
-                    self.toggle(p, "runningPreview", self.t("显示窗口预览", "Show previews"));
-                }
-                self.toggle(
-                    "middleClose",
-                    "enabled",
-                    self.t("中键关闭窗口", "Middle-click to close"),
-                );
-                self.toggle(p, "showStartMenu", self.t("开始菜单", "Start menu"));
-                self.toggle(p, "systemTray", self.t("控制中心", "Control center"));
-                self.toggle(p, "showNotificationArea", self.t("系统托盘", "System tray"));
-                self.toggle(p, "summonEnabled", self.t("快速唤出 Dock", "Summon Dock"));
-                if m["summonEnabled"] == true {
-                    self.choice(
-                        p,
-                        "summonMode",
-                        self.t("唤出方式", "Summon method"),
-                        &[
-                            ("shortcut", "快捷键", "Shortcut"),
-                            ("edge", "屏幕边缘", "Screen edge"),
-                        ],
-                    );
-                    if m["summonMode"] == "edge" {
-                        self.note(self.t("边缘唤出仅在本次运行期间生效。重新启动后恢复快捷键。","Edge summon lasts for this session. Restarting restores shortcut mode."),DIM);
-                    }
-                    if m["summonMode"] == "shortcut" {
-                        self.shortcut_row(p);
-                        if m["summonHotkeyRegistered"] == false
-                            && m["enabled"] == true
-                            && m["summonShortcutCode"]
-                                .as_u64()
-                                .is_some_and(|code| code != 0)
-                            && !self.ui.busy(p)
-                        {
-                            self.note(self.t("快捷键未注册，请检查冲突或重新录制。","Shortcut not registered. Check for conflicts or record another."),DIM);
-                        }
-                    }
-                }
-                let b = self.row(60., self.t("控制中心外观", "Control appearance"));
-                self.button(
-                    rect(b.right() - 154., b.y + 13., 136., 34.),
-                    "control-center",
-                    self.t("设置", "Settings"),
-                    Control::Open("controlCenter", ""),
-                    false,
-                    true,
-                );
-            }
-            "effects" => {
-                let b = self.row(150., "");
-                self.dock_sample(b.pad(12.));
-                self.toggle(p, "animation", self.t("过渡动画", "Motion"));
-                if m["animation"] == true {
-                    for (key, cn, en) in [
-                        ("animateRestore", "还原窗口", "Restore"),
-                        ("animateLaunch", "启动应用", "Launch"),
-                        ("animateClose", "关闭窗口", "Close"),
-                    ] {
-                        self.toggle(p, key, self.t(cn, en))
-                    }
-                }
-                self.dock_range("animationDuration", self.t("动画时长", "Duration"));
-                self.toggle(p, "reflection", self.t("图标倒影", "Reflection"));
-                self.dock_range("reflectionRatio", self.t("倒影高度", "Reflection size"));
-                self.dock_range(
-                    "reflectionTransparency",
-                    self.t("倒影透明度", "Transparency"),
-                );
-            }
-            "launchpad" => {
-                self.toggle(p, "launchpadEnabled", self.t("启动台", "Launchpad"));
-                if m["launchpadEnabled"] == true {
-                    let b = self.row(156., "");
-                    self.launchpad_sample(b.pad(10.));
-                }
-                self.dock_range("launchpadScale", self.t("启动台大小", "Panel scale"));
-                self.dock_range("launchpadIconScale", self.t("图标大小", "Icon size"));
-            }
-            _ => {
-                let b = self.row(168., "");
-                self.dock_sample(b.pad(12.));
-                self.material(p);
-                self.screen(p);
-                self.choice(
-                    p,
-                    "edge",
-                    self.t("停靠边缘", "Screen edge"),
-                    &[
-                        ("top", "顶部", "Top"),
-                        ("bottom", "底部", "Bottom"),
-                        ("left", "左侧", "Left"),
-                        ("right", "右侧", "Right"),
-                    ],
-                );
-                let vertical = matches!(m["edge"].as_str(), Some("left" | "right"));
-                self.choice(
-                    p,
-                    "positionMode",
-                    self.t("对齐方式", "Alignment"),
-                    if vertical {
-                        &[
-                            ("left", "上", "Top"),
-                            ("center", "居中", "Center"),
-                            ("right", "下", "Bottom"),
-                        ]
-                    } else {
-                        &[
-                            ("left", "左", "Left"),
-                            ("center", "居中", "Center"),
-                            ("right", "右", "Right"),
-                        ]
-                    },
-                );
-                for (key, cn, en) in [
-                    ("positionOffset", "位置偏移", "Offset"),
-                    ("bottomOffset", "距屏幕边缘", "Edge inset"),
-                    ("iconScale", "图标大小", "Icon size"),
-                    ("iconSpacing", "图标间距", "Spacing"),
-                ] {
-                    if key != "positionOffset" || m["positionMode"] != "center" {
-                        self.dock_range(key, self.t(cn, en));
-                    }
-                }
-                self.reset(p);
-            }
         }
     }
     fn time_section(&mut self) {

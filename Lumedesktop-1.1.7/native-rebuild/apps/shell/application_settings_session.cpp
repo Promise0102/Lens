@@ -101,6 +101,7 @@ struct ApplicationSettingsSession::Impl {
     std::string dataRoot;
     DirectoryChoice dataChoice;
     std::function<std::string(const std::string&)> chooseDataDirectory;
+    std::function<std::string()> chooseApplication;
     std::function<std::string(const std::string&, std::string&)> setDataDirectory;
     Snapshot WithPaths(Snapshot value) const {
         value.dataDirectory = dataRoot;
@@ -116,6 +117,8 @@ struct ApplicationSettingsSession::Impl {
         dataRoot = std::move(options.dataDirectory);
         dataChoice = {std::move(options.pendingDataDirectory), std::move(options.dataDirectoryError)};
         chooseDataDirectory = std::move(options.testPorts.chooseDataDirectory);
+        chooseApplication = std::move(options.testPorts.chooseApplication);
+        if (options.verification && !chooseApplication) chooseApplication = [] { return std::string{}; };
         setDataDirectory = std::move(options.setDataDirectory);
         file = options.testPorts.preferencesFile ? std::move(options.testPorts.preferencesFile)
             : windows::CreateApplicationSettingsFile(std::move(options.preferencesPath));
@@ -357,8 +360,11 @@ std::optional<std::wstring> ApplicationSettingsSession::HandlePage(const ui::App
         return State();
     }
     case Route::Game: {
+        if (HasWork() || Preferences().gamePrograms.size() >= 16) return State();
         auto next=command;
-        next.directory=ChooseSettingsPath(owner,Preferences().language=="en" ? L"Select game executable" : L"选择游戏主程序",{},true);
+        next.directory = impl_->chooseApplication ? impl_->chooseApplication() :
+            ChooseSettingsPath(owner ? owner : impl_->window,
+                Preferences().language=="en" ? L"Select an application" : L"选择应用程序",{},true);
         if (!next.directory.empty()) impl_->Enqueue({false,std::move(next)});
         return State();
     }

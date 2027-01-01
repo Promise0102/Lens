@@ -165,6 +165,9 @@ fn export_synthetic_frames() {
             ("", ""),
             ("dynamicIsland", "time"),
             ("dock", ""),
+            ("dock", "behavior"),
+            ("dock", "effects"),
+            ("dock", "launchpad"),
             ("applicationSettings", "background"),
             ("taskbar", ""),
         ] {
@@ -180,6 +183,12 @@ fn export_synthetic_frames() {
                         &json!({"version":1,"type":"navigate","page":page,"section":section})
                     )
                     .is_none()
+                );
+            }
+            if page == "dock" && section.is_empty() {
+                ui.apply_snapshot(
+                    &json!({"type":"glass-settings-state","version":1,"saved":true,
+                    "components":{"dock":{"cornerRadius":22,"refThickness":20}}}),
                 );
             }
             let width = w as f32 / scale;
@@ -210,6 +219,8 @@ fn export_synthetic_frames() {
             assert!(draw.paint(w, h, scale, &frame.commands));
             let prefix = if page.is_empty() {
                 String::new()
+            } else if page == "dock" && !section.is_empty() {
+                format!("dock-{section}-")
             } else {
                 format!("{page}-")
             };
@@ -1030,6 +1041,7 @@ fn dock_reflection_is_below_the_original_and_respects_opacity() {
         w: 48.,
         h: 48.,
         path: "icons/island-expanded/clock.png".into(),
+        radius: 0.,
         reflection,
     };
     assert!(draw.paint(64, 104, 1., &[image(None)]));
@@ -1104,6 +1116,140 @@ fn glass_compositor_preserves_user_tint_and_hit_region_across_dpi() {
                     frame.commands.remove(0);
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn render_rule_pages_on_both_desktop_sizes_and_a_narrow_window() {
+    let Some(folder) = std::env::var_os("LENS_MANAGER_VERIFY_DIR") else {
+        return;
+    };
+    let folder = PathBuf::from(folder);
+    let mut draw = renderer();
+    for (w, h) in [(660, 480), (1280, 720), (1440, 810)] {
+        for lang in ["zh-CN", "en"] {
+            let mut ui = Ui::new();
+            ui::fixture(&mut ui);
+            ui.set_motion(false);
+            ui.apply_snapshot(&json!({"version":1,"type":"app-settings-state","language":lang,"uiTheme":"dark-violet",
+                "gamePrograms":["C:/Example/Games/Example.exe","D:/Apps/Video/Player.exe"],"gameBehaviors":["pause","ignore"],
+                "performanceSettings":{"focusBehavior":"ignore","maximizedBehavior":"monitor","fullscreenBehavior":"monitor","audioBehavior":"ignore","displayOffBehavior":"pause","batteryBehavior":"ignore"}}));
+            ui.apply_snapshot(&json!({"version":1,"type":"navigate","page":"applicationSettings","section":"performance"}));
+            for name in ["performance", "programs"] {
+                let mut frame = ui.frame(
+                    w as f32,
+                    h as f32,
+                    if name == "performance" { 300 } else { 470 },
+                );
+                frame.commands.insert(
+                    0,
+                    Draw::Rect {
+                        x: 0.,
+                        y: 0.,
+                        w: w as f32,
+                        h: h as f32,
+                        r: 34.,
+                        fill: 0xff161923,
+                        stroke: 0,
+                        thickness: 0.,
+                    },
+                );
+                assert!(draw.paint(w, h, 1., &frame.commands));
+                draw.save(&folder.join(format!("rules-{name}-{lang}-{w}x{h}.png")));
+                if name == "performance" {
+                    // Exercise normal UI hit testing with the actual localized label.
+                    let title = if lang == "en" { "Edit" } else { "编辑" };
+                    let pick = |frame: &ui::Frame| {
+                        frame.commands.iter().find_map(|d| match d {
+                            Draw::Text {
+                                text, x, y, w, h, ..
+                            } if text == title => Some((x + w / 2., y + h / 2.)),
+                            _ => None,
+                        })
+                    };
+                    let mut pt = pick(&frame).unwrap();
+                    if pt.1 >= h as f32 {
+                        ui.input(Event::Wheel(w as f32 * 0.6, 300., -480.));
+                        pt = pick(&ui.frame(w as f32, h as f32, 360)).unwrap();
+                    }
+                    assert!(ui.input(Event::Down(pt.0, pt.1)).is_empty());
+                    assert!(ui.input(Event::Up(pt.0, pt.1)).is_empty());
+                } else {
+                    assert!(
+                        frame
+                            .commands
+                            .iter()
+                            .any(|d| matches!(d,Draw::Text{text,..} if text=="Example.exe"))
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn island_cards_use_rounded_alpha_without_cropping_the_preview() {
+    let mut draw = renderer();
+    let image = Draw::Image {
+        x: 10.,
+        y: 10.,
+        w: 160.,
+        h: 160.,
+        radius: 18.,
+        reflection: None,
+        path: "island-preview/cover.png".to_owned(),
+    };
+    for scale in [1., 1.25, 1.5] {
+        let w = (180. * scale) as i32;
+        assert!(draw.paint(w, w, scale, std::slice::from_ref(&image)));
+        let edge = (10. * scale) as i32;
+        assert_eq!(draw.pixel(edge + 1, edge + 1) >> 24, 0);
+        assert_eq!(draw.pixel(w / 2, w / 2) >> 24, 255);
+        assert_eq!(draw.pixel(w - edge - 2, w - edge - 2) >> 24, 0);
+        assert!((edge..w / 2).any(|i| (1..255).contains(&(draw.pixel(i, edge + 4) >> 24))));
+    }
+    let Some(folder) = std::env::var_os("LENS_MANAGER_VERIFY_DIR") else {
+        return;
+    };
+    let folder = PathBuf::from(folder);
+    for (w, h, language) in [(1440, 810, "zh-CN"), (660, 480, "en")] {
+        for (section, choice) in [
+            ("music", ""),
+            ("calendar-weather", "default"),
+            ("calendar-weather", "chinese-almanac"),
+            ("todos", ""),
+            ("clock", "simple"),
+            ("clock", "flip"),
+            ("system", ""),
+            ("countdown", "standard"),
+            ("countdown", "violet"),
+        ] {
+            let mut ui = Ui::new();
+            ui::fixture(&mut ui);
+            ui.set_motion(false);
+            ui.apply_snapshot(&json!({"version":1,"type":"app-settings-state","language":language,"uiTheme":"dark-violet"}));
+            ui.apply_snapshot(&json!({"version":1,"type":"dynamicIsland-state","expandedLayout":8,
+                "clockStyle":choice,"countdownStyle":choice,"calendarStyle":choice,"running":true,"enabled":true}));
+            ui.apply_snapshot(
+                &json!({"type":"navigate","version":1,"page":"dynamicIsland","section":section}),
+            );
+            let mut frame = ui.frame(w as f32, h as f32, 320);
+            frame.commands.insert(
+                0,
+                Draw::Rect {
+                    x: 0.,
+                    y: 0.,
+                    w: w as f32,
+                    h: h as f32,
+                    r: 34.,
+                    fill: 0xff161923,
+                    stroke: 0,
+                    thickness: 0.,
+                },
+            );
+            assert!(draw.paint(w, h, 1., &frame.commands));
+            draw.save(&folder.join(format!("sample-{section}-{choice}-{w}.png")));
         }
     }
 }

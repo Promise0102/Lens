@@ -31,6 +31,7 @@ struct Config {
 
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)] // DropSources remains a reserved ABI slot for the native shell.
 enum Command {
     Attach,
     Watch,
@@ -302,10 +303,9 @@ impl Session {
             let idle = self.desired_idle.get();
             self.idle.set(idle);
             self.flag(SetIdle, idle);
-            let timer = self.command(MusicTimer) != 0;
-            if idle && !timer {
-                self.command(DropSources);
-            }
+            // Adjust polling, but keep the media session, artwork and current
+            // lyric cursor live across a render-only pause.
+            self.command(MusicTimer);
             if !idle {
                 self.command(FeedLyrics);
             }

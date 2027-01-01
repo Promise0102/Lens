@@ -22,6 +22,7 @@ pub(super) enum Change {
     Scale(i32),
     AddGame(String),
     RemoveGame(usize),
+    GameBehavior(usize, String),
     Games(Vec<String>),
 }
 
@@ -184,7 +185,7 @@ impl Service {
                     let mut expected = next.clone();
                     expected.autostart = self.intent;
                     // balancedMode is a read-only legacy field; fullscreenBehavior
-                    // carries its meaning after migration to version 6.
+                    // carries its meaning after migration to the rendering rules.
                     expected.balanced_mode = current.balanced_mode;
                     if self.initializing || expected != current {
                         return self.record("preferences-save");
@@ -314,7 +315,22 @@ impl Service {
                 next.performance_settings.fullscreen_behavior =
                     if enabled { "pause" } else { "ignore" }.into()
             }
-            Change::Games(games) => next.game_programs = games,
+            Change::Games(games) => {
+                if games.len() > 16 {
+                    return self.record("preferences-save");
+                }
+                next.game_behaviors = games
+                    .iter()
+                    .map(|path| {
+                        next.game_programs
+                            .iter()
+                            .position(|item| item.eq_ignore_ascii_case(path))
+                            .and_then(|index| next.game_behaviors.get(index).cloned())
+                            .unwrap_or_else(|| "pause".into())
+                    })
+                    .collect();
+                next.game_programs = games;
+            }
             Change::AddGame(s) => {
                 let name = s.rsplit(['\\', '/']).next().unwrap_or("");
                 if name.len() <= 4
@@ -327,12 +343,20 @@ impl Service {
                     return true;
                 }
                 next.game_programs.push(s);
+                next.game_behaviors.push("pause".into());
             }
             Change::RemoveGame(index) => {
                 if index >= next.game_programs.len() {
                     return true;
                 }
                 next.game_programs.remove(index);
+                next.game_behaviors.remove(index);
+            }
+            Change::GameBehavior(index, value) => {
+                let Some(action) = next.game_behaviors.get_mut(index) else {
+                    return self.record("performance-settings-invalid");
+                };
+                *action = value;
             }
         }
         if let Err(e) = next.validate() {

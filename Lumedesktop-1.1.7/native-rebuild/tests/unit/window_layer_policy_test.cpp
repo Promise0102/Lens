@@ -2,6 +2,7 @@
 #include <cstdio>
 #include <imm.h>
 #include "apps/shell/balanced_game_policy.h"
+#include "apps/shell/render_rules.h"
 #include <atomic>
 #include <filesystem>
 #include <thread>
@@ -31,6 +32,90 @@ HRESULT WINAPI PeekAttribute(HWND,DWORD attribute,LPCVOID value,DWORD bytes){
     peekAttribute=attribute;peekBytes=bytes;
     if(value&&bytes==sizeof(BOOL))peekValue=*static_cast<const BOOL*>(value);
     return failPeekAttribute?E_FAIL:S_OK;
+}
+// All surfaces below are fixture HWNDs. No microphone, endpoint, physical
+// display state or real foreground application is consulted by this test.
+void PerMonitorRules(){
+    using namespace window_layer;
+    using lume::shell::game::Scope;
+    using lume::shell::render::Resolve;
+    const RECT left{0,0,800,600},right{800,0,1600,600};
+    HWND a=Make(L"LensRuleA",{70,80,310,280});
+    HWND b=Make(L"LensRuleB",{900,80,1140,280});
+    HWND captions=Make(L"LensRuleLyrics",{310,10,500,60});
+    HWND app=Make(L"LensRuleApp",{100,300,320,490});
+    Check(a&&b&&captions&&app,"rule windows created");
+    Context fg{};fg.foreground=app;fg.foreignForeground=true;fg.display=left;fg.foregroundBounds=left;
+    lume::application_settings::Preferences settings{};
+    lume::shell::BalancedGamePolicy policy;
+    lume::shell::render::Environment env{};
+    std::vector<RECT> audio;
+    bool battery=false,off=false;
+    const auto configure=[&]{
+        policy.Configure(settings);
+        env.Configure(settings.performanceSettings);
+    };
+    configure();
+    contextReader=[&]{return fg;};
+    balancedPolicy=[&](const Context& state){
+        renderPlan=Resolve(state,policy.Select(state,1234),env,battery,off,audio,right);
+        return renderPlan.hideAll;
+    };
+    Start(false);
+    Register(a,Kind::Desktop);
+    Register(b,Kind::Desktop);
+    Register(captions,Kind::Island,nullptr,true,false);
+    auto update=[&]{Refresh();Pump();};
+    update();
+    Check(!RenderPaused(a)&&!RenderPaused(b)&&ContentVisible(a),"ordinary focus keeps rendering");
+    fg.maximized=true;
+    update();
+    Check(!balancedIdle && RenderPaused(a)&&!RenderPaused(b)&&!Suppressed(a)&&IsWindowVisible(a),
+        "maximized freezes the visible frame only on its monitor");
+    fg.display=right;update();
+    Check(!RenderPaused(a)&&RenderPaused(b)&&IsWindowVisible(b),"maximized app follows its new monitor");
+    fg.display=left;fg.maximized=false;fg.fullscreen={left};update();
+    Check(!balancedIdle&&RenderPaused(a)&&Suppressed(a)&&!IsWindowVisible(a)&&ContentVisible(b),
+        "per-display fullscreen retains the unblocked screen");
+    Check(!RenderPaused(captions)&&IsWindowVisible(captions),"fullscreen lyrics bypass stays live");
+    fg.fullscreen={left,right};update();
+    Check(Suppressed(a)&&Suppressed(b)&&!balancedIdle,"spanning fullscreen covers both selected screens");
+    fg.fullscreen={left}; settings.performanceSettings.fullscreenBehavior="pause";configure();update();
+    Check(balancedIdle&&Suppressed(a)&&Suppressed(b)&&!Suppressed(captions),"all-screen fullscreen budget");
+    wchar_t exe[32768]{};
+    const DWORD n=GetModuleFileNameW(nullptr,exe,32768);
+    Check(n>0&&n<32768,"fixture image identity");
+    settings.gamePrograms={std::filesystem::path(exe).u8string()};settings.gameBehaviors={"ignore"};configure();update();
+    Check(!balancedIdle&&ContentVisible(a)&&ContentVisible(b),"per-app keep overrides fullscreen");
+    settings.gameBehaviors={"monitor"};configure();update();
+    Check(!balancedIdle&&Suppressed(a)&&ContentVisible(b),"per-app monitor overrides global rule");
+    settings.gamePrograms.clear();settings.gameBehaviors.clear();
+    fg.fullscreen.clear();fg.foregroundBounds={70,303,314,536};
+    settings.performanceSettings.focusBehavior="monitor";
+    settings.performanceSettings.audioBehavior="monitor";
+    settings.performanceSettings.batteryBehavior="monitor";
+    configure();update();
+    Check(IsWindowVisible(a)&&RenderPaused(a)&&!RenderPaused(b),"focus pause resumes fullscreen owner but keeps its frame");
+    audio={right};update();
+    Check(RenderPaused(a)&&RenderPaused(b)&&!Suppressed(a)&&!Suppressed(b),"independent audio and window rules combine");
+    fg.captureOverlay=true;update();
+    Check(ContentVisible(a)&&ContentVisible(b)&&!RenderPaused(captions),"capture overrides every budget");
+    fg={};fg.desktop=true;audio={RECT{}};update();
+    Check(ContentVisible(a)&&RenderPaused(b),"unmapped audio uses primary when desktop is foreground");
+    audio.clear();battery=true;update();
+    Check(ContentVisible(a)&&RenderPaused(b),"battery with primary fallback");
+    fg.display=left;update();
+    Check(RenderPaused(a)&&ContentVisible(b),"battery follows foreground monitor");
+    battery=false;off=true;update();
+    Check(RenderPaused(a)&&RenderPaused(b)&&IsWindowVisible(a)&&IsWindowVisible(b),"display power pauses without closing");
+    off=false;update();
+    Check(ContentVisible(a)&&ContentVisible(b)&&!RenderPaused(captions),"display wake resumes all participants");
+    const auto negative=Resolve({}, {Scope::Monitor,false,false}, env,false,false,{}, {-1920,-90,0,990});
+    Check(negative.Freezes({-150,0,-50,180})&&!negative.Freezes({10,0,180,120}),
+          "negative monitor origins do not spill into primary screen");
+    Stop();contextReader={};
+    for(const auto w:{a,b,captions,app})DestroyWindow(w);
+    std::puts("PASS six render triggers, application override, two monitors, independent audio, battery and resume");
 }
 void BalancedGames(){
     using namespace window_layer;
@@ -724,6 +809,7 @@ int main(){
             Check(false,"test thread must run on a private, non-input desktop");
             return;
         }
+        PerMonitorRules();
         BalancedGames();
         ShellGamePause();
         FullscreenResume();

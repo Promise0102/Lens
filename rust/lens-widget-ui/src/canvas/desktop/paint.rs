@@ -121,7 +121,7 @@ impl Widget {
         }
     }
     pub(super) fn update_material(&self) {
-        if !self.live() {
+        if !self.live() || self.render_paused() {
             return;
         }
         let owner = self.window.get();
@@ -171,7 +171,11 @@ impl Widget {
         if !self.live() {
             return false;
         }
-        if !self.configuring.get() && self.visible.get().is_some() && !self.content_visible() {
+        // Even a DPI, style or placement change cannot replace the paused
+        // frame. Keep accepting the new model and paint it once on resume.
+        if self.render_paused()
+            || (!self.configuring.get() && self.visible.get().is_some() && !self.content_visible())
+        {
             self.pending.set(true);
             return true;
         }

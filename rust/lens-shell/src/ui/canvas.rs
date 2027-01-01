@@ -626,6 +626,7 @@ impl Scene<'_> {
             w: r.w,
             h: r.h,
             path: path.to_owned(),
+            radius: 0.,
             reflection,
         });
     }

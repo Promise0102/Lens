@@ -135,6 +135,24 @@ struct IslandWindow::Impl : std::enable_shared_from_this<Impl>, island_motion::A
     std::string coverKey;
     std::uint32_t accent = NoCoverAccent;
     bool expanded = false, hoverExpanded = false, hovered = false, suppressed = false, visible = false;
+    bool renderParked=false,userFrame=false;
+    // The policy owns visibility. A visible, softly paused surface remains
+    // composited; an immersive app can suppress it without losing its DIB.
+    bool Paused() const {
+        return hwnd && window_layer::RenderPaused(hwnd);
+    }
+    void ParkRendering() {
+        if (!hwnd || renderParked) return;
+        renderParked=true;
+        StopClock();
+        StopClockFlip();
+        KillTimer(hwnd,BarsTimer);pulseInterval=0;
+        KillTimer(hwnd,HoverTimer);KillTimer(hwnd,CollapseTimer);
+        KillTimer(hwnd,ContentTimer);
+        performanceTarget=nullptr;
+        if(performance.Running())performance.SetActive(false);
+        WatchOutside(false);
+    }
     int pressed = -1, hoverHit = -1;
     IslandHover highlight;
     // Reuse the calendar's short-lived content timer. Nothing runs at rest.
@@ -518,6 +536,12 @@ struct IslandWindow::Impl : std::enable_shared_from_this<Impl>, island_motion::A
     // Starts or continues the spring animation toward the current targets.
     void Animate() {
         if (!hwnd) return;
+        if(Paused()){
+            // A pause already active on startup has no previous frame. Allow
+            // one settled frame only for a non-hidden surface, then park it.
+            if((userFrame||!surface.Width())&&!suppressed&&!window_layer::Suppressed(hwnd))Settle();
+            ParkRendering();return;
+        }
         Targets();
         if (presence.target > 0 && !visible) {
             lens_island_drive(track.get(),this,{0,0,MotionStyle(),island_motion::Action::Appear,false},&timeline);
@@ -532,6 +556,7 @@ struct IslandWindow::Impl : std::enable_shared_from_this<Impl>, island_motion::A
     }
     void Settle() {
         if (!hwnd) return;
+        if(Paused() && ((!userFrame && surface.Width()) || suppressed || window_layer::Suppressed(hwnd))){ParkRendering();return;}
         SettleFeedback();
         Targets();
         lens_island_drive(track.get(),this,{0,0,MotionStyle(),island_motion::Action::Settle,false},&timeline);
@@ -556,6 +581,7 @@ struct IslandWindow::Impl : std::enable_shared_from_this<Impl>, island_motion::A
         return {static_cast<unsigned>(display.animationSpeed),static_cast<unsigned>(display.bounce)};
     }
     void Frame() {
+        if(Paused()){ParkRendering();return;}
         const auto deadline=clock.Deadline(hwnd);
         const island_motion::Drive step{deadline.at,deadline.frequency,MotionStyle(),
             island_motion::Action::Advance,linkSheet.Transition(GetTickCount64())};
@@ -569,7 +595,7 @@ struct IslandWindow::Impl : std::enable_shared_from_this<Impl>, island_motion::A
     bool faceMotion=true;
     UINT pulseInterval=0;
     bool Pulse(bool tick=false) {
-        if(!hwnd||(tick&&notice))return false;
+        if(!hwnd||(tick&&notice)||Paused())return false;
         const bool shown=visible&&!suppressed&&tuck.target<1;
         const bool overlay=linkSheet.Active()||copyFeedback;
         // No audio query for an obscured, hidden or inactive notification.
@@ -597,7 +623,10 @@ struct IslandWindow::Impl : std::enable_shared_from_this<Impl>, island_motion::A
         if(!show)StopClockFlip();
         visible = show;
         Pulse();
-        if (!show) { DetachGlass(); ForgetAcrylicWindow(hwnd); window_layer::WantHidden(hwnd); ShowWindow(hwnd, SW_HIDE); return; }
+        if (!show) {
+            if (!Paused()) { DetachGlass(); ForgetAcrylicWindow(hwnd); window_layer::WantHidden(hwnd); }
+            ShowWindow(hwnd, SW_HIDE); return;
+        }
         Place();
         if (AboveApplications())
             SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -611,7 +640,7 @@ struct IslandWindow::Impl : std::enable_shared_from_this<Impl>, island_motion::A
             static_cast<int>(info.rcWork.top),static_cast<int>(info.rcMonitor.top),CanvasDpi(),dpi,ScaleFactor()};
     }
     bool Place() {
-        if (!hwnd || !canvas || !visible || suppressed || window_layer::Suppressed(hwnd)) return false;
+        if (!hwnd || !canvas || !visible || suppressed || window_layer::Suppressed(hwnd) || (!userFrame && Paused() && surface.Width())) return false;
         MONITORINFO info{sizeof(info)};
         if (!ReadMonitor(info)) return false;
         const auto frame=island_motion::lens_island_place(Screen(info),width.x,height.x,shape.x,tuck.x,presence.x);
@@ -927,6 +956,7 @@ struct IslandWindow::Impl : std::enable_shared_from_this<Impl>, island_motion::A
         return start<0?1.f:island_motion::lens_island_feedback(MotionStyle().speed,Seconds(),start,seconds,curve);
     }
     double StartFeedback(double seconds=.17){
+        if(Paused())return -1;
         const auto plan=island_window::lens_island_animation_start({Seconds(),feedbackUntil,seconds,MotionStyle().speed,
             hwnd!=nullptr,visible,suppressed,sampleRendering,faceMotion,window_layer::balancedIdle});
         if(plan.timer&&!SetTimer(hwnd,ContentTimer,plan.timer,nullptr))return -1;
@@ -1120,7 +1150,7 @@ struct IslandWindow::Impl : std::enable_shared_from_this<Impl>, island_motion::A
         if(linkSheet.Active())return false;
         // In the desktop layer windows may cover the island, so the reminder
         // would count as delivered unseen; the normal popup takes it instead.
-        if (!hwnd || suppressed || window_layer::Suppressed(hwnd)) return false;
+        if (!hwnd || Paused() || suppressed || window_layer::Suppressed(hwnd)) return false;
         if(window_layer::enabled && window_layer::ReadContext().foreignForeground)return false;
         auto input=OfferFor(id);
         input.reminder=true;
@@ -1144,7 +1174,7 @@ struct IslandWindow::Impl : std::enable_shared_from_this<Impl>, island_motion::A
     }
     const char* NotificationBlockReason() const {
         if (!hwnd || !prefs.enabled) return "stopped";
-        if (suppressed || window_layer::Suppressed(hwnd)) return "suppressed";
+        if (Paused() || suppressed || window_layer::Suppressed(hwnd)) return "suppressed";
         MONITORINFO monitor{sizeof(monitor)}; RECT area{};
         if(ReadMonitor(monitor))area=monitor.rcWork;else GetWindowRect(hwnd,&area);
         // Use the target screen, including while the idle capsule is tucked
@@ -1515,11 +1545,26 @@ struct IslandWindow::Impl : std::enable_shared_from_this<Impl>, island_motion::A
         const bool hasNotifications=popup.transient!=0;
         if (hasNotifications && !NotificationsAllowed()) ClearNotifications();
         const bool next = FullscreenInFront();
-        if (next == suppressed) return;
+        const bool wasParked=renderParked;
+        if(Paused()){
+            ParkRendering();
+            suppressed=next;
+            return;
+        }
+        if (next == suppressed && !wasParked) return;
+        renderParked=false;
         suppressed = next;
         if(suppressed)ResetLink();
         if (suppressed) { EndHistorySearch(true);copyFeedback=false;copiedHit=-1;PresentNotice(false); expanded = hoverExpanded = notificationDetail = false; Publish({},0); SyncNoticeLayer(); WatchOutside(false); SyncPerformance(); Settle(); }  // Leave at once, no animation over a game.
-        else {SyncPerformance();Animate();}
+        else {
+            if(wasParked){
+                compactData.Refresh();compactData.files=static_cast<unsigned>(tools->files.size());
+                if(expanded)WatchOutside(true);
+                SyncIdleTimer();
+            }
+            SyncPerformance();
+            if(wasParked)Settle();else Animate();
+        }
         Pulse();
     }
     // --- Lifecycle -----------------------------------------------------------
@@ -1653,7 +1698,7 @@ struct IslandWindow::Impl : std::enable_shared_from_this<Impl>, island_motion::A
         captionLayer=captionFullscreen=transientLayer=false;
         blink.start=0;pulseInterval=0;ClearLyric();
         pauseUntil=resumeAfter=0;resumeHit={};
-        expanded = hoverExpanded = hovered = visible = false;
+        expanded = hoverExpanded = hovered = visible = renderParked = false;
         pressed = hoverHit = -1;
         SettleFeedback();
         stopping=false;
@@ -2275,6 +2320,16 @@ struct IslandWindow::Impl : std::enable_shared_from_this<Impl>, island_motion::A
     void Timer(UINT_PTR id){
         using island_runtime::Effect;
         const auto now=GetTickCount64();
+        if(Paused()){
+            ParkRendering();
+            // Keep logical reminders, clipboard retries and transfer state
+            // alive. The primary island also delivers the shared shell tick.
+            if(id==TickTimer){if(act)act(dynamic_island::Action::Tick);return;}
+            if(id==BarsTimer||id==ClockFlipTimer||id==ContentTimer||id==AnimationTimer||
+               id==HoverTimer||id==CollapseTimer||id==IdleTimer||id==ToolMotionTimer||id==ToolReorderTimer){
+                KillTimer(hwnd,id);return;
+            }
+        }else if(renderParked)CheckForeground();
         if(id==PauseTimer){PauseTimeout(now);return;}
         if(id==TickTimer&&pauseUntil&&now>=pauseUntil)PauseTimeout(now);
         const bool finished=id==BarsTimer&&Pulse();
@@ -2327,9 +2382,31 @@ struct IslandWindow::Impl : std::enable_shared_from_this<Impl>, island_motion::A
         if(message==WM_NCCREATE)self->hwnd=hwnd;
         if(message!=WM_NCDESTROY&&(!live||self->stopping||self->hwnd!=hwnd))
             return DefWindowProcW(hwnd,message,w,l);
+        // While parked, deliver one settled frame per actual gesture, never
+        // per hover/timer. Scope it to this dispatch even for a nested menu.
+        const bool input=message==WM_LBUTTONDOWN||message==WM_LBUTTONUP||message==WM_RBUTTONUP||
+            message==WM_MOUSEWHEEL||message==WM_MOUSEHWHEEL||message==WM_KEYDOWN||
+            message==OutsideMessage||(message==WM_MOUSEMOVE&&(w&MK_LBUTTON));
+        if(input && self->Paused() && (self->suppressed || window_layer::Suppressed(hwnd)))return 0;
+        struct InputScope {
+            bool& frame;
+            const bool prior;
+            ~InputScope(){frame=prior;}
+        } scope{self->userFrame,self->userFrame};
+        self->userFrame=input && self->Paused();
+        if(self->userFrame && (message==WM_LBUTTONDOWN || message==WM_RBUTTONUP)) {
+            const auto priorHit=self->Hit(l);
+            self->Settle();
+            if(!self->hwnd||self->Hit(l)!=priorHit)return 0;
+        }
+        if(message==window_layer::ContentVisibilityMessage()) {
+            self->CheckForeground();
+            if(!self->Paused())self->SyncPerformance();
+            return 0;
+        }
         if(message==desktop_level::Message()) {
             self->CheckForeground();
-            if(!self->suppressed&&!window_layer::Suppressed(hwnd)) {
+            if(!self->Paused()&&!self->suppressed&&!window_layer::Suppressed(hwnd)) {
                 self->Animate();
                 if(!self->AboveApplications()&&IsWindowVisible(hwnd))desktop_level::Place(hwnd,false);
             }
@@ -2360,10 +2437,15 @@ struct IslandWindow::Impl : std::enable_shared_from_this<Impl>, island_motion::A
                 self->suppressed=true;
                 self->PresentNotice(false);
                 self->copyFeedback=false;self->copiedHit=-1;self->Publish({},0);self->SyncNoticeLayer();
-                self->expanded=self->hoverExpanded=self->notificationDetail=false;self->WatchOutside(false);
-                self->DetachGlass();self->StopClock();self->Pulse();
-                self->performance.SetActive(false);
-                ForgetAcrylicWindow(hwnd);
+                self->notificationDetail=false;self->WatchOutside(false);
+                if(self->Paused()){
+                    self->ParkRendering();
+                }else{
+                    self->expanded=self->hoverExpanded=false;
+                    self->DetachGlass();self->StopClock();self->Pulse();
+                    self->performance.SetActive(false);
+                    ForgetAcrylicWindow(hwnd);
+                }
             }
             return 0;
         case ForegroundMessage: self->CheckForeground(); return 0;
@@ -2430,6 +2512,7 @@ struct IslandWindow::Impl : std::enable_shared_from_this<Impl>, island_motion::A
             if(self->linkSheet.Active()&&!self->clock.Running())self->Place();
             return 0;
         case WM_MOUSEMOVE: {
+            if(self->Paused()&&!self->userFrame)return 0;
             using island_dispatch::Gesture;
             const auto gesture=self->PointerMove(l,(w&MK_LBUTTON)!=0);
             switch(gesture){
@@ -2715,7 +2798,7 @@ void IslandWindow::ClearMessageNotifications(bool qq,bool wechat,bool ai){
 }
 HWND IslandWindow::Handle() const { return impl_->hwnd; }
 bool IslandWindow::Expanded() const { return impl_->expanded; }
-bool IslandWindow::Shown() const { return impl_->hwnd && impl_->visible; }
+bool IslandWindow::Shown() const { return impl_->hwnd && impl_->visible && !impl_->suppressed && !window_layer::Suppressed(impl_->hwnd); }
 WidgetBitmap IslandWindow::Frame() const { return impl_->bitmap; }
 IslandPreviewFrame IslandWindow::Preview(const IslandDisplay& display,bool expanded,float advanceSeconds) {
     if(!impl_->preview) {

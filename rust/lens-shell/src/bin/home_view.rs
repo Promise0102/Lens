@@ -38,7 +38,7 @@ fn model() -> Value {
         // The public registry and search preserve the original ordering.
         // Desktop and keyboard order are still determined by CARDS.
         "catalogOrder":["taskbar","icons","minimize","dock","dynamicIsland","radial",
-            "widgets","organizer","middleClose","mifi","systemGlass","link","bongoCat","clipboard"],
+            "widgets","organizer","mifi","systemGlass","link","bongoCat","clipboard"],
         "filters":[["all","全部","All"],["on","已开启","Enabled"],["off","未开启","Disabled"]],
         "dockRail":dock,
     })
@@ -119,7 +119,6 @@ mod tests {
                 "widgets",
                 "icons",
                 "organizer",
-                "middleClose",
                 "mifi",
                 "link",
                 "clipboard",
@@ -131,9 +130,9 @@ mod tests {
                 .iter()
                 .filter(|c| c["toggle"] == true && c["hidden"] != true)
                 .count(),
-            11
+            10
         );
-        assert_eq!(cards[10]["action"], "paste-toggle");
+        assert_eq!(cards[9]["action"], "paste-toggle");
         assert_eq!(
             data["dockRail"].as_str().unwrap().matches("<img ").count(),
             10

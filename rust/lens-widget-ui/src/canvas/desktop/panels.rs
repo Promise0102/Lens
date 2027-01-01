@@ -2,7 +2,7 @@
 //! Only the UI thread touches the model and the window. The sampler holds a
 //! pointer to the separate atomic mailbox until stop() has joined its worker.
 use super::*;
-use crate::performance::{Monitor, Timed, lens_monitor_running, lens_monitor_set_active};
+use crate::performance::{Monitor, Timed, lens_monitor_running};
 use lens_core::widgets::panel::{self, Look, Model, PathArg, Reply, Store, Surface};
 use std::sync::{
     Arc,
@@ -401,9 +401,10 @@ impl Session {
             self.notify(false);
         }
     }
-    pub(super) fn visible(&self, visible: bool) {
+    pub(super) fn visible(&self, state: Visibility) {
         if let Some(p) = &self.perf {
-            lens_monitor_set_active(&p.monitor, visible);
+            p.monitor
+                .set_activity(state == Visibility::Visible, state == Visibility::Paused);
         }
     }
     pub(super) fn update(&self) {

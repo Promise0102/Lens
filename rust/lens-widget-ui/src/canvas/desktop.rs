@@ -77,6 +77,7 @@ struct Host {
     placing: extern "C" fn(HWND) -> bool,
     suppressed: extern "C" fn(HWND) -> bool,
     visible: extern "C" fn(HWND) -> bool,
+    render_paused: extern "C" fn(HWND) -> bool,
     changing: extern "C" fn(isize),
     select: extern "C" fn(HWND),
     forget: extern "C" fn(HWND),
@@ -101,6 +102,13 @@ struct Host {
     material_state: extern "C" fn(Context) -> i32,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Visibility {
+    Visible,
+    Paused,
+    Covered,
+}
+
 struct Widget {
     h: Host,
     panel: panels::Link<panels::Session>,
@@ -113,7 +121,7 @@ struct Widget {
     configuring: Cell<bool>,
     stopping: Cell<bool>,
     failed: Cell<bool>,
-    visible: Cell<Option<bool>>,
+    visible: Cell<Option<Visibility>>,
     pending: Cell<bool>,
     hit_dirty: Cell<bool>,
     menu: Cell<bool>,
@@ -144,29 +152,48 @@ impl Widget {
     fn content_visible(&self) -> bool {
         self.live() && (self.h.visible)(self.window.get())
     }
+    fn render_paused(&self) -> bool {
+        self.live() && (self.h.render_paused)(self.window.get())
+    }
     fn publish(&self, force: bool) {
-        let visible = self.content_visible();
-        if self.visible.replace(Some(visible)) == Some(visible) && !force {
-            return;
-        }
-        if !visible {
-            // A suspended widget has no timer or sampler to request a fresh
-            // frame. Rebuild its DIB, effects and split presentation as soon
-            // as the owner becomes visible again, including static panels.
+        let state = if self.content_visible() {
+            Visibility::Visible
+        } else if self.render_paused() {
+            Visibility::Paused
+        } else {
+            Visibility::Covered
+        };
+        let previous = self.visible.replace(Some(state));
+        let changed = previous != Some(state);
+        let visible = state == Visibility::Visible;
+        if !visible && (changed || force) {
+            // A rule pause retains the renderer, both layered-window images
+            // and the material lease. Only ordinary occlusion may trim the
+            // scratch surface. A real stop still tears everything down below.
             self.pending.set(self.live());
-            if let Some(mut c) = self.canvas.take() {
+            if state == Visibility::Covered
+                && let Some(mut c) = self.canvas.take()
+            {
                 lens_canvas_release(&mut c);
                 self.canvas.set(Some(c));
             }
         }
+        // A rapid pause/resume can coalesce its two visibility messages.
+        // Flush a deferred frame even when the final Boolean did not change.
         if visible && self.pending.get() && !self.configuring.get() {
             self.paint();
         }
-        if self.alive.get() && self.visible.get() == Some(visible) {
+        if !changed && !force {
+            return;
+        }
+        if self.alive.get() && self.visible.get() == Some(state) {
             self.panel.route(
-                |panel| panel.visible(visible),
+                |panel| panel.visible(state),
                 || {
-                    if let Some(call) = self.h.visibility {
+                    // Feature callbacks observe the Boolean visible edge only.
+                    if (force || previous.is_none_or(|v| (v == Visibility::Visible) != visible))
+                        && let Some(call) = self.h.visibility
+                    {
                         call(self.h.data, visible)
                     }
                 },
@@ -596,5 +623,5 @@ unsafe extern "C" fn lens_widget_host_placement(
 const _: () = {
     assert!(size_of::<Preferences>() == 32);
     assert!(size_of::<Limits>() == 28);
-    assert!(size_of::<Host>() == 304);
+    assert!(size_of::<Host>() == 312);
 };

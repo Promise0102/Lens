@@ -317,11 +317,12 @@ void DockRows() {
     const auto slot = [&](std::size_t index) { return DockWindow::Slot(rows, index); };
     Check(slot(2).x < slot(0).x && slot(0).x < slot(1).x && slot(1).x < slot(3).x,
           "network precedes launchpad and Start without reindexing");
-    Check(slot(4).width == 0 && slot(7).width > 0 && slot(8).y == slot(2).y && slot(9).y == slot(2).y,
-          "tray stays in the pinned row with its separator");
-    Check(slot(5).y + slot(5).height < slot(2).y && slot(6).y == slot(5).y &&
-          std::abs(slot(5).x + slot(6).x + slot(6).width - DockWindow::Width(rows)) < .01f,
-          "running and minimized windows share an independently centred upper row");
+    Check(slot(4).width > 0 && slot(7).width > 0 && slot(8).y == slot(2).y && slot(9).y == slot(2).y,
+          "tray and control center follow both separators on the same row");
+    Check(slot(5).y == slot(2).y && slot(6).y == slot(5).y &&
+          slot(3).x < slot(5).x && slot(5).x < slot(6).x && slot(6).x < slot(8).x &&
+          std::abs(slot(9).x + slot(9).width + DockWindow::Padding - DockWindow::Width(rows)) < .01f,
+          "pins, running apps, minimized windows and both controls use one axis");
     for (std::size_t i = 0; i < rows.size(); ++i) {
         if (rows[i].kind == Kind::Separator) continue;
         const auto r = slot(i);
@@ -336,16 +337,70 @@ void DockRows() {
     ports.discard = [&](const Item& item) { if (item.path == "D:/fixture/editor.exe") ++discarded; };
     ports.activate = [&](std::size_t index) { clicked = index; };
     DockWindow dock(GetModuleHandleW(nullptr), ports);
-    DockAppearance look; look.frosted = true;
+    DockAppearance look; look.transparent = true; // no live desktop capture in the fixture
     for (const auto edge : {Edge::Top, Edge::Left, Edge::Right, Edge::Bottom}) {
         look.edge = edge;
         Check(dock.Show(rows, look), "Dock shows on all edges");
         Pump(350);
         const auto a = dock.IconBounds(2), b = dock.IconBounds(5);
-        if (edge == Edge::Bottom) Check(b.bottom < a.top, "live running tile above pins");
-        else if (edge == Edge::Top) Check(a.top == b.top, "top edge keeps one row");
-        else Check(a.left == b.left, "side edge keeps one column");
+        const auto tray=dock.IconBounds(8), center=dock.IconBounds(9);
+        if (edge == Edge::Bottom || edge == Edge::Top)
+            Check(a.top == b.top && b.top == tray.top && tray.top == center.top && b.right < tray.left && tray.right < center.left,
+                  "horizontal Dock keeps running apps and system controls on a single row");
+        else Check(a.left == b.left && b.left == tray.left && tray.left == center.left, "side edge keeps one column");
     }
+    // Reproduce four running icons with no pinned apps, plus the two
+    // system controls. Adding or removing a section never changes row count.
+    const std::vector<Item> onlyRunning{
+        {Kind::Running,"D:/fixture/a.exe","A",true},{Kind::Running,"D:/fixture/b.exe","B",true},
+        {Kind::Running,"D:/fixture/c.exe","C",true},{Kind::Running,"D:/fixture/d.exe","D",true},
+        {Kind::Separator},{Kind::NotificationArea},{Kind::SystemTray}};
+    Check(dock.Show(onlyRunning,look),"running-only Dock");
+    Pump(420);
+    const auto firstBounds=dock.IconBounds(0);
+    for(const std::size_t i:{1u,2u,3u,5u,6u}){
+        const auto item=dock.IconBounds(i);
+        Check(item.top==firstBounds.top&&item.left>firstBounds.right,"apps, tray and control center are aligned");
+    }
+    const auto host=dock.Handle(), barWindow=dock.BarHandle();
+    const auto frozen=dock.IconLayerBitmap().pixels;
+    const auto savedPlan=window_layer::renderPlan;
+    window_layer::Context state;
+    window_layer::contextReader=[&]{return state;};
+    window_layer::Start();
+    window_layer::renderPlan.active=true;
+    window_layer::renderPlan.all=true;
+    window_layer::Update(state);
+    SendMessageW(host,window_layer::ContentVisibilityMessage(),0,0);
+    const auto control=IconAt(dock,6);
+    clicked=DockWindow::None;
+    SendMessageW(host,WM_LBUTTONDOWN,MK_LBUTTON,control);
+    SendMessageW(host,WM_LBUTTONUP,0,control);
+    Check(clicked==6&&!dock.Animating(),"paused Dock still dispatches clicks without continuous animation");
+    Check(dock.Show(rows,look)&&dock.Paint()&&window_layer::RenderPaused(host)&&IsWindowVisible(host),
+          "soft pause keeps the visible Dock");
+    Check(!dock.Animating()&&dock.Handle()==host&&dock.BarHandle()==barWindow&&!frozen.empty()&&
+        dock.IconLayerBitmap().pixels==frozen,"pause retains Dock pixels and both HWNDs");
+    window_layer::renderPlan=savedPlan;
+    window_layer::Update(state);
+    SendMessageW(host,window_layer::ContentVisibilityMessage(),0,0);
+    Pump(500);
+    Check(dock.Handle()==host&&dock.BarHandle()==barWindow&&dock.IconLayerBitmap().pixels!=frozen&&
+          dock.IconBounds(9).right>dock.IconBounds(8).right,"resume consumes latest snapshot on retained layers");
+    window_layer::renderPlan.active=true;window_layer::renderPlan.all=true;
+    window_layer::Update(state);
+    SendMessageW(host,window_layer::ContentVisibilityMessage(),0,0);
+    const auto oldIcon=IconAt(dock,2);
+    Check(dock.Show(onlyRunning,look),"queue replacement of the clicked program");
+    clicked=DockWindow::None;
+    SendMessageW(host,WM_LBUTTONDOWN,MK_LBUTTON,oldIcon);
+    SendMessageW(host,WM_LBUTTONUP,0,oldIcon);
+    Check(clicked==DockWindow::None,"a stale paused icon cannot launch a different application");
+    window_layer::renderPlan=savedPlan;
+    window_layer::Stop();window_layer::contextReader={};
+    SendMessageW(host,window_layer::ContentVisibilityMessage(),0,0);
+    Check(dock.Show(rows,look),"restore all sections after click tests");
+    Pump(450);
     for (std::size_t i : {2u, 0u, 1u, 5u, 8u, 9u}) {
         clicked = DockWindow::None;
         const auto point = IconAt(dock, i);
@@ -370,7 +425,7 @@ void DockRows() {
     Check(dock.Show(pins, look), "hide empty running row");
     Pump(500);
     const auto compact = dock.ScreenBounds();
-    Check(compact.bottom == expanded.bottom && compact.top > expanded.top &&
+    Check(compact.bottom == expanded.bottom && compact.top == expanded.top && compact.right-compact.left < expanded.right-expanded.left &&
           dock.IconBounds(2).right < dock.IconBounds(0).left, "pins remain at bottom with no running entries");
     for (const RECT display : {RECT{0,0,1920,1080}, RECT{0,0,1366,768}}) {
         look.monitor = DisplayMonitor{L"Fixture", display, display, true};
@@ -384,8 +439,9 @@ void DockRows() {
         const auto bar = dock.ScreenBounds();
         Check(bar.left >= 0 && bar.right <= display.right && dock.IconBounds(2).left >= bar.left &&
               dock.IconBounds(many.size() - 1).right <= bar.right, "hover wave stays inside work area");
-        Check(dock.ScaleOf(16) > 1.1f && dock.IconBounds(31).bottom < dock.IconBounds(16).top &&
-              dock.ScaleOf(31) == 1.f, "magnified lower row leaves running icons unobstructed");
+        Check(dock.ScaleOf(16) > 1.1f && dock.IconBounds(31).top == dock.IconBounds(2).top &&
+              dock.ScaleOf(31) == 1.f && dock.IconBounds(31).right < dock.IconBounds(many.size()-1).left,
+              "hover stays local and far running icons share the pinned baseline");
         SendMessageW(dock.Handle(), WM_MOUSELEAVE, 0, 0);
         Pump(500);
     }
@@ -400,9 +456,11 @@ int main(int argc, char** argv) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     if (argc == 2 && std::string_view(argv[1]) == "--rows-scenario") {
+        BOOL active=TRUE;DWORD bytes=0;
+        if(!GetUserObjectInformationW(GetThreadDesktop(GetCurrentThreadId()),UOI_IO,&active,sizeof(active),&bytes)||active) return 2;
         DockRows();
         CoUninitialize();
-        if (!failures) std::cout << "PASS two-row layout, edge modes, clicks, network, tray and 28 pins\n";
+        if (!failures) std::cout << "PASS single-row layout, edge modes, clicks, network, tray and 28 pins\n";
         return failures ? 1 : 0;
     }
     {   // The Recycle Bin shortcut accepts dropped files; other shortcuts do not.
@@ -422,8 +480,8 @@ int main(int argc, char** argv) {
                                   {Kind::Pinned, "C:\\Apps\\c.exe", "C", false, 2}, {Kind::Separator, {}, {}, false},
                                   {Kind::Running, "C:\\Apps\\d.exe", "D", true}};
     // Pure layout.
-    Check(std::abs(DockWindow::Width(items) - (2 * DockWindow::Padding + 5 * DockWindow::IconSize + 4 * DockWindow::Gap)) < .01f,
-          "width covers the longer row");
+    Check(std::abs(DockWindow::Width(items) - (2 * DockWindow::Padding + 6 * DockWindow::IconSize + 1 + 6 * DockWindow::Gap)) < .01f,
+          "width contains all six icons and the separator");
     const auto third = DockWindow::Slot(items, 2);
     Check(DockWindow::Hit(items, third.x + 5, third.y + 5) == 2, "icon hit");
     Check(DockWindow::Hit(items, DockWindow::Slot(items, 5).x, 30) != 5, "separator is not clickable");

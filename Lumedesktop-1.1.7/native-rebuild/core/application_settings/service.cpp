@@ -62,7 +62,8 @@ bool Service::ExecutePage(const ui::ApplicationSettingsPageCommand& c) {
     auto request=Page(c.action);
     const auto route=lens_settings_route(request.action);
     if (route!=Route::Queue && route!=Route::Game) return false;
-    request.number=c.action==Action::RemoveGame ? static_cast<int>(c.gameIndex) : c.scalePercent;
+    request.number=(c.action==Action::RemoveGame || c.action==Action::GameBehavior) ? static_cast<int>(c.gameIndex) : c.scalePercent;
+    request.gameBehavior=Text(c.gameBehavior);
     request.flag=c.flag;
     request.language=Text(c.language);
     request.theme=Text(c.uiTheme);

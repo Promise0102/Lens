@@ -21,9 +21,15 @@ inline constexpr char ManifestUrl[] = "https://lumedesktop.com/updates.json";
 struct Preferences {
     std::string language = "zh-CN";
     struct PerformanceSettings {
-        std::string fullscreenBehavior = "pause";
         std::string focusBehavior = "ignore";
+        std::string maximizedBehavior = "monitor";
+        std::string fullscreenBehavior = "monitor";
+        std::string audioBehavior = "ignore";
+        std::string displayOffBehavior = "pause";
         std::string batteryBehavior = "ignore";
+
+        // Only the disabled wallpaper adapter still consumes these defaults.
+        // Neither the v7 file nor the desktop rendering protocol exposes them.
         std::string powerSaverBehavior = "ignore";
         std::string remoteDesktopBehavior = "pause";
         bool restartAfterLockScreen = false;
@@ -32,6 +38,8 @@ struct Preferences {
 
         bool operator==(const PerformanceSettings& other) const noexcept {
             return fullscreenBehavior == other.fullscreenBehavior &&
+                maximizedBehavior == other.maximizedBehavior && audioBehavior == other.audioBehavior &&
+                displayOffBehavior == other.displayOffBehavior &&
                 focusBehavior == other.focusBehavior && batteryBehavior == other.batteryBehavior &&
                 powerSaverBehavior == other.powerSaverBehavior &&
                 remoteDesktopBehavior == other.remoteDesktopBehavior &&
@@ -54,6 +62,7 @@ struct Preferences {
     std::string uiTheme = "dark-violet";
     bool updateReminders = false;
     PerformanceSettings performanceSettings;
+    std::vector<std::string> gameBehaviors;
 };
 bool IsValidPerformanceSettings(const Preferences::PerformanceSettings& settings) noexcept;
 enum class ReadStatus { Missing, Loaded, Failed };
@@ -156,7 +165,7 @@ public:
                     if constexpr (std::is_convertible_v<LegacyApply&, bool>) {
                         if (!legacy) return false;
                     }
-                    return legacy(settings.fullscreenBehavior == "pause");
+                    return legacy(settings.fullscreenBehavior != "ignore");
                 }), cancellation, restoreStartup) {}
     ~Service();
     Service(const Service&) = delete;

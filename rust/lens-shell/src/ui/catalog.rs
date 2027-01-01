@@ -71,15 +71,6 @@ pub(crate) const CARDS: &[Card] = &[
         caption: ["分类整理快捷方式和文件", "Group shortcuts and files"],
     },
     Card {
-        id: "middleClose",
-        title: ["中键关闭窗口", "Middle-click to close"],
-        description: [
-            "中键点击任务栏或 Dock 图标，关闭对应窗口",
-            "Middle-click a taskbar or Dock icon to close its window.",
-        ],
-        caption: ["中键点击任务栏或 Dock 图标", "On taskbar or Dock icons"],
-    },
-    Card {
         id: "mifi",
         title: ["WiFi 小窗", "WiFi mini window"],
         description: [
@@ -160,6 +151,9 @@ pub(crate) fn module(item: &Card) -> Value {
         } else {
             format!("{id}-toggle")
         });
+    }
+    if id == "dock" {
+        card["aliases"] = json!(["中键关闭窗口", "中鍵關閉視窗", "middle-click to close", "middle click", "滚轮键"]);
     }
     if id == "clipboard" {
         card["aliases"] = json!([

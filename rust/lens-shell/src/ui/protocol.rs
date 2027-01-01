@@ -107,6 +107,8 @@ fn scope(message: &str) -> Option<Id> {
         "home-backdrop-state" => Some("homeBackdrop"),
         "app-settings-state" => Some("applicationSettings"),
         "system-glass-state" => Some("systemGlass"),
+        // The command belongs to Dock interactions but has its own service.
+        "middleClose-state" => Some("middleClose"),
         "music-desktop-state" => Some("music"),
         other => page_id(other.strip_suffix("-state")?),
     }
@@ -155,14 +157,7 @@ impl Ui {
             // Keep group totals only. Do not retain PID, executable or process trees.
             if snapshot["schemaVersion"] == 1 && self.pending.remove("resources").is_some() {
                 let mut totals = json!({});
-                for key in [
-                    "shell",
-                    "webview",
-                    "music",
-                    "wallpaper",
-                    "nonWallpaper",
-                    "gpu",
-                ] {
+                for key in ["shell", "webview", "music", "nonWallpaper", "gpu"] {
                     let group = &snapshot[key];
                     if let Some(coverage @ ("complete" | "partial" | "unavailable")) =
                         group["coverage"].as_str()
@@ -418,6 +413,11 @@ impl Ui {
         self.transfer_snapshot(name, snapshot, &data);
         let previous = self.state(name);
         let changed = match name {
+            "applicationSettings" if matches!(self.point.tab, "performance" | "appRules") => {
+                previous["gamePrograms"] != data["gamePrograms"]
+                    || previous["gameBehaviors"] != data["gameBehaviors"]
+                    || previous["performanceSettings"] != data["performanceSettings"]
+            }
             "organizer" => ["selectedCollectionId", "collections", "title", "enabled"]
                 .iter()
                 .any(|k| previous[*k] != data[*k]),
@@ -520,27 +520,19 @@ impl Ui {
                 out["material"] = json!(material);
                 out
             }
-            ("applicationSettings", field)
-                if [
-                    "fullscreenBehavior",
-                    "focusBehavior",
-                    "batteryBehavior",
-                    "powerSaverBehavior",
-                    "remoteDesktopBehavior",
-                    "restartAfterLockScreen",
-                    "displayPausePolicy",
-                    "algorithm",
-                ]
-                .contains(&field) =>
-            {
-                let mut settings = self.state(scope)["performanceSettings"].clone();
-                if settings.get(field).is_none() {
-                    return None;
-                }
-                settings[field] = value;
-                scoped("app-settings", "performanceSettings", settings)
+            ("applicationSettings", field) if render_rules::is_key(field) => {
+                self.render_command(field, value)?
             }
-            ("applicationSettings", _) => scoped("app-settings", key, value),
+            (
+                "applicationSettings",
+                "chooseDataDirectory"
+                | "language"
+                | "uiTheme"
+                | "autostart"
+                | "interfaceScale"
+                | "previewInterfaceScale",
+            ) => scoped("app-settings", key, value),
+            ("applicationSettings", _) => return None,
             ("lyricOverlay" | "island-notifications" | "island-tools", _) => {
                 if value.is_null() {
                     scoped(scope, key, value)
@@ -638,6 +630,9 @@ impl Ui {
             (board::SCOPE, "detail" | "list") => true,
             (board::SCOPE, _) => self.board_writable(),
             ("applicationSettings", "resources") => !self.pending.contains_key("resources"),
+            ("applicationSettings", field) if render_rules::is_key(field) => {
+                self.render_allowed(field)
+            }
             ("organizer", "create") => self.collection_allowed(Prompt::Create),
             ("dock", "summonShortcut" | "record") => self.shortcut_available(),
             ("moments", "add") => data["items"].as_array().is_none_or(|v| v.len() < 60),
@@ -903,5 +898,6 @@ pub(crate) fn fixture(ui: &mut Ui) {
     ui.apply_snapshot(&dock);
     ui.apply_snapshot(&json!({"version":1,"type":"home-backdrop-state","transparency":100,"material":"liquid-glass"}));
     ui.apply_snapshot(&json!({"version":1,"type":"app-settings-state","language":"zh-CN","uiTheme":"dark-violet","autostart":true,"interfaceScale":75,"dataDirectory":"D:\\Codex\\Fixture",
-        "performanceSettings":{"fullscreenBehavior":"pause","focusBehavior":"ignore","batteryBehavior":"ignore","powerSaverBehavior":"ignore","remoteDesktopBehavior":"pause","restartAfterLockScreen":false,"displayPausePolicy":"per-display","algorithm":"grid"}}));
+        "gamePrograms":[],"gameBehaviors":[],
+        "performanceSettings":{"focusBehavior":"ignore","maximizedBehavior":"monitor","fullscreenBehavior":"monitor","audioBehavior":"ignore","displayOffBehavior":"pause","batteryBehavior":"ignore"}}));
 }

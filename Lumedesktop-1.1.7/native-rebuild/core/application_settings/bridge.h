@@ -15,17 +15,21 @@ using platform::windows::widget_paint::To;
 
 // Borrowed descriptors. Never pass an STL object across the ABI by value.
 struct Perf {
-    Str behaviors[5], policy, algorithm;
-    bool restart;
+    Str behaviors[6];
     Preferences::PerformanceSettings Copy() const {
-        return {behaviors[0].Copy(), behaviors[1].Copy(), behaviors[2].Copy(),
-                behaviors[3].Copy(), behaviors[4].Copy(), restart, policy.Copy(), algorithm.Copy()};
+        Preferences::PerformanceSettings result;
+        result.focusBehavior = behaviors[0].Copy();
+        result.maximizedBehavior = behaviors[1].Copy();
+        result.fullscreenBehavior = behaviors[2].Copy();
+        result.audioBehavior = behaviors[3].Copy();
+        result.displayOffBehavior = behaviors[4].Copy();
+        result.batteryBehavior = behaviors[5].Copy();
+        return result;
     }
 };
 inline Perf View(const Preferences::PerformanceSettings& p) {
-    return {{Text(p.fullscreenBehavior), Text(p.focusBehavior), Text(p.batteryBehavior),
-             Text(p.powerSaverBehavior), Text(p.remoteDesktopBehavior)},
-            Text(p.displayPausePolicy), Text(p.algorithm), p.restartAfterLockScreen};
+    return {{Text(p.focusBehavior), Text(p.maximizedBehavior), Text(p.fullscreenBehavior),
+             Text(p.audioBehavior), Text(p.displayOffBehavior), Text(p.batteryBehavior)}};
 }
 struct List { const Str* data; std::size_t size; };
 inline List Paths(const std::vector<std::string>& paths, std::vector<Str>& spans) {
@@ -35,19 +39,27 @@ inline List Paths(const std::vector<std::string>& paths, std::vector<Str>& spans
 }
 struct Prefs {
     Str language, theme, directory;
-    List games;
+    List games, gameBehaviors;
     Perf performance;
     int scale;
     bool balanced, autostart, reminders;
     Preferences Copy() const {
         Preferences result{language.Copy(), balanced, autostart, directory.Copy(), scale, {},
-                           theme.Copy(), reminders, performance.Copy()};
+                           theme.Copy(), reminders, performance.Copy(), {}};
         for (std::size_t i = 0; i < games.size; ++i) result.gamePrograms.push_back(games.data[i].Copy());
+        for (std::size_t i = 0; i < gameBehaviors.size; ++i) result.gameBehaviors.push_back(gameBehaviors.data[i].Copy());
         return result;
     }
 };
+static_assert(sizeof(void*) != 8 || (sizeof(Perf) == 96 && sizeof(Prefs) == 184), "settings ABI must match lens-core");
 inline Prefs View(const Preferences& p, std::vector<Str>& spans) {
-    return {Text(p.language), Text(p.uiTheme), Text(p.wallpaperDirectory), Paths(p.gamePrograms,spans),
+    // Both descriptors borrow the same backing vector until the Rust call returns.
+    spans.clear();
+    spans.reserve(p.gamePrograms.size() + p.gameBehaviors.size());
+    const auto games = Paths(p.gamePrograms,spans);
+    for (const auto& action : p.gameBehaviors) spans.push_back(Text(action));
+    const List actions{p.gameBehaviors.empty() ? nullptr : spans.data() + games.size, p.gameBehaviors.size()};
+    return {Text(p.language), Text(p.uiTheme), Text(p.wallpaperDirectory), games, actions,
             View(p.performanceSettings), p.interfaceScale, p.balancedMode, p.autostart, p.updateReminders};
 }
 struct Progress {
@@ -92,6 +104,7 @@ struct Request {
     Str language{}, theme{}, directory{};
     Perf performance{};
     List games{};
+    Str gameBehavior{};
     Progress update{};
     Str error{};
 };

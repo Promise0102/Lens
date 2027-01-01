@@ -512,6 +512,8 @@ public:
         current_ = this;
         window_layer::applicationCeiling=[] { return ApplicationCeiling(Host()); };
         window_layer::desktopForeground=[] { return DesktopForeground(Host()); };
+        displayPower_=RegisterPowerSettingNotification(window_,&GUID_CONSOLE_DISPLAY_STATE,DEVICE_NOTIFY_WINDOW_HANDLE);
+        sourcePower_=RegisterPowerSettingNotification(window_,&GUID_ACDC_POWER_SOURCE,DEVICE_NOTIFY_WINDOW_HANDLE);
         window_layer::Start(protectFullscreen);
         SetTimer(window_, PolicyTimer, 250, nullptr);
         Hook();
@@ -526,6 +528,8 @@ public:
         return true;
     }
     void Stop() {
+        if(displayPower_){UnregisterPowerSettingNotification(displayPower_); displayPower_=nullptr;}
+        if(sourcePower_){UnregisterPowerSettingNotification(sourcePower_); sourcePower_=nullptr;}
         if (current_ == this) {
             window_layer::Stop();
             desktopPlacementAnchor.Reset();
@@ -627,6 +631,17 @@ private:
             SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
         }
         if (!self) return DefWindowProcW(window, message, w, l);
+        if(message==WM_POWERBROADCAST){
+            if(w==PBT_POWERSETTINGCHANGE && l) {
+                const auto* setting=reinterpret_cast<const POWERBROADCAST_SETTING*>(l);
+                if(setting->DataLength==sizeof(DWORD) && IsEqualGUID(setting->PowerSetting,GUID_CONSOLE_DISPLAY_STATE))
+                    window_layer::displayAsleep=setting->Data[0]==0; // dimmed != asleep
+            }else if(w==PBT_APMRESUMEAUTOMATIC || w==PBT_APMRESUMESUSPEND) {
+                window_layer::displayAsleep=false;
+            }
+            if(!self->policyPending_)self->policyPending_=PostMessageW(window,PolicyMessage,0,0)!=FALSE;
+            return TRUE;
+        }
         if (message == PolicyMessage || (message == WM_TIMER && w == PolicyTimer)) {
             self->policyPending_=false;
             window_layer::Refresh();
@@ -666,6 +681,7 @@ private:
     UINT taskbarCreated_ = 0;
     unsigned sweeps_ = 0;
     ULONGLONG nextGameMove_ = 0;
+    HPOWERNOTIFY displayPower_ = nullptr, sourcePower_ = nullptr;
     bool policyPending_ = false, slowPolicy_ = false;
 };
 }  // namespace lume::platform::windows::desktop_level

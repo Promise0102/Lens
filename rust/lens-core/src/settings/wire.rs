@@ -9,44 +9,38 @@ use super::{
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Perf {
-    behaviors: [Str; 5],
-    policy: Str,
-    algorithm: Str,
-    restart: bool,
+    behaviors: [Str; 6],
 }
 impl Perf {
     fn view(p: &Performance) -> Self {
         Self {
             behaviors: [
-                &p.fullscreen_behavior,
                 &p.focus_behavior,
+                &p.maximized_behavior,
+                &p.fullscreen_behavior,
+                &p.audio_behavior,
+                &p.display_off_behavior,
                 &p.battery_behavior,
-                &p.power_saver_behavior,
-                &p.remote_desktop_behavior,
             ]
             .map(|s| Str::new(s)),
-            policy: Str::new(&p.display_pause_policy),
-            algorithm: Str::new(&p.algorithm),
-            restart: p.restart_after_lock_screen,
         }
     }
     fn copy(&self) -> Performance {
         let [
-            fullscreen_behavior,
             focus_behavior,
+            maximized_behavior,
+            fullscreen_behavior,
+            audio_behavior,
+            display_off_behavior,
             battery_behavior,
-            power_saver_behavior,
-            remote_desktop_behavior,
         ] = self.behaviors.map(|s| s.owned().unwrap_or_default());
         Performance {
-            fullscreen_behavior,
             focus_behavior,
+            maximized_behavior,
+            fullscreen_behavior,
+            audio_behavior,
+            display_off_behavior,
             battery_behavior,
-            power_saver_behavior,
-            remote_desktop_behavior,
-            display_pause_policy: self.policy.owned().unwrap_or_default(),
-            algorithm: self.algorithm.owned().unwrap_or_default(),
-            restart_after_lock_screen: self.restart,
         }
     }
 }
@@ -77,6 +71,7 @@ struct Prefs {
     theme: Str,
     directory: Str,
     games: List,
+    game_behaviors: List,
     performance: Perf,
     scale: i32,
     balanced: bool,
@@ -90,6 +85,7 @@ impl Prefs {
             ui_theme: self.theme.owned()?,
             wallpaper_directory: self.directory.owned()?,
             game_programs: self.games.copy()?,
+            game_behaviors: self.game_behaviors.copy()?,
             performance_settings: self.performance.copy(),
             interface_scale: self.scale,
             balanced_mode: self.balanced,
@@ -98,6 +94,8 @@ impl Prefs {
         })
     }
 }
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<Perf>() == 96 && size_of::<Prefs>() == 184);
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Progress {
@@ -126,6 +124,7 @@ type Output = extern "C" fn(Ptr, &State) -> bool;
 fn send(s: &Snapshot, ctx: Ptr, callback: Output) -> bool {
     let p = &s.preferences;
     let games: Vec<_> = p.game_programs.iter().map(|s| Str::new(s)).collect();
+    let game_behaviors: Vec<_> = p.game_behaviors.iter().map(|s| Str::new(s)).collect();
     let preferences = Prefs {
         language: Str::new(&p.language),
         theme: Str::new(&p.ui_theme),
@@ -133,6 +132,10 @@ fn send(s: &Snapshot, ctx: Ptr, callback: Output) -> bool {
         games: List {
             data: games.as_ptr(),
             size: games.len(),
+        },
+        game_behaviors: List {
+            data: game_behaviors.as_ptr(),
+            size: game_behaviors.len(),
         },
         performance: Perf::view(&p.performance_settings),
         scale: p.interface_scale,
@@ -249,6 +252,7 @@ struct Request {
     directory: Str,
     performance: Perf,
     games: List,
+    game_behavior: Str,
     update: Progress,
     error: Str,
 }
@@ -265,7 +269,7 @@ unsafe extern "C" fn lens_settings_drop(service: *mut Service) {
         }
     }
 }
-// 0..16 mirror ApplicationSettingsAction. Negative operations are internal
+// 0..17 mirror ApplicationSettingsAction. Negative operations are internal
 // service calls only; a page may only queue actions accepted by route().
 #[unsafe(no_mangle)]
 extern "C" fn lens_settings_execute(
@@ -324,6 +328,13 @@ extern "C" fn lens_settings_execute(
             Change::AddGame(r.directory.owned().unwrap_or_default()),
         ),
         16 => change(service, Change::RemoveGame(r.number as usize)),
+        17 => change(
+            service,
+            Change::GameBehavior(
+                r.number as usize,
+                r.game_behavior.owned().unwrap_or_default(),
+            ),
+        ),
         _ => false,
     };
     send(&service.state, ctx, callback) && ok
@@ -341,7 +352,7 @@ pub(super) enum Route {
 pub(super) extern "C" fn lens_settings_route(action: i32) -> Route {
     match action {
         0 => Route::Snapshot,
-        1 | 2 | 4 | 5 | 13 | 16 => Route::Queue,
+        1 | 2 | 4 | 5 | 13 | 16 | 17 => Route::Queue,
         12 => Route::DataFolder,
         15 => Route::Game,
         _ => Route::Ignore,

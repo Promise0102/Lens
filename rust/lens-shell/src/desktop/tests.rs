@@ -343,11 +343,11 @@ fn game_and_visibility_suspend_refresh_without_acknowledging_hidden_state() {
             DrainLink,
             SetIdle,
             MusicTimer,
-            DropSources,
             Covered,
             DrainMaterial
         ]
     );
+    assert!(!f.actions().contains(&DropSources));
     assert!(f.commands.borrow().contains(&(DrainLink, 0)));
     f.commands.borrow_mut().clear();
     s.game(false, false);

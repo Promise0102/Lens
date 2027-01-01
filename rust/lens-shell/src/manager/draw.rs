@@ -235,6 +235,38 @@ fn path(rect: RectF, r: f32) -> *mut GpPath {
     shape
 }
 
+// A textured antialiased path preserves coverage at fractional DPI. A
+// rectangular image followed by a GDI+ clip leaves jagged corner pixels.
+fn rounded_image(g: *mut GpGraphics, image: *mut GpImage, rect: RectF, radius: f32) {
+    let shape = path(rect, radius);
+    if shape.is_null() {
+        return;
+    }
+    let mut texture = null_mut();
+    let (mut width, mut height) = (0, 0);
+    unsafe {
+        if GdipGetImageWidth(image, &mut width) == Ok
+            && GdipGetImageHeight(image, &mut height) == Ok
+            && width > 0
+            && height > 0
+            && GdipCreateTexture(image, WrapModeTileFlipXY, &mut texture) == Ok
+        {
+            if GdipTranslateTextureTransform(texture, rect.X, rect.Y, MatrixOrderPrepend) == Ok
+                && GdipScaleTextureTransform(
+                    texture,
+                    rect.Width / width as f32,
+                    rect.Height / height as f32,
+                    MatrixOrderPrepend,
+                ) == Ok
+            {
+                GdipFillPath(g, texture.cast(), shape);
+            }
+            GdipDeleteBrush(texture.cast());
+        }
+        GdipDeletePath(shape);
+    }
+}
+
 fn stroke(color: u32, width: f32, draw: impl FnOnce(*mut GpPen)) {
     let mut pen = null_mut();
     unsafe {
@@ -488,6 +520,7 @@ impl Renderer {
                         w,
                         h,
                         ref path,
+                        radius,
                         reflection,
                     } => {
                         let image = *self.images.entry(path.clone()).or_insert_with(|| {
@@ -501,7 +534,21 @@ impl Renderer {
                             image
                         });
                         if !image.is_null() {
-                            GdipDrawImageRect(g, image, x, y, w, h);
+                            if radius > 0. {
+                                rounded_image(
+                                    g,
+                                    image,
+                                    RectF {
+                                        X: x,
+                                        Y: y,
+                                        Width: w,
+                                        Height: h,
+                                    },
+                                    radius,
+                                );
+                            } else {
+                                GdipDrawImageRect(g, image, x, y, w, h);
+                            }
                             if let Some((ratio, opacity)) =
                                 reflection.filter(|(r, a)| *r > 0. && *a > 0.)
                             {

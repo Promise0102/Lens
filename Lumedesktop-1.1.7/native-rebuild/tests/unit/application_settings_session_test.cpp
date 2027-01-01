@@ -50,6 +50,39 @@ template<class Predicate> bool Pump(Predicate done) {
     return true;
 }
 nlohmann::json Json(const std::wstring& text) { return nlohmann::json::parse(text); }
+void VerifyApplicationRules() {
+    auto file=std::make_shared<File>();
+    auto startup=std::make_shared<Startup>();
+    const auto owner=GetCurrentThreadId();
+    ApplicationSettingsOptions options;
+    options.verification=true;
+    options.testPorts={file,startup,L"C:/Lens/Lens.exe"};
+    std::string path;
+    options.testPorts.chooseApplication=[&]{
+        Check(GetCurrentThreadId()==owner,"application picker stays on UI thread");
+        return path;
+    };
+    ApplicationSettingsSession session(GetModuleHandleW(nullptr),options,{},[](bool){return true;});
+    auto submit=[&](const lume::ui::ApplicationSettingsPageCommand& command){
+        Check(session.HandlePage(command).has_value() && Pump([&]{return !session.HasWork();}),"rule change completes");
+    };
+    submit({ApplicationSettingsAction::ChooseGame});
+    Check(session.Preferences().gamePrograms.empty(),"cancel does not add a rule");
+    path="C:/Apps/示例.exe";
+    submit({ApplicationSettingsAction::ChooseGame});
+    auto snapshot=Json(session.State());
+    Check(snapshot.at("gamePrograms").at(0)==path && snapshot.at("gameBehaviors").at(0)=="pause","new application uses pause");
+    lume::ui::ApplicationSettingsPageCommand edit;
+    edit.action=ApplicationSettingsAction::GameBehavior;
+    edit.gameIndex=0;edit.gameBehavior="monitor";submit(edit);
+    Check(DecodePreferences(file->value.bytes).preferences.gameBehaviors==std::vector<std::string>{"monitor"},"selected behavior persisted");
+    file->fail=true;
+    edit.gameBehavior="ignore";submit(edit);
+    Check(session.Preferences().gameBehaviors==std::vector<std::string>{"monitor"},"failed edit keeps confirmed rule");
+    file->fail=false;
+    submit({ApplicationSettingsAction::RemoveGame});
+    Check(session.Preferences().gamePrograms.empty() && session.Preferences().gameBehaviors.empty(),"remove path and rule together");
+}
 void VerifyDataDirectoryChoice() {
     const auto owner = GetCurrentThreadId();
     const std::string active = "C:\\Lume\\Data", target = "D:\\我的数据";
@@ -183,7 +216,7 @@ void VerifyRuntimeErrorAtPageBoundary() {
         return true;
     });
     Check(session.HandlePage(Performance(false)).has_value() &&
-          Pump([&] { return !session.HasWork(); }) && !runtime && session.PerformanceSettings().fullscreenBehavior == "pause" &&
+          Pump([&] { return !session.HasWork(); }) && !runtime && session.PerformanceSettings().fullscreenBehavior == "monitor" &&
           Json(session.State()).at("error") == "performance-rollback", "page fixture has a real no-effect rollback failure");
     file->fail = false;
     expectMismatch = true;
@@ -239,7 +272,7 @@ void VerifyPreferenceSaveOnExit() {
         Check(saved.error.empty() && notifications == 0, "exit save commits without late UI notifications");
         Check(action != ApplicationSettingsAction::Language || saved.preferences.language == "en",
               "language accepted before exit survives restart");
-        Check(action != ApplicationSettingsAction::PerformanceSettings || saved.preferences.performanceSettings.fullscreenBehavior == "pause",
+        Check(action != ApplicationSettingsAction::PerformanceSettings || saved.preferences.performanceSettings.fullscreenBehavior == "monitor",
               "in-flight balanced change survives restart");
         Check(action != ApplicationSettingsAction::Autostart || !saved.preferences.autostart,
               "unchecked autostart accepted before exit survives restart");
@@ -261,6 +294,7 @@ int main(int argc, char** argv) {
         std::cout << "application settings data directory session passed\n";
         return 0;
     }
+    VerifyApplicationRules();
     VerifyPreferenceSaveOnExit();
     VerifyDefaultAutostartBoundary();
     VerifyRuntimeErrorAtPageBoundary();

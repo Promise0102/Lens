@@ -174,7 +174,7 @@ target_compile_definitions(lume-today-todo-session PRIVATE UNICODE _UNICODE WIN3
 target_link_libraries(lume-today-todo-session PUBLIC lume-native-calendar lume-widget-window lume-platform-windows)
 lume_enable_native_warnings(lume-today-todo-session)
 
-add_library(lume-desktop-application STATIC apps/shell/desktop_application.cpp apps/shell/glass_settings_session.cpp apps/shell/diagnostic_operations.cpp apps/shell/island_adapter.cpp apps/shell/music_session.cpp apps/shell/local_music_background.cpp platform/windows/application_tray.cpp
+add_library(lume-desktop-application STATIC apps/shell/desktop_application.cpp apps/shell/render_audio.cpp apps/shell/glass_settings_session.cpp apps/shell/diagnostic_operations.cpp apps/shell/island_adapter.cpp apps/shell/music_session.cpp apps/shell/local_music_background.cpp platform/windows/application_tray.cpp
   platform/windows/music_system_fonts.cpp apps/shell/music_font_asset_session.cpp)
 target_sources(lume-desktop-application PRIVATE apps/shell/mifi_session.cpp apps/shell/mifi_feed.cpp apps/shell/control_center_appearance.cpp)
 target_link_libraries(lume-desktop-application PRIVATE lume-widget-window advapi32)

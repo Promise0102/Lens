@@ -62,7 +62,11 @@ fn order(
         let before = if let Some(&target) = section.get(slot) {
             result.iter().position(|&i| i == target)
         } else {
-            result.iter().position(|&i| items[i].kind == 4)
+            // A Dock with no pins may have only the trailing system divider.
+            // Place the first new pin ahead of the running section in this case.
+            result
+                .iter()
+                .position(|&i| matches!(items[i].kind, 3 | 4 | 6 | 7 | 9))
         };
         result.insert(before.unwrap_or(result.len()), dragged);
     } else {
@@ -177,10 +181,12 @@ pub unsafe extern "C" fn lens_dock_pinning(
     if stacked {
         return y >= 72. + 88.;
     }
+    // Only the leading edge of the running section begins pinning. A
+    // separator after running apps belongs to the tray, not the pin area.
     tiles
         .slice()
         .iter()
-        .position(|t| t.kind == 4)
+        .position(|t| matches!(t.kind, 3 | 4 | 6))
         .and_then(|i| slots.slice().get(i))
         .is_some_and(|s| x < left + s.x)
 }
@@ -213,6 +219,65 @@ pub unsafe extern "C" fn lens_dock_changed(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn trailing_separator_is_not_a_pinning_boundary() {
+        let kinds = [3, 3, 3, 3, 4, 9, 7];
+        let tiles = kinds.map(|kind| Tile {
+            kind,
+            scale: 1.,
+            rank: 0,
+        });
+        let order_ids = [0, 1, 2, 3, 4, 5, 6];
+        let mut slots = [Rect::default(); 7];
+        let bar = super::super::layout::arrange(
+            &tiles, &order_ids, &mut slots, 10., true, ABSENT, ABSENT, 0, 0.,
+        );
+        let input = View {
+            data: tiles.as_ptr(),
+            len: tiles.len(),
+        };
+        let positions = View {
+            data: slots.as_ptr(),
+            len: slots.len(),
+        };
+        // SAFETY: both lists point to live same-sized snapshots.
+        unsafe {
+            assert!(!lens_dock_pinning(
+                input,
+                positions,
+                bar.stacked,
+                0.,
+                slots[2].x,
+                50.
+            ));
+            assert!(lens_dock_pinning(
+                input,
+                positions,
+                bar.stacked,
+                0.,
+                slots[0].x - 1.,
+                50.
+            ));
+        }
+        let items: Vec<_> = kinds
+            .into_iter()
+            .enumerate()
+            .map(|(i, kind)| Item {
+                kind,
+                index: i,
+                rank: i,
+                name: Text {
+                    data: std::ptr::null(),
+                    len: 0,
+                },
+            })
+            .collect();
+        assert_eq!(order(&items, &order_ids, 2, 0, true), [2, 0, 1, 3, 4, 5, 6]);
+        assert_eq!(
+            order(&items, &order_ids, 2, 1, false),
+            [0, 2, 1, 3, 4, 5, 6]
+        );
+    }
     #[test]
     fn custom_network_pin_and_running_drag_preserve_model_indices() {
         let name = "切换网络".as_bytes();

@@ -15,6 +15,8 @@
 #include "apps/shell/countdown_session.h"
 #include "apps/shell/moments_session.h"
 #include "apps/shell/balanced_game_policy.h"
+#include "apps/shell/render_rules.h"
+#include "apps/shell/render_audio.h"
 #include "apps/shell/spectrum_session.h"
 #include "apps/shell/resource_snapshot.h"
 #include "apps/shell/almanac_session.h"
@@ -1239,13 +1241,30 @@ struct DesktopApplication::State {
         if(options.verification&&observer)observer(message);
     }
     void SetGamePreferences(const application_settings::Preferences& prefs) {
-        window_layer::pauseFullscreen=prefs.performanceSettings.fullscreenBehavior=="pause";
-        gamePolicy.Configure(window_layer::pauseFullscreen,prefs.gamePrograms);
+        gamePolicy.Configure(prefs);
+        environment.Configure(prefs.performanceSettings);
+        audioActivity.Enable(!options.verification && environment.audio!=game::Scope::Keep);
         window_layer::Refresh();
     }
     bool ObserveGame(const window_layer::Context& state) {
         if(View().exiting)return false;
-        const bool idle=gamePolicy.Observe(state,GetTickCount64());
+        const auto windowRule=gamePolicy.Select(state,GetTickCount64());
+        const auto audio=environment.audio!=game::Scope::Keep && !state.captureOverlay ?
+            audioActivity.Displays():std::vector<RECT>{};
+        const bool checkBattery=environment.battery!=game::Scope::Keep && !options.verification;
+        SYSTEM_POWER_STATUS power{};
+        const bool battery=checkBattery&&GetSystemPowerStatus(&power)&&power.ACLineStatus==0&&
+            power.BatteryFlag!=255&&!(power.BatteryFlag&128);
+        RECT fallback{};
+        if(IsRectEmpty(&state.display) && (windowRule.scope==game::Scope::Monitor ||
+             (battery&&environment.battery==game::Scope::Monitor) || !audio.empty())){
+            MONITORINFO info{sizeof(info)};
+            if(GetMonitorInfoW(MonitorFromPoint(POINT{},MONITOR_DEFAULTTOPRIMARY),&info))fallback=info.rcMonitor;
+        }
+        window_layer::renderPlan=render::Resolve(state,windowRule,environment,battery,
+            window_layer::displayAsleep,audio,fallback);
+        // A per-monitor pause never suspends the desktop-wide services.
+        const bool idle=window_layer::renderPlan.hideAll;
         if(state.captureOverlay&&!captureReported){
             // One non-identifying diagnostic per launch, no image, app or window data.
             captureReported=true;
@@ -1378,7 +1397,7 @@ struct DesktopApplication::State {
             if(const auto directory=diag::Directory();!directory.empty())
                 ui_stall::SetLogPath((directory/L"launchpad-frames.log").wstring());
             break;
-        case C::Detach:window_layer::balancedPolicy={};todos->SetChanged({});break;
+        case C::Detach:window_layer::balancedPolicy={};audioActivity.Enable(false);todos->SetChanged({});break;
         case C::DestroyTray:tray.reset();break;
         case C::Unwatch:window_layer::observer={};desktopLevel.reset();break;
         case C::StopTimer:
@@ -1553,6 +1572,8 @@ struct DesktopApplication::State {
     std::unique_ptr<desktop_level::Watcher> desktopLevel;
     MaterialCapturePermissionSession materialPermission;
     BalancedGamePolicy gamePolicy;
+    render::Environment environment;
+    RenderAudio audioActivity;
     bool captureReported=false;
     bool remindersStarted=false;
     bool islandWeatherConsumer=false,calendarWeatherConsumer=false;

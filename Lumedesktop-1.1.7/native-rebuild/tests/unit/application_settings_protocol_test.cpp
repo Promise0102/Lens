@@ -25,10 +25,22 @@ int main() {
     Check(autostart && autostart->action == ApplicationSettingsAction::Autostart && !autostart->flag,
           "false is retained for a supported boolean command");
     const auto performance = ParseApplicationSettingsPageJson(
-        LR"({"version":1,"scope":"app-settings","action":"performanceSettings","value":{"fullscreenBehavior":"pause","focusBehavior":"ignore","batteryBehavior":"pause","powerSaverBehavior":"pause","remoteDesktopBehavior":"ignore","restartAfterLockScreen":false,"displayPausePolicy":"per-display","algorithm":"foreground"}})");
+        LR"({"version":1,"scope":"app-settings","action":"performanceSettings","value":{"focusBehavior":"ignore","maximizedBehavior":"monitor","fullscreenBehavior":"pause","audioBehavior":"monitor","displayOffBehavior":"pause","batteryBehavior":"ignore"}})");
     Check(performance && performance->action == ApplicationSettingsAction::PerformanceSettings &&
-          !performance->performanceSettings.restartAfterLockScreen,
-          "current typed performance settings preserve false values");
+          performance->performanceSettings.focusBehavior=="ignore" && performance->performanceSettings.maximizedBehavior=="monitor" &&
+          performance->performanceSettings.fullscreenBehavior=="pause" && performance->performanceSettings.audioBehavior=="monitor" &&
+          performance->performanceSettings.displayOffBehavior=="pause" && performance->performanceSettings.batteryBehavior=="ignore",
+          "six desktop render rules preserve the complete typed values");
+    const auto edit = ParseApplicationSettingsPageJson(
+        LR"({"version":1,"scope":"app-settings","action":"gameBehavior","value":{"index":15,"behavior":"monitor"}})");
+    Check(edit && edit->action==ApplicationSettingsAction::GameBehavior && edit->gameIndex==15 && edit->gameBehavior=="monitor",
+          "application rule edits carry a bounded index, not a page-supplied executable");
+    for(const auto* bad : {
+        LR"({"version":1,"scope":"app-settings","action":"gameBehavior","value":{"index":16,"behavior":"pause"}})",
+        LR"({"version":1,"scope":"app-settings","action":"gameBehavior","value":{"index":0,"behavior":"stop"}})",
+        LR"({"version":1,"scope":"app-settings","action":"chooseGame","value":"C:/spoof.exe"})",
+        LR"({"version":1,"scope":"app-settings","action":"performanceSettings","value":{"fullscreenBehavior":"pause","focusBehavior":"ignore","batteryBehavior":"pause","powerSaverBehavior":"pause","remoteDesktopBehavior":"ignore","restartAfterLockScreen":false,"displayPausePolicy":"per-display","algorithm":"foreground"}})"})
+        Check(!ParseApplicationSettingsPageJson(bad),"reject legacy wallpaper fields and invalid overrides");
     for(const auto* action:{L"interfaceScale",L"previewInterfaceScale"}) {
         for(const int percent:{50,62,75}) {
             const auto command=ParseApplicationSettingsPageJson(std::wstring(L"{\"version\":1,\"scope\":\"app-settings\",\"action\":\"")+

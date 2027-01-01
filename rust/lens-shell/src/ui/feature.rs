@@ -26,69 +26,10 @@ impl Scene<'_> {
                 self.reset(p)
             }
             "performance" => {
-                self.choice(
-                    p,
-                    "fullscreenBehavior",
-                    self.t("全屏应用", "Fullscreen apps"),
-                    &[
-                        ("pause", "暂停桌面渲染", "Pause rendering"),
-                        ("ignore", "保持桌面渲染", "Keep rendering"),
-                    ],
-                );
-                self.note(
-                    self.t(
-                        "使用 SnowShot 截图时继续渲染。被完全遮住的组件仍会暂停绘制。",
-                        "SnowShot captures keep rendering. Fully covered widgets can still pause.",
-                    ),
-                    DIM,
-                );
+                self.render_policy();
                 self.resource_report();
-                self.section(self.t("动态壁纸预设", "Live wallpaper presets"));
-                self.note(
-                    self.t(
-                        "本版已停用动态壁纸，以下选项仅保存预设。",
-                        "Live wallpaper is disabled. Options below only save presets.",
-                    ),
-                    DIM,
-                );
-                for (key, cn, en) in [
-                    ("focusBehavior", "应用获得焦点", "Focused apps"),
-                    ("batteryBehavior", "使用电池", "On battery"),
-                    ("powerSaverBehavior", "节电模式", "Power saver"),
-                    ("remoteDesktopBehavior", "远程桌面", "Remote desktop"),
-                ] {
-                    self.choice(
-                        p,
-                        key,
-                        self.t(cn, en),
-                        &[("pause", "暂停", "Pause"), ("ignore", "忽略", "Ignore")],
-                    );
-                }
-                self.toggle(
-                    p,
-                    "restartAfterLockScreen",
-                    self.t("解锁后恢复壁纸", "Resume on unlock"),
-                );
-                self.choice(
-                    p,
-                    "displayPausePolicy",
-                    self.t("屏幕策略", "Display policy"),
-                    &[
-                        ("per-display", "独立暂停", "Per display"),
-                        ("all", "共同暂停", "All displays"),
-                    ],
-                );
-                self.choice(
-                    p,
-                    "algorithm",
-                    self.t("检测方式", "Detection"),
-                    &[
-                        ("foreground", "前台窗口", "Foreground"),
-                        ("all", "全部窗口", "All windows"),
-                        ("grid", "网格检测", "Grid"),
-                    ],
-                );
             }
+            "appRules" => self.program_rules(),
             _ => {
                 self.toggle(p, "autostart", self.t("开机启动", "Start on login"));
                 self.toggle(
@@ -165,8 +106,7 @@ impl Scene<'_> {
             ("webview", "网页视图", "WebView"),
             ("music", "音乐", "Music"),
             ("gpu", "GPU 进程", "GPU process"),
-            ("wallpaper", "壁纸", "Wallpaper"),
-            ("nonWallpaper", "除壁纸外合计", "Excl. wallpaper"),
+            ("nonWallpaper", "Lens 合计", "Lens total"),
         ] {
             let row = &data[key];
             let Some(count) = row["count"].as_u64() else {

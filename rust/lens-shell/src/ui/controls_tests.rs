@@ -328,12 +328,27 @@ fn expanded_widget_routes_reorder_and_limit_without_a_browser() {
         assert_eq!(u.point.tab, "expanded");
         assert_eq!(u.point.style, section);
         let frame = narrow(&mut u);
-        assert!(
-            frame
-                .commands
-                .iter()
-                .any(|d| matches!(d,Draw::Image{path,..} if path.starts_with("island-styles/")))
-        );
+        let expected = match section {
+            "music" => "island-preview/cover.png",
+            "clock" => "island-styles/clock-flip.png",
+            "calendar-weather" => "island-styles/calendar-weather.png",
+            "todos" => "island-styles/todos.png",
+            "system" => "island-styles/system.png",
+            "countdown" => "",
+            _ => unreachable!(),
+        };
+        if section == "countdown" {
+            assert!(frame.commands.iter().any(
+                |d| matches!(d,Draw::Text{text,color,..} if text=="新年" && *color==0xffff7868)
+            ));
+        } else {
+            assert!(
+                frame.commands.iter().any(
+                    |d| matches!(d,Draw::Image{path,radius,..} if path==expected && *radius>0.)
+                )
+            );
+        }
+        assert!(frame.commands.iter().all(|d|!matches!(d,Draw::Image{path,radius,..} if path.starts_with("island-styles/") && *radius==0.)));
     }
     assert_eq!(
         press(&mut u, "layout/calendar-weather/0"),
@@ -469,20 +484,20 @@ fn app_preferences_keep_full_performance_state_and_directory_choice_host_owned()
     let mut performance = app["performanceSettings"].clone();
     performance["fullscreenBehavior"] = json!("ignore");
     assert_eq!(
-        press(&mut ui, "choice/applicationSettings/fullscreenBehavior/1"),
+        press(&mut ui, "choice/applicationSettings/fullscreenBehavior/0"),
         vec![Action::Post(
             json!({"version":1,"scope":"app-settings","action":"performanceSettings","value":performance})
         )]
     );
     assert_eq!(
         ui.state("applicationSettings")["fullscreenBehavior"],
-        "pause"
+        "monitor"
     );
     assert!(
         narrow(&mut ui)
             .commands
             .iter()
-            .any(|d| matches!(d,Draw::Text{text,..} if text.contains("仅保存预设")))
+            .any(|d| matches!(d,Draw::Text{text,..} if text.contains("保留画面和内存")))
     );
 }
 
@@ -539,7 +554,7 @@ fn native_widgets_preview_all_styles_drag_in_order_and_invalidate_old_drags() {
             .commands
             .iter()
             .filter(
-                |c| matches!(c,Draw::Image{path,..} if path.starts_with("island-styles/clock-"))
+                |c| matches!(c,Draw::Image{path,h,..} if path.starts_with("island-styles/clock-") && *h<=92.)
             )
             .count(),
         6
@@ -670,4 +685,222 @@ fn dock_and_island_controls_keep_distinct_scopes_and_stop_animating() {
         press(&mut ui, "cmd/dynamicIsland/reset"),
         post("v1|dynamicIsland|reset")
     );
+}
+
+#[test]
+fn render_rules_submit_only_the_six_live_fields_after_host_confirmation() {
+    let mut ui = ready();
+    ui.open("applicationSettings", "performance");
+    let fields = [
+        "focusBehavior",
+        "maximizedBehavior",
+        "fullscreenBehavior",
+        "audioBehavior",
+        "displayOffBehavior",
+        "batteryBehavior",
+    ];
+    for key in fields {
+        let mut original = ui.state("applicationSettings").clone();
+        let policy = &original["performanceSettings"];
+        assert_eq!(policy.as_object().unwrap().len(), 6);
+        assert!(fields.iter().all(|key| policy[*key].is_string()));
+        let previous = policy[key].clone();
+        let (index, next) = if previous == "ignore" {
+            (1, "monitor")
+        } else {
+            (0, "ignore")
+        };
+        let cmd = press(
+            &mut ui,
+            &format!("choice/applicationSettings/{key}/{index}"),
+        );
+        original["performanceSettings"][key] = json!(next);
+        assert_eq!(
+            cmd,
+            vec![Action::Post(
+                json!({"version":1,"scope":"app-settings","action":"performanceSettings","value":original["performanceSettings"]})
+            )]
+        );
+        assert_eq!(ui.state("applicationSettings")[key], previous);
+        assert!(
+            ui.dispatch("applicationSettings", key, json!("pause"))
+                .is_none()
+        );
+        ui.apply_snapshot(&original);
+        assert_eq!(ui.state("applicationSettings")[key], next);
+        assert!(
+            ui.dispatch("applicationSettings", key, json!("stop"))
+                .is_none()
+        );
+    }
+    for retired in [
+        "powerSaverBehavior",
+        "remoteDesktopBehavior",
+        "displayPausePolicy",
+        "algorithm",
+        "restartAfterLockScreen",
+    ] {
+        assert!(
+            ui.dispatch("applicationSettings", retired, json!("pause"))
+                .is_none()
+        );
+    }
+    let mut bad = ui.state("applicationSettings").clone();
+    bad["performanceSettings"]["algorithm"] = json!("grid");
+    ui.apply_snapshot(&bad);
+    assert!(
+        ui.dispatch("applicationSettings", "audioBehavior", json!("pause"))
+            .is_none()
+    );
+}
+
+#[test]
+fn app_rule_picker_is_owned_by_the_host_and_stale_indices_cannot_modify_another_entry() {
+    let mut ui = ready();
+    ui.open("applicationSettings", "performance");
+    let mut app = ui.state("applicationSettings").clone();
+    assert!(press(&mut ui, "render/rules").is_empty());
+    assert_eq!(ui.point.tab, "appRules");
+    assert_eq!(
+        press(&mut ui, "cmd/applicationSettings/chooseGame"),
+        vec![Action::Post(
+            json!({"version":1,"scope":"app-settings","action":"chooseGame"})
+        )]
+    );
+    app["gamePrograms"] = json!(["C:/Test/one.exe", "D:/Other/two.exe"]);
+    app["gameBehaviors"] = json!(["pause", "ignore"]);
+    ui.apply_snapshot(&app);
+    assert_eq!(
+        press(&mut ui, "rule/0/1"),
+        vec![Action::Post(
+            json!({"version":1,"scope":"app-settings","action":"gameBehavior","value":{"index":0,"behavior":"monitor"}})
+        )]
+    );
+    assert_eq!(ui.state("applicationSettings")["gameBehaviors"][0], "pause");
+    ui.apply_snapshot(&app);
+    for invalid in [
+        json!({"index":2,"behavior":"pause"}),
+        json!({"index":0,"behavior":"stop"}),
+        json!({"index":1,"behavior":"pause","path":"test"}),
+    ] {
+        assert!(
+            ui.dispatch("applicationSettings", "gameBehavior", invalid)
+                .is_none()
+        );
+    }
+    let frame = draw(&mut ui);
+    assert!(
+        frame
+            .commands
+            .iter()
+            .any(|d| matches!(d,Draw::Text{text,..} if text=="one.exe"))
+    );
+    let r = hit(&ui, "rule/0/remove");
+    assert!(ui.input(Event::Down(r.x + 2., r.mid())).is_empty());
+    app["gamePrograms"] = json!(["D:/Other/two.exe"]);
+    app["gameBehaviors"] = json!(["ignore"]);
+    ui.apply_snapshot(&app);
+    assert!(ui.input(Event::Up(r.x + 2., r.mid())).is_empty());
+    assert_eq!(
+        press(&mut ui, "rule/0/remove"),
+        vec![Action::Post(
+            json!({"version":1,"scope":"app-settings","action":"removeGame","value":0})
+        )]
+    );
+    app["gamePrograms"] = json!(
+        (0..16)
+            .map(|i| format!("X:/Test/{i}.exe"))
+            .collect::<Vec<_>>()
+    );
+    app["gameBehaviors"] = json!(vec!["monitor"; 16]);
+    ui.apply_snapshot(&app);
+    assert!(!ui.available("applicationSettings", "chooseGame"));
+    assert!(
+        ui.dispatch("applicationSettings", "chooseGame", Value::Null)
+            .is_none()
+    );
+    assert_eq!(
+        press(&mut ui, "rule/15/2"),
+        vec![Action::Post(
+            json!({"version":1,"scope":"app-settings","action":"gameBehavior","value":{"index":15,"behavior":"pause"}})
+        )]
+    );
+    ui.apply_snapshot(&app);
+    assert!(ui.input(Event::Key(27)).is_empty());
+    assert_eq!(ui.point.tab, "performance");
+    assert!(
+        ui.dispatch("applicationSettings", "removeGame", json!(0))
+            .is_none()
+    );
+}
+
+#[test]
+fn render_policy_is_responsive_and_contains_no_wallpaper_controls() {
+    let mut ui = ready();
+    ui.open("applicationSettings", "performance");
+    for language in ["zh-CN", "zh-TW", "en"] {
+        let mut app = ui.state("applicationSettings").clone();
+        app["language"] = json!(language);
+        ui.apply_snapshot(&app);
+        for (w, h) in [(660., 480.), (1280., 720.), (1440., 810.)] {
+            let frame = ui.frame(w, h, ui.tick + 17);
+            let buttons: Vec<_> = ui
+                .hits
+                .iter()
+                .filter(|hit| hit.id.starts_with("choice/applicationSettings/"))
+                .collect();
+            assert_eq!(buttons.len(), 18);
+            for button in buttons {
+                assert!(
+                    button.r.w >= 100.
+                        && button.r.x >= ui.body.x
+                        && button.r.right() <= ui.body.right()
+                );
+            }
+            assert!(frame.commands.iter().all(|part| !matches!(part,Draw::Text{text,..} if text.contains("壁纸") || text.contains("壁紙") || text.to_lowercase().contains("wallpaper"))));
+        }
+    }
+}
+
+#[test]
+fn island_previews_change_on_the_next_frame_without_modifying_the_layout() {
+    let mut ui = ready();
+    ui.open("dynamicIsland", "expanded");
+    let mut data = ui.state("dynamicIsland").clone();
+    data["clockStyle"] = json!("progress");
+    data["calendarStyle"] = json!("chinese-almanac");
+    data["countdownStyle"] = json!("violet");
+    ui.apply_snapshot(&data);
+    for (key, expected) in [
+        ("system", "island-styles/system.png"),
+        ("music", "island-preview/cover.png"),
+        ("clock", "island-styles/clock-progress.png"),
+        ("todos", "island-styles/todos.png"),
+        (
+            "calendar-weather",
+            "island-styles/calendar-chinese-almanac.png",
+        ),
+        ("countdown", ""),
+    ] {
+        draw(&mut ui);
+        assert!(click(&mut ui, &format!("style/{key}")).is_empty());
+        let frame = draw(&mut ui);
+        if key == "countdown" {
+            assert!(frame.commands.iter().any(
+                |d| matches!(d,Draw::Text{text,color,..} if text=="新年"&&*color==0xffc4a3ff)
+            ));
+        } else {
+            assert!(
+                frame
+                    .commands
+                    .iter()
+                    .any(|d| matches!(d,Draw::Image{path,radius,..} if path==expected&&*radius>0.))
+            );
+        }
+        assert_eq!(
+            ui.state("dynamicIsland")["expandedLayout"],
+            data["expandedLayout"]
+        );
+        assert!(!ui.busy("dynamicIsland"));
+    }
 }

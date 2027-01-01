@@ -25,6 +25,8 @@ struct Context {
     RECT foregroundBounds{};
     bool captureOverlay = false;
     bool desktop = false;
+    bool maximized = false;
+    RECT display{};
 };
 inline bool Covers(const RECT& window, const RECT& monitor) {
     return window.left <= monitor.left && window.top <= monitor.top &&
@@ -67,6 +69,7 @@ inline void ApplyForegroundProtection(Context& result, bool shellForeground, QUE
     result.exclusive = false;
     result.allDisplays = false;
     if (shellForeground || result.captureOverlay) {
+        result.maximized = false;
         result.fullscreen.clear();
         result.foreignForeground = false;
         result.foregroundBounds = {};
@@ -100,24 +103,39 @@ inline Context Capture() {
         if (!hidden && (SUCCEEDED(DwmGetWindowAttribute(foreground, DWMWA_EXTENDED_FRAME_BOUNDS, &bounds, sizeof(bounds))) ||
                         GetWindowRect(foreground, &bounds))) {
             if (ForegroundCanOccludeContent(exStyle)) result.foregroundBounds = bounds;
+            result.maximized = IsZoomed(foreground) != FALSE;
             struct Scan {
                 RECT bounds; bool maximized; DWORD style; QUERY_USER_NOTIFICATION_STATE notification;
-                std::vector<RECT>* displays;
-            } scan{bounds, IsZoomed(foreground) != FALSE,
-                   static_cast<DWORD>(GetWindowLongPtrW(foreground, GWL_STYLE)), state, &result.fullscreen};
+                std::vector<RECT>* displays; RECT* display; long long overlap;
+            } scan{bounds, result.maximized,
+                   static_cast<DWORD>(GetWindowLongPtrW(foreground, GWL_STYLE)), state, &result.fullscreen, &result.display, 0};
             EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR monitor, HDC, LPRECT, LPARAM data) -> BOOL {
                 auto& value = *reinterpret_cast<Scan*>(data); MONITORINFO info{sizeof(info)};
-                if (GetMonitorInfoW(monitor, &info) && ForegroundCoversMonitor(value.bounds, info.rcMonitor,
-                    value.maximized, value.style, value.notification)) value.displays->push_back(info.rcMonitor);
+                if (!GetMonitorInfoW(monitor, &info))return TRUE;
+                RECT area{};
+                if(IntersectRect(&area,&value.bounds,&info.rcMonitor)){
+                    const auto pixels=static_cast<long long>(area.right-area.left)*(area.bottom-area.top);
+                    if(pixels>value.overlap){*value.display=info.rcMonitor;value.overlap=pixels;}
+                }
+                if (ForegroundCoversMonitor(value.bounds, info.rcMonitor, value.maximized, value.style,
+                                           value.notification)) value.displays->push_back(info.rcMonitor);
                 return TRUE;
             }, reinterpret_cast<LPARAM>(&scan));
         }
     }
+    if (!result.fullscreen.empty()) result.maximized = false;
     result.desktop = ShellDesktop(foreground) || ShellDesktop(GetAncestor(foreground, GA_ROOT));
     bool shellForeground = result.desktop;
-    // Avoid opening the foreground process on ordinary windowed-app refreshes.
-    if (!shellForeground && (!result.fullscreen.empty() || ExclusiveNotificationState(state)))
-        shellForeground = shell_surface::ShellOwnerSurface(foreground);
+    // Exclude Start, the system taskbar and shell popups from focus rules.
+    // Resolve identity only on a real foreground transition.
+    if (!shellForeground && application) {
+        struct Identity { HWND window=nullptr; DWORD process=0; bool shell=false; };
+        static thread_local Identity last;
+        if(last.window!=foreground || last.process!=pid) {
+            last={foreground,pid,shell_surface::ShellOwnerSurface(foreground)};
+        }
+        shellForeground=last.shell;
+    }
     ApplyForegroundProtection(result, shellForeground, state);
     return result;
 }
@@ -127,10 +145,37 @@ inline thread_local bool balancedPolicyIdle=false;
 inline thread_local std::function<bool(const Context&)> balancedPolicy;
 inline thread_local bool fullscreenProtection=true;
 inline thread_local bool pauseFullscreen=true;
+
+// Computed once on the policy thread, never by the renderer. A regular rule
+// parks painting but leaves the submitted frame in place. Only immersive
+// apps require temporary suppression to keep overlays away from the game.
+struct RenderPlan {
+    bool active=false, all=false, hideAll=false, skipCoverage=false;
+    std::vector<RECT> paused, hidden;
+    static bool Targets(const RECT& bounds, const std::vector<RECT>& displays) {
+        if (displays.empty() || IsRectEmpty(&bounds)) return false;
+        const POINT center{bounds.left+(bounds.right-bounds.left)/2,
+                           bounds.top+(bounds.bottom-bounds.top)/2};
+        for (const auto& r:displays) if (PtInRect(&r,center)) return true;
+        return false;
+    }
+    bool Freezes(const RECT& bounds) const {return all || Targets(bounds,paused);}
+    bool Hides(const RECT& bounds) const {return hideAll || Targets(bounds,hidden);}
+};
+inline thread_local RenderPlan renderPlan;
+inline thread_local bool displayAsleep=false;
+inline bool RenderPaused(HWND window) {
+    return window && GetPropW(window, lume::window_ids::RenderPausedProp) != nullptr;
+}
+inline bool RenderPausedAt(const RECT& bounds) {
+    return renderPlan.active && (renderPlan.Freezes(bounds) || renderPlan.Hides(bounds));
+}
 inline bool ResumeDrawing(const Context& state) {
+    if (renderPlan.active) return state.captureOverlay || renderPlan.skipCoverage;
     return state.captureOverlay||(!pauseFullscreen&&(!state.fullscreen.empty()||state.exclusive));
 }
 inline bool Protected(const RECT& bounds, const Context& state, bool hideFullscreen = true) {
+    if (renderPlan.active) return !state.captureOverlay && hideFullscreen && renderPlan.Hides(bounds);
     return fullscreenProtection && (state.allDisplays || ((hideFullscreen || state.exclusive) &&
         std::any_of(state.fullscreen.begin(), state.fullscreen.end(),
             [&](const RECT& display) { return Intersects(bounds, display); })));
@@ -210,8 +255,12 @@ inline bool Blocked(HWND window, const Entry& entry, const Context& state, const
     if (entry.owner && entry.kind == Kind::Popup && !IsWindowVisible(entry.owner)) return true;
     RECT bounds{}; if(proposed)bounds=*proposed;else GetWindowRect(window, &bounds);
     if (IsRectEmpty(&bounds) && entry.owner) GetWindowRect(entry.owner, &bounds);
-    if (ResumeDrawing(state)) return false;
     const auto* island=IslandPolicy(entry);
+    if (renderPlan.active) {
+        if (state.captureOverlay || entry.kind == Kind::Editor) return false;
+        return Protected(bounds,state,island?island->hideFullscreen:true);
+    }
+    if (ResumeDrawing(state)) return false;
     // An active caption or an island explicitly kept above games must stay usable.
     if (balancedIdle && entry.kind!=Kind::Editor && !(entry.kind==Kind::Island&&!entry.hideFullscreen)) return true;
     return Protected(bounds,state,island?island->hideFullscreen:true);
@@ -337,12 +386,37 @@ inline bool ContentOccluded(HWND window) {
     return GetWindowRect(window, &bounds) && !IsRectEmpty(&bounds) && Covers(context.foregroundBounds, bounds);
 }
 inline bool ContentVisible(HWND window) {
-    return window && IsWindowVisible(window) && !IsIconic(window) && !Suppressed(window) && !ContentOccluded(window);
+    return window && IsWindowVisible(window) && !IsIconic(window) && !Suppressed(window)
+        && !RenderPaused(window) && !ContentOccluded(window);
 }
 inline void Apply(HWND window) {
     const auto found = windows.find(window); if (found == windows.end() || !IsWindow(window)) return;
-    const bool occluded = ContentOccluded(window);
-    if (found->second.contentOccluded != occluded) {
+    // Set this before hiding or sending WM_CANCELMODE. Glass workers may
+    // inspect the property concurrently and must not tear down a paused lease.
+    const bool blocked = Blocked(window, found->second, context);
+    const bool resident = found->second.kind == Kind::Desktop || found->second.kind == Kind::Island;
+    bool paused = false;
+    if (enabled && resident && !found->second.fullscreenBypass && !context.captureOverlay) {
+        RECT bounds{};
+        if (renderPlan.active) {
+            const bool freeze = renderPlan.all || (!renderPlan.paused.empty() &&
+                GetWindowRect(window,&bounds) && renderPlan.Freezes(bounds));
+            paused = freeze || blocked;
+        } else {
+            paused = blocked;
+        }
+    }
+    const bool changed = RenderPaused(window)!=paused;
+    // Keep the lease parked until the owner's show has finished. A material
+    // worker may be waking on another thread halfway through this transition.
+    const bool unparkAfterShow = changed && !paused && !blocked &&
+        (found->second.suppressed || found->second.retryRestore);
+    if (changed) {
+        if (paused) SetPropW(window,lume::window_ids::RenderPausedProp,reinterpret_cast<HANDLE>(1));
+        else if (!unparkAfterShow) RemovePropW(window,lume::window_ids::RenderPausedProp);
+    }
+    const bool occluded = !paused && ContentOccluded(window);
+    if (found->second.contentOccluded != occluded || changed) {
         found->second.contentOccluded = occluded;
         if(occluded)SetPropW(window,lume::window_ids::ContentOccludedProp,reinterpret_cast<HANDLE>(1));
         else RemovePropW(window,lume::window_ids::ContentOccludedProp);
@@ -356,12 +430,12 @@ inline void Apply(HWND window) {
         },reinterpret_cast<LPARAM>(window));
     }
     const Entry previous = found->second;
-    const bool blocked = Blocked(window, previous, context);
+    if (changed && !blocked && !previous.suppressed) PostMessageW(window,RestackMessage(),0,0);
     if (blocked == previous.suppressed && !(Suppressed(window) && !blocked) &&
         !(blocked && IsWindowVisible(window)) && !previous.retryRestore) return;
     found->second.suppressed = blocked;
     found->second.retryRestore = false;
-    if (previous.kind == Kind::Desktop && previous.suppressed != blocked)
+    if (!changed && previous.kind == Kind::Desktop && previous.suppressed != blocked)
         PostMessageW(window, ContentVisibilityMessage(), 0, 0);
     const bool wasApplying = applying; applying = true;
     if (blocked) {
@@ -390,6 +464,15 @@ inline void Apply(HWND window) {
                 if (current != windows.end() && current->second.wanted && !IsWindowVisible(window))
                     current->second.retryRestore = true;
             }
+        }
+        if (unparkAfterShow && IsWindow(window) && (!previous.wanted || IsWindowVisible(window))) {
+            RemovePropW(window,lume::window_ids::RenderPausedProp);
+            // WM_SHOWWINDOW ran while the retained frame was still parked.
+            // Complete the hand-off synchronously on the owner thread so a
+            // dormant widget can submit its first frame without another tick.
+            if (GetWindowThreadProcessId(window,nullptr)==GetCurrentThreadId())
+                SendMessageW(window,ContentVisibilityMessage(),0,0);
+            else PostMessageW(window,ContentVisibilityMessage(),0,0);
         }
         // The island can settle to zero opacity while suppressed and mark
         // itself hidden. Its own CheckForeground must still run after release.
@@ -448,7 +531,8 @@ inline bool VisibleCaptureLayer() {
 }
 inline void PreparePolicy(Context& state,bool detectOverlays) {
     if(!state.captureOverlay && detectOverlays &&
-       (state.exclusive || !state.fullscreen.empty() || balancedPolicyIdle || balancedIdle))
+       (state.exclusive || !state.fullscreen.empty() || balancedPolicyIdle || balancedIdle ||
+        renderPlan.all || state.maximized || !renderPlan.paused.empty() || !renderPlan.hidden.empty()))
         state.captureOverlay=VisibleCaptureLayer();
     if(state.captureOverlay)ApplyForegroundProtection(state,false,QUNS_ACCEPTS_NOTIFICATIONS);
     // Without a screen-sized foreground window, an exclusive notification
@@ -463,9 +547,9 @@ inline void Refresh() {
     auto next=ReadContext();
     PreparePolicy(next,!contextReader);
     const bool requested=balancedPolicy&&balancedPolicy(next);
-    balancedPolicyIdle=requested&&pauseFullscreen&&!next.captureOverlay;
+    balancedPolicyIdle=requested&&(renderPlan.active||pauseFullscreen)&&!next.captureOverlay;
     const bool opaqueApp=next.foreignForeground&&!IsRectEmpty(&next.foregroundBounds);
-    balancedIdle=balancedPolicyIdle&&(fullscreenProtection||balancedIdle||opaqueApp||
+    balancedIdle=balancedPolicyIdle&&(renderPlan.active||fullscreenProtection||balancedIdle||opaqueApp||
         (next.foreground&&next.foreignForeground&&next.exclusive));
     Update(next,!contextReader&&!balancedIdle);
 }
@@ -484,6 +568,7 @@ inline void Stop() {
     enabled = false;
     fullscreenProtection = true;
     pauseFullscreen=true;
+    renderPlan={}; displayAsleep=false;
     balancedPolicy={}; balancedIdle=false; balancedPolicyIdle=false; Update({}); observer = {}; desktopForeground = {};
 }
 inline LRESULT CALLBACK Procedure(HWND window, UINT message, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR) {
@@ -494,6 +579,7 @@ inline LRESULT CALLBACK Procedure(HWND window, UINT message, WPARAM w, LPARAM l,
     }
     if (message == WM_NCDESTROY) {
         windows.erase(window); RemovePropW(window, lume::window_ids::LayerSuppressedProp);
+        RemovePropW(window,lume::window_ids::RenderPausedProp);
         RemovePropW(window,lume::window_ids::ContentOccludedProp);
         desktop_peek::Forget(window);
         RemovePropW(window, lume::window_ids::LayerRoleProp); RemoveWindowSubclass(window, Procedure, id);
@@ -521,6 +607,8 @@ inline LRESULT CALLBACK Procedure(HWND window, UINT message, WPARAM w, LPARAM l,
             if(!(position->flags&SWP_NOSIZE)){proposed.right=proposed.left+position->cx;proposed.bottom=proposed.top+position->cy;}
             if (Blocked(window, found->second, context,&proposed)) {
                 if(found->second.kind==Kind::Popup)found->second.wanted=false;
+                if(found->second.kind==Kind::Desktop || found->second.kind==Kind::Island)
+                    SetPropW(window,lume::window_ids::RenderPausedProp,reinterpret_cast<HANDLE>(1));
                 SetPropW(window, lume::window_ids::LayerSuppressedProp, reinterpret_cast<HANDLE>(1));
                 position->flags = (position->flags & ~SWP_SHOWWINDOW) | SWP_HIDEWINDOW | SWP_NOACTIVATE;
                 if(!found->second.pending)found->second.pending=PostMessageW(window,PolicyMessage(),0,0)!=FALSE;

@@ -40,7 +40,7 @@ struct Host {
     void (*select)(HWND);
     void (*forget)(HWND);
     bool (*visible)(HWND);
-    bool (*occluded)(HWND);
+    bool (*deferRender)(HWND,bool);
     void (*wallpaper)();
     void (*refreshTime)(Window*);
     void (*today)(Window*,calendar::Date*);
@@ -134,7 +134,10 @@ void NativeCalendarWindow::CreateShell(){
         desktop_level::Changing,desktop_level::Select,
         [](HWND w){desktop_level::Forget(w);ForgetAcrylicWindow(w);},
         [](HWND w){return window_layer::ContentVisible(w);},
-        [](HWND w){return window_layer::ContentOccluded(w)||window_layer::Suppressed(w);},
+        [](HWND w,bool placement){
+            return window_layer::RenderPaused(w)||
+                (!placement&&(window_layer::ContentOccluded(w)||window_layer::Suppressed(w)));
+        },
         InvalidateAcrylicWallpaper,
         [](Window* w){if(auto refresh=w->todoPort_.refreshTime)refresh();},
         [](Window* w,calendar::Date* out){const auto today=w->todayProvider_;*out=today();},

@@ -16,7 +16,17 @@ struct Foreground {
     std::uintptr_t window;
     bool foreign,exclusive,fullscreen,capture,desktop,windowed;
 };
+enum class Scope : std::uint8_t { Keep=0, Monitor=1, All=2 };
+inline Scope Parse(std::string_view value) noexcept {
+    return value=="pause"?Scope::All:value=="monitor"?Scope::Monitor:Scope::Keep;
+}
+struct Rules {
+    Scope focus{},maximized{},fullscreen{},programs[16]{};
+};
+struct Choice { Scope scope; bool hide,explicitRule; };
+static_assert(sizeof(Rules)==19 && sizeof(Choice)==3);
 extern "C" {
+Choice lens_render_window(Policy*,const Probe*,const Rules*,const Foreground*,bool) noexcept;
 Policy* lens_game_new();
 void lens_game_drop(Policy*);
 void lens_game_configure(Policy*,bool,application_settings::bridge::List,bool*);
@@ -58,9 +68,25 @@ public:
                                      s.fullscreen.empty()&&!s.exclusive&&!IsRectEmpty(&s.foregroundBounds)};
         return game::lens_game_observe(policy_,&game::Windows,&event,&inFront_);
     }
+    void Configure(const application_settings::Preferences& prefs) {
+        const auto& p=prefs.performanceSettings;
+        rules_={game::Parse(p.focusBehavior),game::Parse(p.maximizedBehavior),game::Parse(p.fullscreenBehavior)};
+        for(std::size_t i=0;i<prefs.gameBehaviors.size() && i<16;++i)
+            rules_.programs[i]=game::Parse(prefs.gameBehaviors[i]);
+        Configure(true,prefs.gamePrograms);
+    }
+    game::Choice Select(const platform::windows::window_layer::Context& s,ULONGLONG now) {
+        const game::Foreground event{now,reinterpret_cast<std::uintptr_t>(s.foreground),s.foreignForeground,
+            s.exclusive,!s.fullscreen.empty(),s.captureOverlay,s.desktop,
+            s.fullscreen.empty()&&!s.exclusive&&!IsRectEmpty(&s.foregroundBounds)};
+        const auto result=game::lens_render_window(policy_,&game::Windows,&rules_,&event,s.maximized);
+        inFront_=result.hide&&event.foreign;
+        return result;
+    }
     bool InFront() const { return inFront_; }
 private:
     game::Policy* policy_=game::lens_game_new();
     bool inFront_=false;
+    game::Rules rules_{};
 };
 }

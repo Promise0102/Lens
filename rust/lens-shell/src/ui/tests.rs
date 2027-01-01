@@ -219,7 +219,8 @@ fn twelve_cards_fit_desktop_and_only_scroll_on_narrow_displays() {
             .iter()
             .filter(|h| h.id.starts_with("card/"))
             .collect();
-        assert_eq!(cards.len(), 12);
+        assert_eq!(cards.len(), 11);
+        assert!(!cards.iter().any(|c| c.id == "card/middleClose"));
         assert_eq!(u.limit > 0., w < 1000.);
         for c in cards {
             assert!(c.r.right() <= w);
@@ -482,3 +483,18 @@ mod schedule_tests;
 
 #[path = "transfer_tests.rs"]
 mod transfer_tests;
+
+#[test]
+fn middle_click_search_leads_to_the_dock_interaction_controls() {
+    for search in ["中键关闭窗口", "中鍵關閉視窗", "middle-click"] {
+        let mut u = ready();
+        u.focus = "search".to_owned();
+        u.point.query = search.to_owned();
+        draw(&mut u);
+        assert_eq!(u.matching_cards().first().unwrap().0, "dock");
+        u.input(Event::Key(13));
+        assert_eq!((u.point.page, u.point.tab), ("dock", "behavior"));
+        draw(&mut u);
+        assert!(u.hits.iter().any(|h| h.id == "switch/middleClose/enabled"));
+    }
+}

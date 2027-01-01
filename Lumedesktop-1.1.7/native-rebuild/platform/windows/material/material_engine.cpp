@@ -765,7 +765,29 @@ bool InitializeAndRun(GlassInstance* glass) {
   unsigned revisionAtVblank = 0;
   double refreshMs = 1000.0 / 60;
   auto vblankAt = std::chrono::steady_clock::now();
+  const auto paused=[&]{return GetPropW(glass->owner,lume::window_ids::RenderPausedProp)!=nullptr;};
+  // Retain the last presented swap chain, DIB, device and scene. Never block
+  // with the shared device lock held, nor spin on a capture-frame wake.
+  const auto waitForResume=[&]{
+    bool parked=false;
+    while(!glass->stop && IsWindow(glass->owner) && paused()) {
+      parked=true;
+      MSG parkedMessage{};
+      while(PeekMessageW(&parkedMessage,nullptr,0,0,PM_REMOVE)){
+        TranslateMessage(&parkedMessage); DispatchMessageW(&parkedMessage);
+      }
+      if(glass->stop || !paused()) break;
+      MsgWaitForMultipleObjectsEx(0,nullptr,kHiddenResumeWaitMs,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
+    }
+    if(parked){
+      interactionTime=std::chrono::steady_clock::now();
+      syncPending=false;
+      ++glass->revision;
+    }
+    return !glass->stop.load() && IsWindow(glass->owner);
+  };
   while (!glass->stop.load(std::memory_order_relaxed)) {
+    if(paused() && !waitForResume())break;
     // No prompt and at most one ordinary permission RPC per second. A revoked
     // grant retires this scene instead of continuing a now-bordered capture.
     lume_glass::RequireMaterialCaptureAccess();
@@ -776,7 +798,10 @@ bool InitializeAndRun(GlassInstance* glass) {
     const bool ownerVisible = IsWindowVisible(glass->owner) && !IsIconic(glass->owner) &&
         !GetPropW(glass->owner,lume::window_ids::LayerSuppressedProp);
     if (ownerVisible) wasVisible = true;
-    else if (wasVisible) break;
+    else if (wasVisible) {
+      if(paused())continue; // suppression raced this visibility check
+      break;
+    }
     if (GetSystemMetrics(SM_XVIRTUALSCREEN) != surfaceLeft || GetSystemMetrics(SM_YVIRTUALSCREEN) != surfaceTop ||
         GetSystemMetrics(SM_CXVIRTUALSCREEN) != surfaceWidth || GetSystemMetrics(SM_CYVIRTUALSCREEN) != surfaceHeight) break;
     MSG message{};
@@ -1092,6 +1117,7 @@ bool InitializeAndRun(GlassInstance* glass) {
     }
     const DWORD waitError=wait==WAIT_FAILED?GetLastError():ERROR_SUCCESS;
     if (glass->stop.load(std::memory_order_relaxed)) break;
+    if(paused() && !waitForResume())break;
     const bool activeOwner=IsWindowVisible(glass->owner) && !IsIconic(glass->owner) &&
         !GetPropW(glass->owner,lume::window_ids::LayerSuppressedProp);
     using lume_glass::Slot;
@@ -1265,6 +1291,7 @@ bool InitializeAndRun(GlassInstance* glass) {
       lume::material::DispatchQueued(lume::window_ids::GlassRestackMessage);  // The wait below can last a display frame.
       const HRESULT ready = compositionDevice->WaitForCommitCompletion();
       if (FAILED(ready)) { LogNative("WaitForCommitCompletion", ready); glass->lastError = ready; break; }
+      if(paused() && !waitForResume())break;
       if (glass->stop || !IsWindowVisible(glass->owner) || IsIconic(glass->owner) ||
           GetPropW(glass->owner, lume::window_ids::LayerSuppressedProp)) break;
       const HWND anchor = SurfaceInsertAfter(glass->owner, activeCanvas->window);

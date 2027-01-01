@@ -15,6 +15,7 @@ struct ApplicationSettingsTestPorts {
     std::shared_ptr<application_settings::IStartupRegistration> startup;
     std::wstring executablePath;
     std::function<std::string(const std::string&)> chooseDataDirectory;
+    std::function<std::string()> chooseApplication;
 };
 struct ApplicationSettingsOptions {
     std::string preferencesPath;
@@ -48,7 +49,7 @@ public:
                     if constexpr (std::is_convertible_v<LegacyApply&, bool>) {
                         if (!legacy) return false;
                     }
-                    return legacy(settings.fullscreenBehavior == "pause");
+                    return legacy(settings.fullscreenBehavior != "ignore");
                 })) {}
     ~ApplicationSettingsSession();
     ApplicationSettingsSession(const ApplicationSettingsSession&) = delete;

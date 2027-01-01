@@ -65,9 +65,11 @@ pub(super) fn object(s: &str) -> Option<Value> {
     value.is_object().then_some(value)
 }
 
+// v6 stored several inert wallpaper options. Validate them to avoid
+// rewriting a corrupt file, but never turn them into live rendering rules.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct Performance {
+struct LegacyPerformance {
     pub fullscreen_behavior: String,
     pub focus_behavior: String,
     pub battery_behavior: String,
@@ -77,22 +79,9 @@ pub(super) struct Performance {
     pub display_pause_policy: String,
     pub algorithm: String,
 }
-impl Default for Performance {
-    fn default() -> Self {
-        Self {
-            fullscreen_behavior: "pause".into(),
-            focus_behavior: "ignore".into(),
-            battery_behavior: "ignore".into(),
-            power_saver_behavior: "ignore".into(),
-            remote_desktop_behavior: "pause".into(),
-            restart_after_lock_screen: false,
-            display_pause_policy: "per-display".into(),
-            algorithm: "grid".into(),
-        }
-    }
-}
-impl Performance {
+impl LegacyPerformance {
     pub fn valid(&self) -> bool {
+        let _ = self.restart_after_lock_screen;
         [
             &self.fullscreen_behavior,
             &self.focus_behavior,
@@ -108,6 +97,46 @@ impl Performance {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Performance {
+    pub focus_behavior: String,
+    pub maximized_behavior: String,
+    pub fullscreen_behavior: String,
+    pub audio_behavior: String,
+    pub display_off_behavior: String,
+    pub battery_behavior: String,
+}
+impl Default for Performance {
+    fn default() -> Self {
+        Self {
+            focus_behavior: "ignore".into(),
+            maximized_behavior: "monitor".into(),
+            fullscreen_behavior: "monitor".into(),
+            audio_behavior: "ignore".into(),
+            display_off_behavior: "pause".into(),
+            battery_behavior: "ignore".into(),
+        }
+    }
+}
+pub(super) fn action_valid(value: &str) -> bool {
+    matches!(value, "ignore" | "monitor" | "pause")
+}
+impl Performance {
+    pub fn valid(&self) -> bool {
+        [
+            &self.focus_behavior,
+            &self.maximized_behavior,
+            &self.fullscreen_behavior,
+            &self.audio_behavior,
+            &self.display_off_behavior,
+            &self.battery_behavior,
+        ]
+        .iter()
+        .all(|value| action_valid(value))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Preferences {
     pub language: String,
@@ -117,6 +146,7 @@ pub(super) struct Preferences {
     pub wallpaper_directory: String,
     pub interface_scale: i32,
     pub game_programs: Vec<String>,
+    pub game_behaviors: Vec<String>,
     pub ui_theme: String,
     pub update_reminders: bool,
     pub performance_settings: Performance,
@@ -130,6 +160,7 @@ impl Default for Preferences {
             wallpaper_directory: String::new(),
             interface_scale: 75,
             game_programs: Vec::new(),
+            game_behaviors: Vec::new(),
             ui_theme: "dark-violet".into(),
             update_reminders: false,
             performance_settings: Performance::default(),
@@ -148,7 +179,10 @@ impl Preferences {
         {
             return Err("wallpaper-directory-invalid");
         }
-        if !self.performance_settings.valid() {
+        if !self.performance_settings.valid()
+            || self.game_behaviors.len() != self.game_programs.len()
+            || !self.game_behaviors.iter().all(|item| action_valid(item))
+        {
             return Err("performance-settings-invalid");
         }
         if !matches!(self.ui_theme.as_str(), "dark-violet" | "light-blue")
@@ -172,7 +206,7 @@ impl Preferences {
         }
         let v = version
             .as_u64()
-            .filter(|n| (1..=6).contains(n))
+            .filter(|n| (1..=7).contains(n))
             .ok_or("preferences-version")?;
         let has = |k: &str| fields.contains_key(k);
         if !has("language")
@@ -183,24 +217,57 @@ impl Preferences {
             || has("uiTheme") != (v >= 4)
             || has("updateReminders") != (v >= 5)
             || has("balancedMode") != (v < 6)
-            || has("performanceSettings") != (v == 6)
-            || (v == 6 && !fields["performanceSettings"].is_object())
+            || has("performanceSettings") != (v >= 6)
+            || has("gameBehaviors") != (v == 7 && has("gamePrograms"))
+            || (v >= 6 && !fields["performanceSettings"].is_object())
         {
             return Err(BAD);
         }
+        let inherited = if v == 6 {
+            let old: LegacyPerformance =
+                serde_json::from_value(fields.remove("performanceSettings").ok_or(BAD)?)
+                    .map_err(|_| BAD)?;
+            if !old.valid() {
+                return Err(BAD);
+            }
+            // Preserve the previous screen scope for users who already
+            // opted into pausing. Never activate dormant wallpaper triggers.
+            Some(if old.fullscreen_behavior == "pause" && old.display_pause_policy == "per-display" {
+                "monitor".to_owned()
+            } else {
+                old.fullscreen_behavior
+            })
+        } else {
+            None
+        };
         let mut prefs: Self = serde_json::from_value(data).map_err(|_| BAD)?;
-        if !prefs.balanced_mode {
-            prefs.performance_settings.fullscreen_behavior = "ignore".into();
+        if v < 7 {
+            let fullscreen = inherited.unwrap_or_else(|| {
+                if prefs.balanced_mode {
+                    "pause"
+                } else {
+                    "ignore"
+                }
+                .to_owned()
+            });
+            let action = if fullscreen == "ignore" {
+                "ignore"
+            } else {
+                "pause"
+            };
+            prefs.performance_settings.fullscreen_behavior = fullscreen;
+            prefs.game_behaviors = vec![action.to_owned(); prefs.game_programs.len()];
         }
         prefs.validate().map_err(|_| BAD)?;
         Ok(prefs)
     }
     pub fn encode(&self) -> String {
         let mut value = json!(self);
-        value["version"] = 6.into();
+        value["version"] = 7.into();
         if self.game_programs.is_empty() {
             if let Some(fields) = value.as_object_mut() {
                 fields.remove("gamePrograms");
+                fields.remove("gameBehaviors");
             }
         }
         value.to_string()

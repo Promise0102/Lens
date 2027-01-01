@@ -1237,7 +1237,9 @@ struct DockSession::Impl {
                 case E::StopLaunchpad: h.launchpad.Stop(); break;
                 case E::Visible: return h.ActiveDock().Visible();
                 case E::BeginMotion: h.motionAttempts=0; h.BeginMotion(); break;
-                case E::Configure: return h.animation.Configure(h.MotionSettings(p));
+                case E::Configure:
+                    if (h.gameIdle && p.enabled && p.animation) {h.animation.Pause();return true;}
+                    return h.animation.Configure(h.MotionSettings(p));
                 case E::Save: return h.Save(p);
                 case E::CancelRetry: h.CancelRestore(); break;
                 case E::Retry: h.ScheduleRestore(); break;
@@ -1285,7 +1287,9 @@ struct DockSession::Impl {
         motionEnabling = motion.enabled;
         ++motionAttempts;
         try {
-            motionTask = std::async(std::launch::async, [this, motion] {
+            const bool pause=gameIdle && prefs.enabled && prefs.animation;
+            motionTask = std::async(std::launch::async, [this, motion, pause] {
+                if (pause) { animation.Pause(); return true; }
                 return animation.Configure(motion);
             });
         } catch (...) {
@@ -1335,7 +1339,7 @@ struct DockSession::Impl {
             StopWatchingApps();
             launchpad.Hide();
             collectionPopup.Hide();
-            playing.reset(); playingCheckedAt=0;
+            playingCheckedAt=0;  // refresh on return while keeping the current artwork
         } else {
             WatchApps();
             Refresh(true);

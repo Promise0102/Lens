@@ -35,6 +35,7 @@ struct Host {
     bool (*placing)(HWND);
     bool (*suppressed)(HWND);
     bool (*visible)(HWND);
+    bool (*renderPaused)(HWND);
     void (*changing)(LPARAM);
     void (*select)(HWND);
     void (*forget)(HWND);
@@ -58,7 +59,7 @@ struct Host {
     void (*material)(Adapter*,HWND,const Glass*,float,float);
     WidgetMaterialState (*state)(Adapter*);
 };
-static_assert(sizeof(Glass)==60&&sizeof(Host)==304&&offsetof(Host,dispose)==80);
+static_assert(sizeof(Glass)==60&&sizeof(Host)==312&&offsetof(Host,dispose)==80);
 static_assert(sizeof(Preferences)==32&&sizeof(widget::Limits)==28);
 static_assert(LumeWidgetMenu::CreateCommand==1460&&LumeWidgetMenu::AcrylicCommand==1461);
 static_assert(LumeMaterialStatusChangedMessage==WM_APP+0x5a0&&LumeAcrylicChangedMessage==WM_APP+0x6b2);
@@ -120,6 +121,7 @@ Host Bind(Adapter* adapter,HINSTANCE instance,widget::Limits limits){
     h.placing=[](HWND w){return desktop_level::placingWindow==w;};
     h.suppressed=[](HWND w){return window_layer::Suppressed(w);};
     h.visible=[](HWND w){return window_layer::ContentVisible(w);};
+    h.renderPaused=[](HWND w){return window_layer::RenderPaused(w);};
     h.changing=desktop_level::Changing;h.select=desktop_level::Select;h.forget=desktop_level::Forget;
     h.clearAcrylic=ForgetAcrylicWindow;h.wallpaper=InvalidateAcrylicWallpaper;
     if(p.monitorInfo)h.monitor=[](Adapter* a,HMONITOR m,MONITORINFO* info){return a->ports.monitorInfo(m,*info);};

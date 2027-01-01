@@ -37,7 +37,7 @@ struct Host {
     action: extern "C" fn(Context, &Action),
     register: extern "C" fn(HWND) -> bool,
     place: extern "C" fn(HWND, bool),
-    occluded: extern "C" fn(HWND) -> bool,
+    defer_render: extern "C" fn(HWND, bool) -> bool,
     visible: extern "C" fn(HWND) -> bool,
     changing: extern "C" fn(isize),
     select: extern "C" fn(HWND),
@@ -221,6 +221,8 @@ impl Controller {
             (self.host.clear)(self.host.data);
         }
     }
+    // Explicit widget lifecycle suspension releases the renderer. Performance
+    // rules only defer paint and disarm TIMER, retaining this entire host.
     fn suspend(&self) {
         if !self.running() {
             return;
@@ -260,7 +262,7 @@ impl Controller {
     }
     fn arm(&self) {
         let w = self.window.get();
-        if !self.running() || (self.host.occluded)(w) {
+        if !self.running() || (self.host.defer_render)(w, false) {
             return;
         }
         let t = now();
@@ -331,7 +333,7 @@ impl Controller {
         if !self.running() {
             return false;
         }
-        if !placement && (self.host.occluded)(w) {
+        if (self.host.defer_render)(w, placement) {
             return true;
         }
         let Some(renderer) = self.renderer.borrow().clone() else {

@@ -109,6 +109,7 @@ struct MinimizeAnimationRuntime::Impl {
     MinimizeAnimationProcessApi api;
     std::vector<std::unique_ptr<Instance>> hosts;
     MinimizeAnimationSnapshot last;
+    bool paused=false;
     bool Fail(MinimizeAnimationError error, DWORD system=0) {
         last.error=error; last.systemError=system; return false;
     }
@@ -190,6 +191,7 @@ struct MinimizeAnimationRuntime::Impl {
         return result;
     }
     bool Stop() {
+        paused=false;
         if (hosts.empty()) {
             if (Pending().Reap()) return Fail(MinimizeAnimationError::StopTimeout,ERROR_TIMEOUT);
             last={};return true;
@@ -270,10 +272,24 @@ bool MinimizeAnimationRuntime::Start(const minimize_animation::Preferences& p) {
     }
     return true;
 }
+void MinimizeAnimationRuntime::Pause() noexcept {
+    // The same host, resources and stop/ready events stay alive. Only
+    // suppress work; an actual disable or shutdown still calls Stop().
+    for (const auto& h:impl_->hosts) {
+        if (!h->stopping && h->state) InterlockedExchange(&h->state->enabled,FALSE);
+    }
+    impl_->paused=!impl_->hosts.empty();
+}
 bool MinimizeAnimationRuntime::Configure(const minimize_animation::Preferences& p) {
     if (!minimize_animation::Valid(p)) return impl_->Fail(MinimizeAnimationError::InvalidSettings);
     if (!p.enabled) return Stop();
     if (impl_->hosts.empty()) return Start(p);
+    if (impl_->paused) {
+        impl_->paused=false;
+        for (const auto& h:impl_->hosts)
+            if (!h->stopping && h->state) WriteSettings(*h->state,p);
+        if (impl_->Snapshot().running) return true;
+    }
     if (!impl_->Snapshot().running) return Start(p);
     for (auto& h:impl_->hosts) WriteSettings(*h->state,p);
     impl_->last.error=MinimizeAnimationError::None;impl_->last.systemError=0;

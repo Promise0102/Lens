@@ -90,24 +90,24 @@ fn version_migration_and_strict_input() {
         assert_eq!(p.performance_settings.fullscreen_behavior, "ignore");
         let encoded = p.encode();
         assert!(!encoded.contains("balancedMode"));
-        assert_eq!(codec::object(&encoded).unwrap()["version"], 6);
+        assert_eq!(codec::object(&encoded).unwrap()["version"], 7);
         assert_eq!(Preferences::decode(&encoded).unwrap().encode(), encoded);
     }
     let valid = Preferences::default().encode();
     for malformed in [
         valid.replace(
-            "\"algorithm\":",
-            "\"alg\\u006frithm\":\"grid\",\"algorithm\":",
+            "\"audioBehavior\":",
+            "\"audioBehavi\\u006fr\":\"ignore\",\"audioBehavior\":",
         ),
-        valid.replace("\"version\":6", "\"version\":6.0"),
+        valid.replace("\"version\":7", "\"version\":7.0"),
         valid.replace("\"interfaceScale\":75", "\"interfaceScale\":76"),
-        valid.replace("\"version\":6", "\"version\":6,\"extra\":true"),
-        valid.replace("\"version\":6", "\"version\":6,\"balancedMode\":true"),
+        valid.replace("\"version\":7", "\"version\":7,\"extra\":true"),
+        valid.replace("\"version\":7", "\"version\":7,\"balancedMode\":true"),
         valid.replace(
-            "\"version\":6",
-            "\"version\":6,\"gamePrograms\":[\"a\\n.exe\"]",
+            "\"version\":7",
+            "\"version\":7,\"gamePrograms\":[\"a\\n.exe\"]",
         ),
-        valid.replace("\"grid\"", "\"bad\""),
+        valid.replace("\"monitor\"", "\"bad\""),
         valid.replace("\"wallpaperDirectory\":\"\"", "\"wallpaperDirectory\":null"),
         valid + "{}",
     ] {
@@ -117,10 +117,11 @@ fn version_migration_and_strict_input() {
 #[test]
 fn page_snapshot_and_disabled_commands() {
     use wire::{Route, lens_settings_route as route};
-    for id in [3, 6, 7, 8, 9, 10, 11, 14, 17, -1] {
+    for id in [3, 6, 7, 8, 9, 10, 11, 14, 18, -1] {
         assert_eq!(route(id), Route::Ignore);
     }
     assert_eq!(route(15), Route::Game);
+    assert_eq!(route(17), Route::Queue);
     let mut s = Snapshot::default();
     s.preferences.update_reminders = true;
     s.update.progress = 301;
@@ -131,6 +132,14 @@ fn page_snapshot_and_disabled_commands() {
     assert_eq!(state["updateReminders"], false);
     assert_eq!(state["update"]["progress"], 100);
     assert_eq!(state["gamePrograms"], json!([]));
+    assert_eq!(state["gameBehaviors"], json!([]));
+    assert_eq!(
+        state["performanceSettings"],
+        json!({
+            "focusBehavior":"ignore","maximizedBehavior":"monitor","fullscreenBehavior":"monitor",
+            "audioBehavior":"ignore","displayOffBehavior":"pause","batteryBehavior":"ignore"
+        })
+    );
     assert!(state.get("dataDirectoryError").is_none() && state.get("balancedMode").is_none());
 }
 #[test]
@@ -187,14 +196,14 @@ fn stale_storage_and_failed_runtime_rollback() {
     io.failed_save.set(true);
     io.fail_call.set(2);
     assert!(!s.change(&io, Change::Balanced(false)));
-    assert_eq!(*io.runtime.borrow(), ["ignore", "pause"]);
+    assert_eq!(*io.runtime.borrow(), ["ignore", "monitor"]);
     assert_eq!(s.state.error, "performance-rollback");
     io.failed_save.set(false);
     assert!(s.change(&io, Change::Language("en".into())));
     assert_eq!(s.state.error, "performance-rollback");
     assert!(s.change(&io, Change::Balanced(true)));
     assert!(s.state.error.is_empty());
-    io.bytes.replace(Some(r#"{"version":7}"#.into()));
+    io.bytes.replace(Some(r#"{"version":8}"#.into()));
     assert!(!s.change(&io, Change::Scale(50)));
     assert_eq!(s.state.error, "preferences-version");
     assert!(!s.change(&io, Change::Autostart(true)));
@@ -251,6 +260,80 @@ fn game_edits_and_cancellation() {
     io.cancel_on_read.set(true);
     assert!(!s.change(&io, Change::Balanced(false)));
     assert_eq!(s.state.error, "cancelled");
-    assert_eq!(*io.runtime.borrow(), ["ignore", "pause"]);
+    assert_eq!(*io.runtime.borrow(), ["ignore", "monitor"]);
     assert_eq!(io.saves.get(), 2);
+}
+
+#[test]
+fn v6_keeps_effective_rules_without_activating_wallpaper_presets() {
+    for action in ["ignore", "pause"] {
+        let mut old = json!({
+            "version":6, "language":"zh-CN", "uiTheme":"dark-violet", "autostart":true,
+            "wallpaperDirectory":"", "interfaceScale":75,"updateReminders":false,
+            "gamePrograms":["C:/界面/示例.exe"],
+            "performanceSettings":{
+                "fullscreenBehavior":action,"focusBehavior":"pause","batteryBehavior":"pause",
+                "powerSaverBehavior":"pause","remoteDesktopBehavior":"pause",
+                "restartAfterLockScreen":true,"displayPausePolicy":"all","algorithm":"foreground"
+            }
+        });
+        let prefs = Preferences::decode(&old.to_string()).unwrap();
+        let rules = &prefs.performance_settings;
+        assert_eq!(rules.fullscreen_behavior, action);
+        assert_eq!(rules.maximized_behavior, "monitor");
+        assert_eq!(rules.focus_behavior, "ignore");
+        assert_eq!(rules.battery_behavior, "ignore");
+        assert_eq!(prefs.game_behaviors, [action]);
+        let upgraded = prefs.encode();
+        assert!(
+            !upgraded.contains("powerSaverBehavior")
+                && !upgraded.contains("restartAfterLockScreen")
+        );
+        assert_eq!(Preferences::decode(&upgraded).unwrap(), prefs);
+        old["performanceSettings"]["displayPausePolicy"] = json!("per-display");
+        let per_display = Preferences::decode(&old.to_string()).unwrap();
+        assert_eq!(per_display.performance_settings.fullscreen_behavior,
+                   if action == "pause" { "monitor" } else { "ignore" });
+        old["performanceSettings"]["algorithm"] = json!("unknown");
+        assert!(Preferences::decode(&old.to_string()).is_err());
+    }
+}
+#[test]
+fn program_rules_remain_paired_through_reorder_removal_and_rollback() {
+    let io = Fake::default();
+    let mut s = Service::new(&wide(EXE), true);
+    assert!(s.load_preferences(&io));
+    assert!(s.change(&io, Change::AddGame("A.exe".into())));
+    assert!(s.change(&io, Change::AddGame("B.exe".into())));
+    assert_eq!(s.state.preferences.game_behaviors, ["pause", "pause"]);
+    assert!(s.change(&io, Change::GameBehavior(1, "monitor".into())));
+    assert!(s.change(&io, Change::Games(vec!["B.exe".into(), "A.exe".into()])));
+    assert_eq!(s.state.preferences.game_behaviors, ["monitor", "pause"]);
+    assert!(s.change(&io, Change::RemoveGame(1)));
+    let committed = s.state.preferences.clone();
+    assert_eq!(committed.game_programs, ["B.exe"]);
+    assert_eq!(committed.game_behaviors, ["monitor"]);
+    assert_eq!(Preferences::decode(&committed.encode()).unwrap(), committed);
+    for invalid in [
+        Change::GameBehavior(0, "stop".into()),
+        Change::GameBehavior(1, "ignore".into()),
+    ] {
+        assert!(!s.change(&io, invalid));
+        assert_eq!(s.state.preferences, committed);
+    }
+    io.failed_save.set(true);
+    assert!(!s.change(&io, Change::GameBehavior(0, "ignore".into())));
+    assert_eq!(s.state.preferences, committed);
+    let mut raw = codec::object(&committed.encode()).unwrap();
+    for invalid in [
+        json!([]),
+        json!(["pause", "ignore"]),
+        json!(["stop"]),
+        json!(null),
+    ] {
+        raw["gameBehaviors"] = invalid;
+        assert!(Preferences::decode(&raw.to_string()).is_err());
+    }
+    raw.as_object_mut().unwrap().remove("gameBehaviors");
+    assert!(Preferences::decode(&raw.to_string()).is_err());
 }

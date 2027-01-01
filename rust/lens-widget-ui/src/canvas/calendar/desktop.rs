@@ -102,7 +102,7 @@ struct Host {
     select: extern "C" fn(HWND),
     forget: extern "C" fn(HWND),
     visible: extern "C" fn(HWND) -> bool,
-    occluded: extern "C" fn(HWND) -> bool,
+    defer_render: extern "C" fn(HWND, bool) -> bool,
     wallpaper: extern "C" fn(),
     refresh_time: Service,
     today: extern "C" fn(Context, *mut Date),
@@ -434,7 +434,7 @@ impl Desktop {
         }
         let h = &self.h;
         let w = self.window.get();
-        if !self.applying.get() && self.bitmap().valid() && (h.occluded)(w) {
+        if (h.defer_render)(w, self.applying.get() || !self.bitmap().valid()) {
             return true;
         }
         let mut prefs = self.prefs();
@@ -518,6 +518,9 @@ impl Desktop {
         let p = self.prefs();
         let style = p.look();
         let h = &self.h;
+        if (h.defer_render)(self.window.get(), true) {
+            return;
+        }
         if !matches!(style.material, 0 | 1) {
             (h.glass)(h.ctx, null());
             return;
