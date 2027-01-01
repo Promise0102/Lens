@@ -316,6 +316,12 @@ pub extern "system" fn Java_com_doraemon_windsend_ui_rust_RustUi_page(
         72 => super::backup::screen(&input),
         73 => super::home::transfers(&input),
         74 => super::device::draft(&input),
+        75 => super::lists::details(&input),
+        76 => super::forms::prompt(&input),
+        77 => super::forms::editors(&input),
+        78 => super::lists::history_controls(&input),
+        79 => super::forms::preferences(&input),
+        80 => super::widgets::home_frame(&input),
         49 => super::palette::scheme(&input),
         50 => super::palette::theme(&input),
         // Size and line height in sp, font weight, tracking in hundredths

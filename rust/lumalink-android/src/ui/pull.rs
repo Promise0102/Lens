@@ -14,6 +14,7 @@ const CANCEL: i32 = 3;
 const PRE_SCROLL: i32 = 4;
 const POST_SCROLL: i32 = 5;
 const FLING: i32 = 6;
+const FRAME: i32 = 7;
 
 const DRAGGED: i32 = 1;
 const HAPTIC: i32 = 2;
@@ -30,6 +31,13 @@ fn step(event: i32, delta: f32, state: &mut [f32; 8]) -> i32 {
         return 0;
     }
     match event {
+        // Independent frame buffer. Never mutate the gesture authorization
+        // state while an animation is running or after a re-grab.
+        FRAME => {
+            state[5] = motion(21, state[0], delta, state[1]);
+            state[6] = motion(4, state[5], 0., threshold);
+            0
+        }
         DOWN | CANCEL | FLING => {
             state[0] = if event == DOWN { 1. } else { 0. };
             state[2] = 0.;
@@ -80,6 +88,32 @@ fn step(event: i32, delta: f32, state: &mut [f32; 8]) -> i32 {
     }
 }
 
+#[test]
+fn native_pull_frames_keep_the_drag_anchor_and_never_submit() {
+    let mut p = [1., 0., 0., 0., 96., -1., 0., 0.];
+    assert_eq!(dispatch(POST_SCROLL, 96., &mut p), DRAGGED | HAPTIC);
+    assert_eq!(p[5], 64.);
+    let mut frame = [p[1], 64., 0., 0., 96., 0., 0., 0.];
+    for elapsed in [0., 80., 260.] {
+        assert_eq!(step(FRAME, elapsed, &mut frame), 0);
+        assert!((48.0..=64.0).contains(&frame[6]));
+    }
+    assert_eq!(frame[5..7], [64., 48.]);
+    frame[1] = 0.;
+    assert_eq!(step(FRAME, -1., &mut frame), 0);
+    assert_eq!(frame[5..7], [0., 0.]);
+}
+
+fn dispatch(event: i32, delta: f32, state: &mut [f32; 8]) -> i32 {
+    let effects = step(event, delta, state);
+    if effects & DRAGGED != 0 {
+        // The host replaces the rebound input before each event, so return
+        // the visible offset in that slot instead of a second JNI call.
+        state[5] = motion(4, state[1], 0., state[4]);
+    }
+    effects
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_doraemon_windsend_ui_rust_RustUi_pull(
     env: JNIEnv,
@@ -92,7 +126,7 @@ pub extern "system" fn Java_com_doraemon_windsend_ui_rust_RustUi_pull(
     if env.get_float_array_region(&buffer, 0, &mut state).is_err() {
         return 0;
     }
-    let effects = step(event, delta, &mut state);
+    let effects = dispatch(event, delta, &mut state);
     if env.set_float_array_region(&buffer, 0, &state).is_err() {
         0
     } else {

@@ -63,7 +63,6 @@
 #include "platform/windows/music_system_fonts.h"
 #include "platform/windows/widget_ui/desktop_level.h"
 #include "platform/windows/widget_ui/LumeWidgetPositionEditor.h"
-#include "apps/shell/picker_graphics.h"
 #include "apps/shell/widget_instances.h"
 #include "apps/shell/clock_session.h"
 #include <objbase.h>

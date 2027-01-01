@@ -20,13 +20,9 @@ impl Text {
 pub enum Primitive {
     Rect,
     Round,
-    Border,
-    Line,
-    Disc,
-    Ring,
-    Centered,
-    Label,
-    Icon,
+    Line = 3,
+    Label = 7,
+    Icon = 8,
 }
 #[repr(C)]
 pub struct Command {
@@ -55,23 +51,6 @@ impl Canvas {
                 text: Text {
                     data: std::ptr::null(),
                     len: 0,
-                },
-            },
-        );
-    }
-    pub fn centered(&self, text: &str, area: Area, color: u32, size: f32) {
-        let units: Vec<_> = text.encode_utf16().collect();
-        (self.send)(
-            self.context,
-            &Command {
-                kind: Primitive::Centered,
-                area,
-                argb: color,
-                width: size,
-                icon: 0,
-                text: Text {
-                    data: units.as_ptr(),
-                    len: units.len(),
                 },
             },
         );

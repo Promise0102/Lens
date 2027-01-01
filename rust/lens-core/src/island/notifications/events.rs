@@ -52,60 +52,36 @@ impl Seen {
         true
     }
 }
-#[unsafe(no_mangle)]
-pub extern "C" fn lens_notice_seen_new(capacity: usize) -> *mut Seen {
-    Box::into_raw(Box::new(Seen::with_capacity(capacity)))
-}
-/// # Safety
-/// The unique owner releases its handle once after the worker stops.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn lens_notice_seen_drop(s: *mut Seen) {
-    if !s.is_null() {
-        drop(unsafe { Box::from_raw(s) })
-    }
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn lens_notice_seen_reset(s: &mut Seen, since: i64) {
+pub fn seen_reset(s: &mut Seen, since: i64) {
     *s = Seen {
         since,
         capacity: s.capacity,
         ..Seen::default()
     }
 }
-#[unsafe(no_mangle)]
-pub extern "C" fn lens_notice_seen_can(s: &Seen, id: u32, at: i64, refresh: bool) -> bool {
+pub fn seen_can(s: &Seen, id: u32, at: i64, refresh: bool) -> bool {
     if refresh {
         s.current(at) && matches!(s.versions.get(&(id, at)), Some(Some(_)))
     } else {
         s.can_accept((id, at))
     }
 }
-#[unsafe(no_mangle)]
-pub extern "C" fn lens_notice_seen_add(
-    s: &mut Seen,
-    id: u32,
-    at: i64,
-    versioned: bool,
-    hash: usize,
-) -> bool {
+pub fn seen_add(s: &mut Seen, id: u32, at: i64, versioned: bool, hash: usize) -> bool {
     s.accept((id, at), versioned.then_some(hash))
 }
 
-#[repr(C)]
 #[derive(Default, Clone, Copy)]
 struct Stamp {
     hash: usize,
     at: u64,
     origins: u32,
 }
-#[repr(C)]
 #[derive(Default)]
 pub struct Recent {
     rows: [Stamp; 16],
     count: usize,
 }
-#[unsafe(no_mangle)]
-pub extern "C" fn lens_notice_recent(s: &mut Recent, hash: usize, origin: u32, now: u64) -> bool {
+pub fn recent(s: &mut Recent, hash: usize, origin: u32, now: u64) -> bool {
     if hash == 0 {
         return true;
     }
@@ -140,26 +116,23 @@ pub extern "C" fn lens_notice_recent(s: &mut Recent, hash: usize, origin: u32, n
     true
 }
 
-#[repr(C)]
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Banner {
-    heading: usize,
-    body: usize,
-    length: usize,
-    label: u64,
+    pub heading: usize,
+    pub body: usize,
+    pub length: usize,
+    pub label: u64,
 }
-#[repr(C)]
 pub struct Version {
-    heading: usize,
-    body: usize,
-    length: usize,
-    prefix: usize,
-    empty: usize,
-    same_source: bool,
-    has_title: bool,
+    pub heading: usize,
+    pub body: usize,
+    pub length: usize,
+    pub prefix: usize,
+    pub empty: usize,
+    pub same_source: bool,
+    pub has_title: bool,
 }
-#[unsafe(no_mangle)]
-pub extern "C" fn lens_notice_banner(old: &mut Banner, next: &Version, serial: &mut u64) -> bool {
+pub fn banner(old: &mut Banner, next: &Version, serial: &mut u64) -> bool {
     if !next.has_title && next.length == 0 {
         return false;
     }
@@ -181,27 +154,24 @@ pub extern "C" fn lens_notice_banner(old: &mut Banner, next: &Version, serial: &
     old.length = next.length;
     true
 }
-#[repr(C)]
 #[derive(Default)]
 pub struct Attention {
-    due: u64,
-    last_rich: u64,
-    placeholder_at: u64,
+    pub due: u64,
+    pub last_rich: u64,
+    pub placeholder_at: u64,
 }
-fn recent(now: u64, then: u64, limit: u64) -> bool {
+fn within(now: u64, then: u64, limit: u64) -> bool {
     then != 0 && now.wrapping_sub(then) <= limit
 }
-#[repr(u32)]
 pub enum Merge {
     Drop,
     Save,
     Reuse,
     Keep,
 }
-#[unsafe(no_mangle)]
-pub extern "C" fn lens_notice_merge(a: &mut Attention, now: u64, placeholder: bool) -> Merge {
+pub fn merge(a: &mut Attention, now: u64, placeholder: bool) -> Merge {
     if placeholder {
-        if recent(now, a.last_rich, 3000) || recent(now, a.placeholder_at, 3000) {
+        if within(now, a.last_rich, 3000) || within(now, a.placeholder_at, 3000) {
             return Merge::Drop;
         }
         a.due = 0;
@@ -210,13 +180,12 @@ pub extern "C" fn lens_notice_merge(a: &mut Attention, now: u64, placeholder: bo
     } else {
         a.due = 0;
         a.last_rich = now;
-        let reuse = recent(now, a.placeholder_at, 3500);
+        let reuse = within(now, a.placeholder_at, 3500);
         a.placeholder_at = 0;
         if reuse { Merge::Reuse } else { Merge::Keep }
     }
 }
-#[unsafe(no_mangle)]
-pub extern "C" fn lens_notice_flash(
+pub fn flash(
     a: &mut Attention,
     last: &mut u64,
     now: u64,
@@ -225,12 +194,12 @@ pub extern "C" fn lens_notice_flash(
     allowed: bool,
     denied: bool,
 ) -> bool {
-    if recent(now, *last, 4999) {
+    if within(now, *last, 4999) {
         return false;
     }
     *last = now;
     if !qq && o.summary() || (o.preview || allowed) && !denied {
-        if !recent(now, a.last_rich, 1800) {
+        if !within(now, a.last_rich, 1800) {
             a.due = now.wrapping_add(1450)
         }
         false
@@ -238,11 +207,10 @@ pub extern "C" fn lens_notice_flash(
         true
     }
 }
-#[unsafe(no_mangle)]
-pub extern "C" fn lens_notice_next_summary(now: u64, last: u64, flashed: bool) -> u64 {
+pub fn next_summary(now: u64, last: u64, flashed: bool) -> u64 {
     if flashed {
         now.wrapping_add(400)
-    } else if recent(now, last, 1199) {
+    } else if within(now, last, 1199) {
         last.wrapping_add(1200)
     } else {
         now.wrapping_add(2000)
@@ -268,28 +236,22 @@ mod tests {
         assert!(!seen.accept((3, 2), Some(1)));
         assert!(seen.accept((3, 5), Some(1)));
         assert!(!seen.accept((1, 2), None));
-        lens_notice_seen_reset(&mut seen, 2);
+        seen_reset(&mut seen, 2);
         assert!(seen.accept((1, 2), None));
     }
     #[test]
     fn channels_merge_once_per_occurrence_and_only_until_expiry() {
         let mut s = Recent::default();
         for channel in [0, 0, 1, 1, 2, 2] {
-            assert_eq!(lens_notice_recent(&mut s, 123, channel, 1), channel == 0)
+            assert_eq!(recent(&mut s, 123, channel, 1), channel == 0)
         }
-        assert!(!lens_notice_recent(&mut s, 123, 3, 3001));
-        assert!(lens_notice_recent(&mut s, 123, 3, 3002));
+        assert!(!recent(&mut s, 123, 3, 3001));
+        assert!(recent(&mut s, 123, 3, 3002));
         let mut a = Attention::default();
-        assert!(matches!(lens_notice_merge(&mut a, 10, true), Merge::Save));
-        assert!(matches!(lens_notice_merge(&mut a, 3010, true), Merge::Drop));
-        assert!(matches!(
-            lens_notice_merge(&mut a, 3510, false),
-            Merge::Reuse
-        ));
-        assert!(matches!(lens_notice_merge(&mut a, 6511, true), Merge::Save));
-        assert!(matches!(
-            lens_notice_merge(&mut a, 10012, false),
-            Merge::Keep
-        ));
+        assert!(matches!(merge(&mut a, 10, true), Merge::Save));
+        assert!(matches!(merge(&mut a, 3010, true), Merge::Drop));
+        assert!(matches!(merge(&mut a, 3510, false), Merge::Reuse));
+        assert!(matches!(merge(&mut a, 6511, true), Merge::Save));
+        assert!(matches!(merge(&mut a, 10012, false), Merge::Keep));
     }
 }

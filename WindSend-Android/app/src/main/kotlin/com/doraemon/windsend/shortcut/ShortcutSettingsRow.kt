@@ -3,13 +3,11 @@ package com.doraemon.windsend.shortcut
 import com.doraemon.windsend.ui.rust.CanvasSegments
 import com.doraemon.windsend.ui.rust.RustBox
 import com.doraemon.windsend.ui.rust.RustLabelAction
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.fillMaxWidth
 import com.doraemon.windsend.ui.rust.RustRing
 import com.doraemon.windsend.ui.rust.RustDropdownMenu
 import com.doraemon.windsend.ui.rust.RustDropdownMenuItem
 import com.doraemon.windsend.ui.rust.RustIcon
-import com.doraemon.windsend.ui.rust.RustListItem
 import androidx.compose.material3.MaterialTheme
 import com.doraemon.windsend.ui.rust.RustText
 import com.doraemon.windsend.ui.rust.RustTextButton
@@ -32,26 +30,6 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import com.doraemon.windsend.R
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.transfer.TransferDirection
-import com.doraemon.windsend.ui.settings.listItemColorsForEnabled
-
-@Composable
-internal fun ShortcutSettingsRow(shortcuts: LauncherShortcuts, devices: List<DeviceProfile>, device: DeviceProfile? = null) {
-    var editing by rememberSaveable(device?.id) { mutableStateOf(false) }
-    RustListItem(
-        modifier = Modifier.clickable { editing = true },
-        colors = listItemColorsForEnabled(true),
-        leadingContent = { RustIcon("push_pin_outlined", null) },
-        headlineContent = { RustText(stringResource(R.string.shortcut_menu)) },
-        supportingContent = {
-            RustText(
-                if (device == null) stringResource(R.string.shortcut_settings_hint)
-                else stringResource(R.string.shortcut_direct_hint, device.name),
-            )
-        },
-        trailingContent = { RustIcon("chevron_right", null) },
-    )
-    if (editing) ShortcutSheet(shortcuts, devices, device) { editing = false }
-}
 
 private val targetSaver = Saver<ShortcutTarget, String>(
     save = { it.suffix },
@@ -65,7 +43,7 @@ private sealed interface PinnedState {
 }
 
 @Composable
-private fun ShortcutSheet(
+internal fun ShortcutSheet(
     shortcuts: LauncherShortcuts,
     devices: List<DeviceProfile>,
     fixed: DeviceProfile?,

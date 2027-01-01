@@ -343,7 +343,7 @@ extern "C" fn lens_widget_encode(w: &Window, out: Sink, l: Limits) -> bool {
     w.encode(l).is_some_and(|s| out.send(&s))
 }
 #[unsafe(no_mangle)]
-extern "C" fn lens_widget_load(files: &Files, path: Str, w: &mut Window, l: Limits) -> i32 {
+pub(super) extern "C" fn lens_widget_load(files: &Files, path: Str, w: &mut Window, l: Limits) -> i32 {
     files.load(
         path,
         |s| Window::decode(s, l),
@@ -354,7 +354,7 @@ extern "C" fn lens_widget_load(files: &Files, path: Str, w: &mut Window, l: Limi
     )
 }
 #[unsafe(no_mangle)]
-extern "C" fn lens_widget_save(files: &Files, path: Str, w: &Window, l: Limits) -> bool {
+pub(super) extern "C" fn lens_widget_save(files: &Files, path: Str, w: &Window, l: Limits) -> bool {
     w.encode(l).is_some_and(|s| {
         path.get()
             .is_some_and(|path| files.save(path, &s, |s| Window::decode(s, l)))

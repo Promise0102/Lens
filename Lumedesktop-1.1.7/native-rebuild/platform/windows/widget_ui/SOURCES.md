@@ -2,8 +2,8 @@
 
 `lume-widget-ui` 是独立静态库，提供组件菜单、颜色选择器与位置编辑器，
 不依赖时钟库或时钟控制器。各组件只传入当前值、接收确认结果，自行负责命令、
-保存与生命周期。公开头文件可独立使用；颜色选择器仍要求调用方初始化 GDI+，
-菜单使用系统主题与 GDI，不需要 GDI+。
+保存与生命周期。公开头文件可独立使用；颜色选择器使用软件 Direct2D 和 DirectWrite。
+菜单使用系统主题，弹出窗口负责配对启动及释放 GDI+。
 
 `LumeWidgetMenu.cpp/.h`、`StdAfx.h` 和 `resource.h` 最初来自原 Lume 的
 `src/lume-electron-shell/widgets/widget-menu-source/`。
@@ -46,6 +46,8 @@
 
 菜单布局、键鼠判定、动画和颜色选择器绘制代码位于
 [widgets](../../../../../rust/lens-core/src/widgets/)，继续沿用本页所列原始来源和许可证。
-widget_draw.h 将 Rust 的同步绘制命令交给 GDI+ 和 DirectWrite。
-本目录负责窗口生命周期、系统输入法、原生编辑框、焦点及模态消息循环。
+[lens-widget-ui](../../../../../rust/lens-widget-ui/src/canvas/) 管理窗口、原生编辑框、焦点和模态消息循环。
+菜单仍经 widget_draw.h 调用 GDI+。颜色与位置编辑器直接调用 Rust 核心，使用 Rust 的
+DirectWrite 适配和 Win32 输入法。rounded.rs 处理 DWM 边缘、圆角命中与像素覆盖。
+widget_editors.cpp 保留旧有 Show 接口，转接应用窗口层级和编辑菜单。
 吸附计算由 widgets/snap.rs 实现，core/widget/snap_geometry.h 为其提供坐标和边缘状态。

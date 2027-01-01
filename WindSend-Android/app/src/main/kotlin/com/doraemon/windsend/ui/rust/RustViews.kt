@@ -29,16 +29,16 @@ internal class HomeTree(
     private fun commands() = List(next()) { HomeCommand.entries[next()] }
     val body = Body.entries[next()]
     val drawHeader = next() != 0
-    val addSize = next().dp
-    val side = next().dp
-    val top = next().dp
-    val bottom = next().dp
-    val gap = next().dp
-    val maxWidth = next().dp
-    val stateX = next().dp
-    val stateY = next().dp
-    val popupWidth = next().dp
-    val transferGap = next().dp
+    val addSize = next()
+    val side = next()
+    val top = next()
+    val bottom = next()
+    val gap = next()
+    val maxWidth = next()
+    val stateX = next()
+    val stateY = next()
+    val popupWidth = next()
+    val transferGap = next()
     val header = commands()
     val menu = commands()
     val colors = List(next() / 2) { next() to (next() != 0) }
@@ -56,8 +56,8 @@ internal enum class Setting {
 
 internal class SettingsTree(sdk: Int, notifications: Boolean) {
     private val nodes = RustUi.page(1, intArrayOf(sdk, notifications.bit()))
-    val margin = nodes[0].dp
-    val headingGap = nodes[1].dp
+    val margin = nodes[0]
+    val headingGap = nodes[1]
     val groups = nodes.groups(2) { Setting.entries[it] }
 }
 

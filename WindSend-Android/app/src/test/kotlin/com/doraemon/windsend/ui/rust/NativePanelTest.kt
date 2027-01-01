@@ -6,6 +6,92 @@ import org.junit.Test
 import kotlin.math.abs
 
 class NativePanelTest {
+    @Test
+    fun homeFrameKeepsFeedbackAboveTheActionAndExternalPaddingOutOfItsHitBox() {
+        for (width in listOf(220, 360, 940)) for (height in listOf(144, 420, 900)) {
+            val ltr = RustUi.page(80, intArrayOf(width, height, 1000, 0, 260, 58, 220, 270))
+            val rtl = RustUi.page(80, intArrayOf(width, height, 1000, 1, 260, 58, 220, 270))
+            assertEquals(height, ltr[0] + ltr[1])
+            assertEquals(width, ltr[3] + rtl[3] + ltr[2])
+            assertTrue(ltr[6] >= ltr[0])
+            assertTrue(ltr[6] + ltr[7] <= ltr[4])
+            assertEquals(ltr.drop(4), rtl.drop(4))
+        }
+    }
+
+    @Test
+    fun preferenceLayoutKeepsTheTrackAndRestoresTheValueAfterCancelledDrag() {
+        assertEquals(listOf(600, 16, 8, 4, 48, 16, 12), RustUi.page(79, intArrayOf(420, 1000, 16, 8)).toList())
+        assertEquals(listOf(600, 6, 8, 4, 48, 8, 12), RustUi.page(79, intArrayOf(240, 1800, 16, 8)).toList())
+        for (rtl in 0..1) {
+            fun track(kind: Int, pending: Int, x: Float): List<Int> {
+                val state = intArrayOf(1, 8, 3, pending, kind, 240, 1000, rtl)
+                RustUi.place(17, x, state)
+                return state.take(2)
+            }
+            val right = if (rtl == 1) 1 else 8
+            assertEquals(listOf(right, 0), track(1, 3, 240f))
+            assertEquals(listOf(3, 0), track(4, right, 0f))
+            assertEquals(listOf(right, 1), track(2, 3, 240f))
+            assertEquals(listOf(6, 1), track(5, 3, 6f))
+            assertEquals(listOf(if (rtl == 1) 2 else 4, 1), track(7, 3, 0f))
+        }
+    }
+
+    @Test
+    fun historyControlsScrollWithoutTakingTheWholeScreenOrShrinkingHitTargets() {
+        val regular = RustUi.page(78, intArrayOf(400, 1000))
+        val small = RustUi.page(78, intArrayOf(245, 2000))
+        assertEquals(listOf(48, 8, 16, 252, 220, 60), regular.toList())
+        assertEquals(listOf(48, 4, 16, 400, 336, 60), small.toList())
+        for (edit in 0..1) for (text in 0..1) {
+            val search = intArrayOf(edit, text, 0)
+            RustUi.place(22, 0f, search)
+            assertEquals(listOf(edit, edit * text, 1 - edit), search.toList())
+        }
+    }
+
+    @Test
+    fun relayAndPairingEditorsKeepTargetsAndSubmitAfterValidation() {
+        val large = RustUi.page(77, intArrayOf(2_000))
+        assertEquals(listOf(52, 8, 13, 16, 48, 8, 144, 3, 5), large.toList())
+        for (mode in 0..2) for (error in 0..1) {
+            val count = RustUi.page(24, intArrayOf(mode, 0, 1, 1, 0, error)).size - 1
+            val prompt = RustUi.page(76, intArrayOf(220, 200, 1800, 0, 1, 0, count, 2, 0, 1))
+            assertEquals(listOf(-1) + (0 until count) + (-2), prompt.drop(3))
+        }
+        assertEquals(listOf(1, 1, 0, 0, 1, 2, 3, 4),
+            RustUi.page(23, intArrayOf(220, 1800, 1, 1, 1, 1)).toList())
+    }
+
+    @Test
+    fun promptRowsKeepAllCommandsAndWrapTheEntireAccessibleDescription() {
+        val rows = RustUi.page(76, intArrayOf(260, 220, 1800, 420, 1, 1, 10, 2, 0))
+        assertEquals(listOf(420, 12, 8, -1, -2) + (0..9), rows.toList())
+        val caption = RustUi.page(76, intArrayOf(360, 600, 1000, 0, 0, 1, 0, 1, 0))
+        assertEquals(listOf(-1, -2), caption.drop(3))
+        for (rtl in listOf(false, true)) {
+            layout("""{"kind":"prompt","title":"1","detail":"1","actions":[],"shaped":true,"rtl":$rtl}""",
+                180, 2f, 0, -1)
+        }
+    }
+
+    @Test
+    fun detailSheetDoesNotSelectLoadingPrefixesOrExpandHugeFileLists() {
+        fun plan(kind: Int, content: Int, count: Int, files: Int = 0) =
+            RustUi.page(75, intArrayOf(kind, content, 1, count, 90, files, 4, 1, 0, 1500)).toList()
+        assertEquals(listOf(0, 0, 0, 180, 0, 1), plan(0, 0, 2))
+        assertEquals(listOf(1, 1, 0, 180), plan(0, 1, 1))
+        assertEquals(listOf(1, 7, 1, 180, 2), plan(0, 2, 7))
+        assertEquals(listOf(2, 0, 0, 180, 3), plan(0, 3, 0))
+        assertEquals(listOf(3, 0, 0, 180, 4, 6), plan(2, 0, 0, 1))
+        assertEquals(listOf(4, 100_000, 1, 180, 8), plan(3, 0, 0, 100_000))
+        for (rtl in listOf(false, true)) {
+            layout("""{"kind":"row","title":"1","detail":"1","leading":true,"actions":[],"shaped":true,"rtl":$rtl}""",
+                160, 2f, 0, -1)
+        }
+    }
+
     private fun layout(body: String, width: Int, scale: Float, count: Int, blocked: Int, fields: Int = 0): FloatArray {
         val handle = RustUi.panel(0L, body.toByteArray(), 0L)
         assertTrue(handle != 0L)

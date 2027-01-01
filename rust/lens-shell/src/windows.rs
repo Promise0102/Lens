@@ -8,13 +8,13 @@ use windows_sys::Win32::{
     System::Threading::{CreateEventW, CreateMutexW, OpenEventW, ReleaseMutex},
     UI::{
         HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
-        WindowsAndMessaging::{FindWindowW, MB_ICONINFORMATION, MessageBoxW, PostMessageW, WM_APP},
+        WindowsAndMessaging::{FindWindowW, MB_ICONINFORMATION, MessageBoxW, PostMessageW},
     },
 };
 use windows_sys::core::w;
 
 const MARKER: *const u16 = w!("Local\\LumaDeskWindow.135");
-const TRAY_OPEN: u32 = WM_APP + 42;
+const TRAY_OPEN: u32 = lens_widget_ui::messages::TRAY_OPEN;
 
 struct Instance {
     mutex: HANDLE,

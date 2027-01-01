@@ -2,6 +2,87 @@
 //! Neither device names nor installed application identifiers cross this API.
 use super::sheets;
 
+/// Shared prompt order. Only presence flags and host measurements enter
+/// this plan. Never serialize a clipboard preview, peer, endpoint or error.
+pub(super) fn prompt(input: &[i32]) -> Vec<i32> {
+    let (input, editing) = match input {
+        [start @ .., editing] if start.len() == 9 => (start, *editing != 0),
+        _ => (input, false),
+    };
+    let &[
+        width,
+        height,
+        scale,
+        cap,
+        title,
+        message,
+        rows @ 0..=65535,
+        buttons,
+        gap,
+    ] = input
+    else {
+        return vec![];
+    };
+    let mut slots = [width, height, 0, 0, 0, 0, 0, 0, 0];
+    super::interaction::place(18, scale as f32 / 1000., &mut slots);
+    let compact = slots[8] != 0;
+    let caption = title != 0 || message != 0;
+    let bare = !caption && rows == 1 && buttons == 0;
+    let limit = if cap > 0 { cap.clamp(180, 640) } else { 480 };
+    let inset = if bare { 0 } else { slots[0] };
+    let spacing = if gap > 0 { gap.min(32) } else { slots[1] };
+    let mut plan = vec![limit, inset, spacing];
+    if caption {
+        plan.push(-1);
+    }
+    // Keep long lists directly reachable on small screens without hiding
+    // the cancel/close command behind dozens of devices.
+    let first = !editing && rows > if compact { 4 } else { 8 };
+    if first && buttons > 0 {
+        plan.push(-2);
+    }
+    plan.extend(0..rows);
+    if !first && buttons > 0 {
+        plan.push(-2);
+    }
+    plan
+}
+
+/// The Android editor receives geometry once per window. Its Editable,
+/// selection, composing text and obscured data all stay local to the host.
+pub(super) fn editors(input: &[i32]) -> Vec<i32> {
+    let &[scale] = input else {
+        return vec![];
+    };
+    let inset = if scale > 1300 { 8 } else { 12 };
+    let port = 96 * scale.clamp(1000, 1500) / 1000;
+    // Min height, inset, caption sp, text sp, reveal target, spacing,
+    // port width next to host, certificate min/max lines.
+    vec![52, inset, 13, 16, 48, 8, port, 3, 5]
+}
+
+#[test]
+fn editable_forms_keep_submit_after_the_last_field_and_font_target_is_bounded() {
+    let form = prompt(&[260, 190, 2000, 0, 1, 0, 9, 2, 0, 1]);
+    assert_eq!(&form[3..], [-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, -2]);
+    assert_eq!(editors(&[1000]), [52, 12, 13, 16, 48, 8, 96, 3, 5]);
+    assert_eq!(editors(&[i32::MAX]), [52, 8, 13, 16, 48, 8, 144, 3, 5]);
+}
+
+#[test]
+fn prompt_preserves_each_row_once_and_limits_width_without_lost_actions() {
+    let plan = |scale, count, buttons| prompt(&[360, 620, scale, 0, 1, 1, count, buttons, 0]);
+    assert_eq!(&plan(1000, 2, 2)[3..], [-1, 0, 1, -2]);
+    assert_eq!(&plan(1500, 5, 1)[3..], [-1, -2, 0, 1, 2, 3, 4]);
+    assert_eq!(&plan(1500, 0, 1)[3..], [-1, -2]);
+    assert_eq!(&plan(1500, 0, 0)[3..], [-1]);
+    assert_eq!(
+        prompt(&[180, 260, 1700, 368, 0, 0, 1, 0, 8]),
+        [368, 0, 8, 0]
+    );
+    assert!(plan(1000, -1, 2).is_empty());
+}
+
 const TITLE: i32 = 0;
 const HINT: i32 = 1;
 const FIELD: i32 = 2;
@@ -44,6 +125,24 @@ impl Form {
         self.add(CANCEL);
         self.row(SAVE, 0, valid);
     }
+}
+
+// Settings and peer preferences share the same layout and keyboard targets.
+pub(super) fn preferences(input: &[i32]) -> Vec<i32> {
+    let &[width, scale, margin, gap] = input else {
+        return vec![];
+    };
+    let compact = i64::from(width) * 1000 < 336 * i64::from(scale.max(1000));
+    let pad = if compact { 6 } else { margin.clamp(4, 24) };
+    vec![
+        600,
+        pad,
+        gap.clamp(4, 12),
+        4,
+        48,
+        if compact { 8 } else { 16 },
+        12,
+    ]
 }
 
 pub(super) fn settings(input: &[i32]) -> Vec<i32> {

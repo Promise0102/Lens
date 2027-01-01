@@ -1,8 +1,15 @@
 package com.doraemon.windsend.ui.history
 
+import android.content.res.Resources
+import com.doraemon.windsend.ui.rust.UiAction
+import com.doraemon.windsend.ui.rust.PanelRow
+import com.doraemon.windsend.ui.rust.Prompt
+import com.doraemon.windsend.ui.rust.RustUi
+import com.doraemon.windsend.ui.rust.confirmationPrompt
+import com.doraemon.windsend.ui.device.deviceAddressLabel
+import androidx.compose.ui.graphics.asImageBitmap
 import com.doraemon.windsend.ui.rust.RustFlowRow
 import com.doraemon.windsend.ui.rust.RustStackScope
-import com.doraemon.windsend.ui.rust.RustUi
 import com.doraemon.windsend.ui.rust.bit
 import com.doraemon.windsend.ui.rust.previewLayer
 import com.doraemon.windsend.ui.rust.RustVisibility
@@ -10,29 +17,21 @@ import com.doraemon.windsend.ui.rust.RustSurface
 import com.doraemon.windsend.ui.rust.RustBox
 import com.doraemon.windsend.ui.rust.RustColumn
 import com.doraemon.windsend.ui.rust.RustRow
-import com.doraemon.windsend.ui.rust.RustLabelAction
 import androidx.compose.foundation.Image
 import com.doraemon.windsend.ui.rust.Chrome
 import com.doraemon.windsend.ui.rust.rustChrome
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
-import com.doraemon.windsend.ui.rust.RustDialog
-import com.doraemon.windsend.ui.rust.RustCheck
 import com.doraemon.windsend.ui.rust.RustRing
 import com.doraemon.windsend.ui.rust.RustIcon
 import com.doraemon.windsend.ui.rust.RustIconButton
-import com.doraemon.windsend.ui.rust.RustListItem
 import androidx.compose.material3.MaterialTheme
 import com.doraemon.windsend.ui.rust.RustText
-import com.doraemon.windsend.ui.rust.RustTextButton
 import kotlinx.coroutines.delay
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -42,17 +41,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalAccessibilityManager
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -61,9 +56,6 @@ import androidx.compose.ui.window.DialogProperties
 import com.doraemon.windsend.R
 import com.doraemon.windsend.history.HistoryFileItem
 import com.doraemon.windsend.protocol.device.DeviceProfile
-import com.doraemon.windsend.ui.device.DeviceAddress
-import com.doraemon.windsend.ui.device.DeviceIcon
-import com.doraemon.windsend.ui.device.DeviceName
 
 @Composable
 internal fun InlineModalFeedbackBanner(
@@ -135,7 +127,7 @@ internal fun HistoryImagePreviewDialog(
     LaunchedEffect(uriString) {
         loading = true
         bitmap = if (!uriString.isNullOrBlank()) {
-            HistoryThumbnailLoader.loadFullPreview(context, uriString)
+            HistoryThumbnailLoader.loadFullPreview(context, uriString)?.asImageBitmap()
         } else {
             null
         }
@@ -238,120 +230,38 @@ internal fun ImagePreviewDialog(
     }
 }
 
-@Composable
-internal fun HistoryResendDeviceDialog(
-    devices: List<DeviceProfile>,
-    contentSummary: String,
-    onSelectDevice: (DeviceProfile) -> Unit,
-    onDismiss: () -> Unit,
-) {
+internal fun Resources.resendPrompt(
+    devices: List<DeviceProfile>, contentSummary: String,
+    onSelectDevice: (DeviceProfile) -> Unit, onDismiss: () -> Unit,
+): Prompt {
     val dialog = RustUi.page(34, intArrayOf(0, devices.size, 0))
     if (dialog[0] != 0) {
         val target = devices.first()
-        RustDialog(
-            onDismissRequest = onDismiss,
-            title = { RustText(stringResource(R.string.history_resend_confirm_title, target.name)) },
-            text = {
-                RustText(
-                    text = contentSummary,
-                    maxLines = dialog[1],
-                    overflow = TextOverflow.Ellipsis,
-                )
-            },
-            dismissButton = {
-                RustLabelAction(stringResource(R.string.common_cancel), onClick = onDismiss)
-            },
-            confirmButton = {
-                RustLabelAction(stringResource(R.string.common_send), style = "filled", onClick = { onSelectDevice(target) })
-            },
-        )
-        return
+        return Prompt(onDismiss, getString(R.string.history_resend_confirm_title, target.name),
+            contentSummary, owner = target, actions = listOf(
+                UiAction("plain", getString(R.string.common_cancel), tap = onDismiss),
+                UiAction("filled", getString(R.string.common_send)) { onSelectDevice(target) },
+            ))
     }
-
-    RustDialog(
-        onDismissRequest = onDismiss,
-        title = { RustText(stringResource(R.string.history_resend_select_device)) },
-        text = {
-            RustColumn(
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                devices.forEach { device ->
-                    RustListItem(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable { onSelectDevice(device) },
-                        leadingContent = { DeviceIcon(device) },
-                        headlineContent = { DeviceName(device) },
-                        supportingContent = { DeviceAddress(device) },
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            RustLabelAction(stringResource(R.string.common_cancel), onClick = onDismiss)
-        },
-    )
+    return Prompt(onDismiss, getString(R.string.history_resend_select_device),
+        rows = devices.map { device ->
+            PanelRow("row", device.name, deviceAddressLabel(this, device),
+                if (device.isRelayOnly) "cloud" else "computer",
+                actions = listOf(UiAction("main") { onSelectDevice(device) }), owner = device)
+        }, actions = listOf(UiAction("plain", getString(R.string.common_cancel), tap = onDismiss)))
 }
 
-@Composable
-internal fun HistoryDeleteConfirmDialog(onConfirm: () -> Unit, onDismiss: () -> Unit) =
-    HistoryConfirmation(1, R.string.history_delete_title, stringResource(R.string.history_delete_message),
-        R.string.common_delete, onDismiss) { onConfirm() }
-
-@Composable
-internal fun HistoryCleanupConfirmDialog(
-    maxDays: Int,
-    maxCount: Int,
-    onConfirm: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val resources = LocalResources.current
-    val message = stringResource(R.string.history_cleanup_message,
-        formatRetentionDays(resources, maxDays), formatRetentionCount(resources, maxCount))
-    HistoryConfirmation(2, R.string.history_cleanup_title, message,
-        R.string.history_cleanup_confirm, onDismiss) { onConfirm() }
-}
-
-@Composable
-internal fun HistoryClearConfirmDialog(
-    onConfirm: (includePinned: Boolean) -> Unit,
-    onDismiss: () -> Unit,
-) = HistoryConfirmation(3, R.string.history_clear_title, stringResource(R.string.history_clear_message),
-    R.string.common_clear, onDismiss, onConfirm)
-
-@Composable
-private fun HistoryConfirmation(
-    kind: Int, title: Int, message: String, action: Int, onDismiss: () -> Unit, onConfirm: (Boolean) -> Unit,
-) {
-    var includePinned by remember(kind) { mutableStateOf(false) }
-    val controls = RustUi.page(34, intArrayOf(kind, 0, includePinned.bit()))
-    RustDialog(
-        onDismissRequest = onDismiss,
-        title = { RustText(stringResource(title)) },
-        text = {
-            RustColumn(
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                RustText(message)
-                if (controls[0] != 0) RustRow(
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
-                        .toggleable(includePinned, role = Role.Checkbox) { includePinned = it }
-                        .padding(vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    RustCheck(checked = includePinned, onCheckedChange = null)
-                    Spacer(modifier = Modifier.width(6.dp))
-                    RustText(stringResource(R.string.history_clear_include_pinned), style = MaterialTheme.typography.bodyMedium)
-                }
-            }
-        },
-        dismissButton = { RustLabelAction(stringResource(R.string.common_cancel), onClick = onDismiss) },
-        confirmButton = {
-            val confirm = { onConfirm(controls[2] != 0) }
-            if (controls[1] != 0) RustTextButton(onClick = confirm) {
-                RustText(stringResource(action), color = MaterialTheme.colorScheme.error)
-            } else RustLabelAction(stringResource(action), style = "filled", onClick = confirm)
-        },
+internal fun Resources.historyPrompt(
+    owner: HistoryInteraction, kind: Int, title: Int, message: String, action: Int,
+    onDismiss: () -> Unit, pinned: Boolean = false, toggle: () -> Unit = {},
+    onConfirm: (Boolean) -> Unit,
+): Prompt {
+    val controls = RustUi.page(34, intArrayOf(kind, 0, pinned.bit()))
+    val rows = if (controls[0] == 0) emptyList() else listOf(
+        PanelRow("check", getString(R.string.history_clear_include_pinned), open = pinned,
+            actions = listOf(UiAction("main", tap = toggle))),
     )
+    return confirmationPrompt(title, message, action, onDismiss, controls[1] != 0, rows, owner) {
+        onConfirm(controls[2] != 0)
+    }
 }

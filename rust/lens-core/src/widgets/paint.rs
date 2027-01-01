@@ -23,6 +23,29 @@ pub struct Writer {
     put: extern "C" fn(Ptr, Wide),
 }
 impl Writer {
+    pub fn send_units(self, s: &[u16]) {
+        (self.put)(
+            self.ctx,
+            Wide {
+                data: s.as_ptr(),
+                len: s.len(),
+            },
+        )
+    }
+    pub fn receive(call: impl FnOnce(Writer) -> bool) -> Option<Vec<u16>> {
+        extern "C" fn receive(ctx: Ptr, v: Wide) {
+            // The output vector belongs to the synchronous invocation below.
+            unsafe {
+                *ctx.cast::<Vec<u16>>() = v.units().to_owned();
+            }
+        }
+        let mut units = Vec::new();
+        call(Writer {
+            ctx: (&raw mut units).cast(),
+            put: receive,
+        })
+        .then_some(units)
+    }
     pub fn send(self, s: &str) {
         wide(s, |text| (self.put)(self.ctx, text))
     }

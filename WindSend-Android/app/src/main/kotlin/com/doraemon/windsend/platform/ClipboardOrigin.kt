@@ -3,12 +3,6 @@ package com.doraemon.windsend.platform
 import android.content.ClipData
 import android.content.ClipDescription
 import android.os.PersistableBundle
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.remember
-import androidx.compose.ui.platform.ClipEntry
-import androidx.compose.ui.platform.Clipboard
-import androidx.compose.ui.platform.LocalClipboard
 import com.doraemon.windsend.protocol.sync.ClipboardRevision
 
 private const val EXTRA_WINDSEND_WRITE = "com.doraemon.windsend.extra.CLIPBOARD_WRITE"
@@ -24,20 +18,4 @@ internal fun ClipData.markAppWrite() {
 internal fun ClipDescription.revision(): ClipboardRevision? {
     if (extras?.getBoolean(EXTRA_WINDSEND_WRITE) == true) return ClipboardRevision.AppWrite
     return timestamp.takeIf { it > 0L }?.let(ClipboardRevision::External)
-}
-
-// Let Compose handle selection, cut and rich spans. Tag the write in the window that
-// owns the text, since a sheet or dialog can replace its parent's LocalClipboard.
-@Composable
-internal fun ProvideAppClipboard(content: @Composable () -> Unit) {
-    val platform = LocalClipboard.current
-    val clipboard = remember(platform) {
-        object : Clipboard by platform {
-            override suspend fun setClipEntry(clipEntry: ClipEntry?) {
-                clipEntry?.clipData?.markAppWrite()
-                platform.setClipEntry(clipEntry)
-            }
-        }
-    }
-    CompositionLocalProvider(LocalClipboard provides clipboard, content = content)
 }

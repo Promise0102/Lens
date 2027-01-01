@@ -1,13 +1,12 @@
 package com.doraemon.windsend.ui.settings
 
+import com.doraemon.windsend.ui.rust.DialogSurface
+import com.doraemon.windsend.ui.rust.NativeFeed
 import android.animation.ValueAnimator
-import android.app.Dialog
 import android.content.Context
 import android.content.res.Resources
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.Typeface
-import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.os.SystemClock
 import android.text.InputFilter
@@ -15,25 +14,20 @@ import android.text.InputType
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams
-import android.view.Window
-import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
 import androidx.compose.material3.ColorScheme
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.view.ViewCompat
 import androidx.core.widget.doAfterTextChanged
 import com.doraemon.windsend.R
-import com.doraemon.windsend.ui.rust.RustControlPainter
 import com.doraemon.windsend.ui.rust.RustUi
 import com.doraemon.windsend.ui.rust.Setting
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
-import kotlin.math.roundToInt
 
 internal enum class FormRole {
     Title, Hint, Field, Reset, Cancel, Save, Option, Divider, App, Scanning, Empty,
@@ -46,14 +40,12 @@ internal class FormItem(val text: String = "", val click: (() -> Unit)? = null)
  * editor and radio nodes while text changes or PackageManager results arrive. */
 internal class SettingsFormWindow(
     context: Context,
-    val res: Resources,
+    res: Resources,
     val setting: Setting,
     colors: ColorScheme,
     private val close: () -> Unit,
-) : Dialog(context) {
+) : DialogSurface(NativeFeed(context, res, colors)) {
     val scope = MainScope()
-    private val dp = res.displayMetrics.density
-    private val painter = RustControlPainter(dp)
     private val paper = colors.surfaceContainerHigh.toArgb()
     private val ink = colors.onSurface.toArgb()
     private val muted = colors.onSurfaceVariant.toArgb()
@@ -64,42 +56,7 @@ internal class SettingsFormWindow(
     private var active = true
     private var back: (() -> Unit)? = null
     private var onEdit: ((String) -> Unit)? = null
-    private var widthLimit = 0
     private var nested = false
-
-    private fun px(dpValue: Int) = (dp * dpValue).roundToInt()
-    private val body = LinearLayout(context).apply {
-        orientation = LinearLayout.VERTICAL
-        layoutDirection = res.configuration.layoutDirection
-    }
-    private val scroll = object : ScrollView(context) {
-        init {
-            addView(body, LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
-            layoutDirection = res.configuration.layoutDirection
-        }
-        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-            val available = (MeasureSpec.getSize(widthMeasureSpec) - px(32)).coerceAtLeast(0)
-            val width = if (MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.UNSPECIFIED) widthLimit
-                else minOf(widthLimit, available)
-            super.onMeasure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), heightMeasureSpec)
-        }
-        override fun draw(canvas: Canvas) {
-            val save = canvas.save()
-            canvas.translate(scrollX.toFloat(), scrollY.toFloat())
-            painter.draw(canvas, this, edge, 6, paper, ink)
-            canvas.restoreToCount(save)
-            super.draw(canvas)
-        }
-    }
-
-    init {
-        requestWindowFeature(Window.FEATURE_NO_TITLE)
-        window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-        @Suppress("DEPRECATION")
-        window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
-        setContentView(scroll, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
-        setCanceledOnTouchOutside(true)
-    }
 
     override fun cancel() {
         if (!active) return

@@ -6,6 +6,20 @@ import android.content.Context
 import android.widget.EditText
 import com.doraemon.windsend.platform.markAppWrite
 
+internal fun Context.copyTaggedRange(text: CharSequence, start: Int, end: Int): Boolean {
+    val clipboard = getSystemService(ClipboardManager::class.java) ?: return false
+    return try {
+        val clip = ClipData.newPlainText("", text.subSequence(start, end).toString())
+        clip.markAppWrite()
+        clipboard.setPrimaryClip(clip)
+        true
+    } catch (_: Exception) {
+        // Never fall through to an unmarked platform write or lose the
+        // source selection when Android rejects an oversized transaction.
+        false
+    }
+}
+
 internal open class TaggedEditor(context: Context) : EditText(context) {
     protected open val allowClipboard get() = true
 
@@ -16,16 +30,7 @@ internal open class TaggedEditor(context: Context) : EditText(context) {
         val start = minOf(selectionStart, selectionEnd)
         val end = maxOf(selectionStart, selectionEnd)
         if (!allowClipboard || !isEnabled || start < 0 || end <= start || end > length()) return false
-        val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return false
-        val clip = ClipData.newPlainText("", text.subSequence(start, end).toString())
-        try {
-            clip.markAppWrite()
-            clipboard.setPrimaryClip(clip)
-        } catch (_: Exception) {
-            // Do not fall through to an unmarked platform copy or lose
-            // the source selection if Android rejected an oversized cut.
-            return true
-        }
+        if (!context.copyTaggedRange(text, start, end)) return true
         if (id == android.R.id.cut) text.delete(start, end) else setSelection(end)
         return true
     }

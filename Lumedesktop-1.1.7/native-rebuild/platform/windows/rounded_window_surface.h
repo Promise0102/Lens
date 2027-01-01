@@ -18,9 +18,6 @@ public:
     void Present(float radiusPixels);
 private:
     HDC target_=nullptr,memory_=nullptr;
-    HBITMAP bitmap_=nullptr;
-    HGDIOBJ old_=nullptr;
-    unsigned* pixels_=nullptr;
-    int width_=0,height_=0;
+    void* surface_=nullptr;
 };
 }

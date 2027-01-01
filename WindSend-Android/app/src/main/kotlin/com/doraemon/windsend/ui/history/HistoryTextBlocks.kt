@@ -1,7 +1,7 @@
 package com.doraemon.windsend.ui.history
 
 /**
- * Compose measures a scrollable Text in full, even if only a few lines are visible.
+ * Android measures each TextView in full, even if only a few lines are visible.
  * Compute just the requested slices so opening a multi-MiB entry neither lays it all
  * out on the UI thread nor allocates a second copy of the body.
  */

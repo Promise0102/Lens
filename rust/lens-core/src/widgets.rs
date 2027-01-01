@@ -1,6 +1,7 @@
 //! Shared desktop widget controls. Keep native handles and DirectWrite resources
 //! in the host, pass borrowed state and synchronous drawing callbacks only.
 mod canvas;
+mod instances;
 mod menu;
 pub use menu::popup;
 pub use menu::{
@@ -8,7 +9,7 @@ pub use menu::{
     lens_surface_tick,
 };
 pub use settings::{Limits, Window};
-mod picker;
+pub mod picker;
 pub mod snap;
 
 pub(crate) mod settings;
@@ -21,10 +22,11 @@ mod spectrum;
 pub mod clock;
 
 mod almanac;
-mod performance;
+pub mod performance;
 mod timers;
 mod today;
 
 mod moments;
 
 pub(crate) mod session;
+pub use session::panel;

@@ -1,27 +1,16 @@
 package com.doraemon.windsend.ui.settings
 
+import android.content.Intent
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.doraemon.windsend.shortcut.ShortcutSheet
+import com.doraemon.windsend.shortcut.TilePreferencesActivity
 import com.doraemon.windsend.ui.rust.SettingsTree
 import com.doraemon.windsend.ui.rust.Setting
-import com.doraemon.windsend.ui.rust.RustBox
-import com.doraemon.windsend.ui.rust.RustColumn
-import com.doraemon.windsend.ui.rust.RustStackScope
-import com.doraemon.windsend.ui.rust.CanvasTool
 import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.annotation.StringRes
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import com.doraemon.windsend.ui.rust.rustScroll
-import androidx.compose.material3.ExperimentalMaterial3Api
-import com.doraemon.windsend.ui.rust.RustDivider
 import androidx.compose.material3.MaterialTheme
-import com.doraemon.windsend.ui.rust.RustScaffold
-import com.doraemon.windsend.ui.rust.RustText
-import com.doraemon.windsend.ui.rust.RustTopBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.key
@@ -30,16 +19,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalResources
-import androidx.compose.ui.res.pluralStringResource
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -58,19 +40,13 @@ import com.doraemon.windsend.runtime.AppUiSettings
 import com.doraemon.windsend.runtime.PullSyncTarget
 import com.doraemon.windsend.runtime.StartupMetrics
 import com.doraemon.windsend.shortcut.LauncherShortcuts
-import com.doraemon.windsend.shortcut.ShortcutSettingsRow
-import com.doraemon.windsend.shortcut.TileSettingsRow
 import com.doraemon.windsend.ui.feedback.ActionFeedback
 import com.doraemon.windsend.ui.history.formatRetentionCount
 import com.doraemon.windsend.ui.history.formatRetentionDays
-import com.doraemon.windsend.ui.layout.centeredMaxContentWidth
-import com.doraemon.windsend.ui.layout.withoutBottom
 import com.doraemon.windsend.ui.theme.ThemePreference
-import com.doraemon.windsend.ui.theme.scaffoldTopBarColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SettingsScreen(
     shortcuts: LauncherShortcuts,
@@ -100,7 +76,6 @@ internal fun SettingsScreen(
     onRecordPickerFailure: (purpose: String, opId: String, err: Throwable) -> Unit,
 ) {
     val context = LocalContext.current
-    val layoutDirection = LocalLayoutDirection.current
     val resources = LocalResources.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var selectedForm by remember { mutableStateOf<Setting?>(null) }
@@ -174,165 +149,78 @@ internal fun SettingsScreen(
         }
     }
 
-    @Composable
-    fun RenderSetting(setting: Setting) {
-        when (setting) {
-            Setting.Name -> NavigationSettingRow(
-                R.string.settings_local_device_name, "smartphone",
-                settings.localDeviceName, onClick = { selectedForm = Setting.Name },
-            )
-            Setting.Backup -> BackupSettingsRow(onOpenBackup)
-            Setting.Shortcuts -> ShortcutSettingsRow(shortcuts, devices)
-            Setting.Tiles -> TileSettingsRow()
-            Setting.PullSync -> {
-                val pullSyncLabel = when {
-                    followsFirstDevice -> stringResource(R.string.settings_pull_sync_first)
-                    syncDevice != null -> syncDevice.name
-                    else -> stringResource(R.string.settings_pull_sync_disabled)
-                }
-                NavigationSettingRow(
-                    R.string.settings_pull_sync_device, "sync",
-                    pullSyncLabel, onClick = { selectedForm = Setting.PullSync },
-                )
-            }
-            Setting.FileFolder -> NavigationSettingRow(
-                R.string.settings_file_save_dir, "folder",
-                fileSaveDisplay ?: stringResource(R.string.settings_file_save_dir_default),
-                reset = if (settings.fileSaveTreeUri != null) ({ onFileSaveTreeChanged(null) }) else null,
-            ) {
-                launchDirectoryPicker(purpose = PURPOSE_SAVE_FILE_DIR) {
-                    fileDirPicker.launch(null)
-                }
-            }
-            Setting.ImageFolder -> NavigationSettingRow(
-                R.string.settings_image_save_dir, "image",
-                imageSaveDisplay ?: stringResource(R.string.settings_image_save_dir_default),
-                reset = if (settings.imageSaveTreeUri != null) ({ onImageSaveTreeChanged(null) }) else null,
-            ) {
-                launchDirectoryPicker(purpose = PURPOSE_SAVE_IMAGE_DIR) {
-                    imageDirPicker.launch(null)
-                }
-            }
-            Setting.Picker -> {
-                val filePickerSummary = when (val pref = settings.filePickerPreference) {
-                    FilePickerPreference.SystemDocument -> {
-                        stringResource(R.string.settings_file_picker_system_document)
-                    }
-
-                    FilePickerPreference.SystemContent -> {
-                        stringResource(R.string.settings_file_picker_system_content)
-                    }
-
-                    is FilePickerPreference.CustomApp -> {
-                        stringResource(
-                            R.string.settings_file_picker_custom_summary,
-                            customPickerLabel ?: pref.packageName,
-                        )
-                    }
-                }
-                NavigationSettingRow(
-                    R.string.settings_file_picker, "file_present",
-                    filePickerSummary, onClick = { selectedForm = Setting.Picker },
-                )
-            }
-            Setting.Routing -> NavigationSettingRow(
-                R.string.settings_vpn_routing, "security",
-                stringResource(settings.vpnRouting.labelRes()), onClick = { selectedForm = Setting.Routing },
-            )
-            Setting.Notifications -> NavigationSettingRow(
-                R.string.settings_transfer_notifications, "devices",
-                stringResource(R.string.settings_transfer_notifications_disabled), onClick = onEnableTransferNotifications,
-            )
-            Setting.Language -> {
-                val languageLabel = stringResource(settings.appLanguage.labelRes())
-                NavigationSettingRow(
-                    R.string.settings_language, "language",
-                    languageLabel, onClick = { selectedForm = Setting.Language },
-                )
-            }
-            Setting.SystemTheme -> SwitchSettingRow(
-                headlineText = stringResource(R.string.settings_follow_system_theme),
-                glyph = "brightness_auto",
-                checked = settings.themePreference == ThemePreference.FOLLOW_SYSTEM,
-                onCheckedChange = onFollowSystemThemeChanged,
-            )
-            Setting.DynamicColor -> SwitchSettingRow(
-                headlineText = stringResource(R.string.settings_dynamic_color),
-                supportingText = stringResource(R.string.settings_dynamic_color_subtitle),
-                glyph = "palette",
-                checked = settings.useDynamicColor,
-                onCheckedChange = onDynamicColorChanged,
-            )
-            Setting.History -> NavigationSettingRow(
-                R.string.settings_history_open, "history",
-                stringResource(R.string.settings_history_open_subtitle), onClick = onOpenHistory,
-            )
-            Setting.RetentionDays -> NavigationSettingRow(
-                R.string.settings_history_max_days, "calendar_today",
-                formatRetentionDays(resources, settings.historyMaxDays), onClick = { selectedForm = Setting.RetentionDays },
-            )
-            Setting.RetentionCount -> NavigationSettingRow(
-                R.string.settings_history_max_count, "storage",
-                formatRetentionCount(resources, settings.historyMaxCount), onClick = { selectedForm = Setting.RetentionCount },
-            )
-            Setting.LogLevel -> NavigationSettingRow(
-                R.string.settings_min_log_level, "tune",
-                settings.diagnosticMinLevel.name, onClick = { selectedForm = Setting.LogLevel },
-            )
-            Setting.Diagnostics -> {
-                val startupSummary = startupMetrics.firstFrameMillis?.let {
-                    stringResource(R.string.settings_first_frame_ms, it)
-                } ?: stringResource(R.string.settings_measuring_first_frame)
-                NavigationSettingRow(
-                    R.string.settings_diagnostics_entry, "bug_report",
-                    pluralStringResource(R.plurals.settings_diagnostics_summary,
-                        recordedEventCount.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
-                        recordedEventCount, startupSummary), onClick = onOpenDiagnostics,
-                )
-            }
-        }
-    }
-
+    var editingShortcut by rememberSaveable { mutableStateOf(false) }
     val tree = remember(notificationsEnabled) { SettingsTree(Build.VERSION.SDK_INT, notificationsEnabled) }
-    RustScaffold(
-        topBar = {
-            RustTopBar(
-                colors = scaffoldTopBarColors(),
-                title = { RustText(stringResource(R.string.settings_title)) },
-                navigationIcon = {
-                    CanvasTool("back", stringResource(R.string.common_back), onClick = onBack)
-                },
-            )
-        },
-    ) { innerPadding ->
-        RustBox(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding.withoutBottom(layoutDirection))
-                .rustScroll(rememberScrollState()),
-            contentAlignment = Alignment.TopCenter,
-        ) {
-            RustColumn(
-                modifier = Modifier
-                    .centeredMaxContentWidth()
-                    .padding(start = tree.margin, top = tree.margin, end = tree.margin,
-                        bottom = tree.margin + innerPadding.calculateBottomPadding()),
-                verticalArrangement = Arrangement.spacedBy(tree.margin),
-            ) {
-                for ((group, rows) in tree.groups) key(group) {
-                    SettingsSection(sectionTitles[group], tree.headingGap) {
-                        rows.forEachIndexed { index, setting ->
-                            if (index > 0) RustDivider()
-                            key(setting) { RenderSetting(setting) }
-                        }
-                    }
+    val panel = SettingsRows(resources)
+    with(panel) {
+        for ((group, rows) in tree.groups) {
+            heading(sectionTitles[group])
+            for (setting in rows) when (setting) {
+                Setting.Name -> navigate(R.string.settings_local_device_name, "smartphone", settings.localDeviceName) {
+                    selectedForm = setting
+                }
+                Setting.Backup -> navigate(R.string.backup_title, "backup",
+                    resources.getString(R.string.backup_subtitle), onClick = onOpenBackup)
+                Setting.Shortcuts -> navigate(R.string.shortcut_menu, "push_pin_outlined",
+                    resources.getString(R.string.shortcut_settings_hint)) { editingShortcut = true }
+                Setting.Tiles -> navigate(R.string.tile_menu, "quick_settings", resources.getString(R.string.tile_settings_hint)) {
+                    // The locale override may give us a non-Activity context on Android 8–12.
+                    context.startActivity(Intent(context, TilePreferencesActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }
+                Setting.PullSync -> navigate(R.string.settings_pull_sync_device, "sync", when {
+                    followsFirstDevice -> resources.getString(R.string.settings_pull_sync_first)
+                    syncDevice != null -> syncDevice.name
+                    else -> resources.getString(R.string.settings_pull_sync_disabled)
+                }) { selectedForm = setting }
+                Setting.FileFolder -> navigate(R.string.settings_file_save_dir, "folder",
+                    fileSaveDisplay ?: resources.getString(R.string.settings_file_save_dir_default),
+                    reset = if (settings.fileSaveTreeUri != null) ({ onFileSaveTreeChanged(null) }) else null) {
+                    launchDirectoryPicker(PURPOSE_SAVE_FILE_DIR) { fileDirPicker.launch(null) }
+                }
+                Setting.ImageFolder -> navigate(R.string.settings_image_save_dir, "image",
+                    imageSaveDisplay ?: resources.getString(R.string.settings_image_save_dir_default),
+                    reset = if (settings.imageSaveTreeUri != null) ({ onImageSaveTreeChanged(null) }) else null) {
+                    launchDirectoryPicker(PURPOSE_SAVE_IMAGE_DIR) { imageDirPicker.launch(null) }
+                }
+                Setting.Picker -> navigate(R.string.settings_file_picker, "file_present", when (val pref = settings.filePickerPreference) {
+                    FilePickerPreference.SystemDocument -> resources.getString(R.string.settings_file_picker_system_document)
+                    FilePickerPreference.SystemContent -> resources.getString(R.string.settings_file_picker_system_content)
+                    is FilePickerPreference.CustomApp -> resources.getString(R.string.settings_file_picker_custom_summary,
+                        customPickerLabel ?: pref.packageName)
+                }) { selectedForm = setting }
+                Setting.Routing -> navigate(R.string.settings_vpn_routing, "security",
+                    resources.getString(settings.vpnRouting.labelRes())) { selectedForm = setting }
+                Setting.Notifications -> navigate(R.string.settings_transfer_notifications, "devices",
+                    resources.getString(R.string.settings_transfer_notifications_disabled), onClick = onEnableTransferNotifications)
+                Setting.Language -> navigate(R.string.settings_language, "language",
+                    resources.getString(settings.appLanguage.labelRes())) { selectedForm = setting }
+                Setting.SystemTheme -> toggle(R.string.settings_follow_system_theme, "brightness_auto",
+                    settings.themePreference == ThemePreference.FOLLOW_SYSTEM, change = onFollowSystemThemeChanged)
+                Setting.DynamicColor -> toggle(R.string.settings_dynamic_color, "palette", settings.useDynamicColor,
+                    resources.getString(R.string.settings_dynamic_color_subtitle), change = onDynamicColorChanged)
+                Setting.History -> navigate(R.string.settings_history_open, "history",
+                    resources.getString(R.string.settings_history_open_subtitle), onClick = onOpenHistory)
+                Setting.RetentionDays -> navigate(R.string.settings_history_max_days, "calendar_today",
+                    formatRetentionDays(resources, settings.historyMaxDays)) { selectedForm = setting }
+                Setting.RetentionCount -> navigate(R.string.settings_history_max_count, "storage",
+                    formatRetentionCount(resources, settings.historyMaxCount)) { selectedForm = setting }
+                Setting.LogLevel -> navigate(R.string.settings_min_log_level, "tune", settings.diagnosticMinLevel.name) {
+                    selectedForm = setting
+                }
+                Setting.Diagnostics -> {
+                    val startup = startupMetrics.firstFrameMillis?.let { resources.getString(R.string.settings_first_frame_ms, it) }
+                        ?: resources.getString(R.string.settings_measuring_first_frame)
+                    navigate(R.string.settings_diagnostics_entry, "bug_report",
+                        resources.getQuantityString(R.plurals.settings_diagnostics_summary,
+                            recordedEventCount.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+                            recordedEventCount, startup), onClick = onOpenDiagnostics)
                 }
             }
         }
     }
+    ShowPreferences(R.string.settings_title, onBack, panel, margin = tree.margin, gap = tree.headingGap)
+    if (editingShortcut) ShortcutSheet(shortcuts, devices, null) { editingShortcut = false }
 
-    // Only the main route participates in composition. Android owns the
-    // modal window and its IME, Rust supplies the complete settings form.
     selectedForm?.let { key ->
         val colors = MaterialTheme.colorScheme
         val peers = if (key == Setting.PullSync) devices else emptyList()
@@ -395,23 +283,6 @@ private val sectionTitles = intArrayOf(
     R.string.settings_section_history,
     R.string.settings_section_diagnostics,
 )
-
-@Composable
-private fun SettingsSection(
-    @StringRes titleRes: Int,
-    gap: androidx.compose.ui.unit.Dp,
-    content: @Composable RustStackScope.() -> Unit,
-) {
-    RustColumn(verticalArrangement = Arrangement.spacedBy(gap)) {
-        RustText(
-            text = stringResource(titleRes),
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.padding(horizontal = 4.dp).semantics { heading() },
-        )
-        SettingsSectionCard(content = content)
-    }
-}
 
 private const val PURPOSE_SAVE_FILE_DIR = "save_file_dir"
 private const val PURPOSE_SAVE_IMAGE_DIR = "save_image_dir"

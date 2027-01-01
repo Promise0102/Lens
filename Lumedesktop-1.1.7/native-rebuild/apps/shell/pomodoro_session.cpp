@@ -1,5 +1,4 @@
 #include "apps/shell/pomodoro_session.h"
-#include "apps/shell/picker_graphics.h"
 #include "apps/shell/widget_shell.h"
 #include "platform/windows/widget_ui/window_layer_policy.h"
 #include "platform/windows/material/glass_scope.h"
@@ -124,10 +123,9 @@ struct PomodoroSession::Impl{
     }
     std::wstring EditColor(HWND owner){
         if(shell.Busy()||!owner||!IsWindow(owner))return shell.State();
-        PickerGraphics graphics;
         LumeWidgetColor color{static_cast<BYTE>((stored.look.color>>16)&255),static_cast<BYTE>((stored.look.color>>8)&255),
                               static_cast<BYTE>(stored.look.color&255),static_cast<BYTE>(stored.look.alpha)};
-        if(!graphics.Ready()||!LumeWidgetColorPicker::Show(owner,color,RGB(255,255,255))||shell.Busy())return shell.State();
+        if(!LumeWidgetColorPicker::Show(owner,color,RGB(255,255,255))||shell.Busy())return shell.State();
         const unsigned rgb=(color.red<<16)|(color.green<<8)|color.blue;
         const int code=static_cast<int>(ui::PageCommand::PomodoroColor);
         return shell.State(true,Edit(code,rgb,color.alpha)>0);

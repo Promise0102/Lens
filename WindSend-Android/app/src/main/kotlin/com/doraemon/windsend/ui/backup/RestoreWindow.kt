@@ -5,6 +5,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.widget.AbsListView
 import android.widget.BaseAdapter
 import android.widget.LinearLayout
 import android.widget.ListView
@@ -32,6 +33,10 @@ internal class RestoreWindow(
     private val footer = PanelView(context)
     private var inline = false
     private var restore = true
+    private var revision = -1L
+    private var currentPlan: RestorePlan? = null
+    private var currentSelection: RestoreSelection? = null
+    private var visible = false
     private var headers = emptyList<RestoreRow>()
     private var draw: (PanelView, RestoreRow?, Int) -> Unit = { _, _, _ -> }
     private val adapter = object : BaseAdapter() {
@@ -46,8 +51,9 @@ internal class RestoreWindow(
         }
         override fun getView(position: Int, reusable: View?, parent: ViewGroup): View {
             val panel = reusable as? PanelView ?: PanelView(context)
-            panel.owner(getItemId(position))
-            draw(panel, getItem(position), position - headers.size)
+            val row = getItem(position)
+            panel.owner(if (row == null) revision else getItemId(position))
+            draw(panel, row, position - headers.size)
             return panel
         }
     }
@@ -57,12 +63,14 @@ internal class RestoreWindow(
         dividerHeight = feed.size(11)
         adapter = this@RestoreWindow.adapter
         isSaveEnabled = false
-        setOnScrollChangeListener { _, _, _, _, _ ->
-            if (childCount > 0 && isAttachedToWindow) {
-                scroll[0] = firstVisiblePosition
-                scroll[1] = getChildAt(0).top
+        setOnScrollListener(object : AbsListView.OnScrollListener {
+            override fun onScrollStateChanged(view: AbsListView, state: Int) = Unit
+            override fun onScroll(view: AbsListView, first: Int, count: Int, total: Int) {
+                if (count == 0 || !view.isAttachedToWindow || !visible) return
+                scroll[0] = first
+                scroll[1] = view.getChildAt(0).top - view.paddingTop
             }
-        }
+        })
     }
 
     init {
@@ -94,13 +102,21 @@ internal class RestoreWindow(
         prefs: List<Pair<String, Boolean>>, confirm: (RestorePlan) -> Unit,
     ) {
         importantForAccessibility = if (active) IMPORTANT_FOR_ACCESSIBILITY_AUTO else IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        // Cancel a press on the summary if a new selection, store snapshot,
+        // or operation replaced the plan between finger-down and finger-up.
+        if (plan !== currentPlan || selection !== currentSelection || active != visible) revision--
+        currentPlan = plan
+        currentSelection = selection
+        visible = active
+        val owner = revision
+        footer.owner(owner)
         headers = nodes.drop(2).map { RestoreRow.entries[it] }.filterNot { it == RestoreRow.Devices }
         val update = selection.conflicts == ConflictPolicy.UPDATE
         val all = nodes[1] != 0
         fun text(id: Int) = res.getString(id)
         fun action(role: String, label: String = "", enabled: Boolean = true, tap: () -> Unit) =
             listOf(UiAction(role, label, active && enabled) {
-                if (isAttachedToWindow && active && enabled && review.selection === selection) tap()
+                if (isAttachedToWindow && owner == revision && active && enabled && review.selection === selection) tap()
             })
         draw = { panel, row, index ->
             when (row) {

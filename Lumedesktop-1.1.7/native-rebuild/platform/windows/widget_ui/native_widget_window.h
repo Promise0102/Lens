@@ -88,6 +88,8 @@ public:
     // when persisting settings; Bounds() remains the actual layout/hit bounds.
     widget::Preferences PreferredBounds()const;
     WidgetMaterialState MaterialState()const;
+    // Borrow only while this window adapter is alive. Rust panels retain a UI-thread Rc.
+    const void* Controller() const {return state_;}
     static constexpr UINT UpdateMessage=WM_APP+0x620;
 private:
     NativeWidgetWindow(const NativeWidgetWindow&)=delete;

@@ -1,18 +1,12 @@
 #pragma once
-#include <windows.h>
-#include <memory>
+#include "core/dynamic_island/island_ffi.h"
+#include "platform/windows/diagnostics/runtime_log.h"
 #include <cstdint>
-#include <deque>
 #include <string>
 #include <string_view>
-#include <thread>
 #include <vector>
-#include <unordered_set>
-#include <unordered_map>
-#include <utility>
 
 namespace lume::platform::windows {
-namespace notice_policy {struct Seen;}
 struct NotificationReceiverOptions {
     bool enabled = false, qq = false, wechat = false, preview = false;
     // Additional, separately consented source. Never enables accessibility
@@ -41,60 +35,71 @@ struct ReceivedIslandNotification {
     std::wstring title, body;
     std::wstring conversation{}, app{};
 };
-// Exact identities only. Matching a display name, a substring, or a window
-// title could mistake another program for a messaging application.
-bool IsWeChatNotificationSource(std::wstring_view appUserModelId);
-bool IsQQNotificationSource(std::wstring_view appUserModelId);
-bool IsQQExecutablePath(std::wstring_view path);
-bool IsWeChatExecutablePath(std::wstring_view path);
-bool MatchesInstalledNotificationApp(std::string_view source, std::wstring_view identity, std::wstring_view target);
-enum class QQNotificationAccess { Unspecified, Allowed, Denied, Unavailable };
-enum class QQNotificationChannel { Disabled, System, Attention, AccessRequired, Denied, Unavailable };
 enum class NotificationOpenOrigin { Popup, History };
-// Only existing Windows access can expose notification content. Every other
-// state uses content-free Shell attention without requesting permission.
-QQNotificationChannel SelectQQNotificationChannel(bool enabled, bool packaged,
-                                                   QQNotificationAccess access, bool systemUsable);
-// Shared event/snapshot deduplication. Only stable numeric identity metadata is
-// retained. At capacity, older creations are dropped rather than replayed.
-class QQNotificationDeduplicator final {
-public:
-    static constexpr std::size_t Capacity = 2048;
-    QQNotificationDeduplicator();
-    ~QQNotificationDeduplicator();
-    QQNotificationDeduplicator(const QQNotificationDeduplicator&) = delete;
-    QQNotificationDeduplicator& operator=(const QQNotificationDeduplicator&) = delete;
-    void Reset(std::int64_t listeningSince);
-    bool CanAccept(std::uint32_t id, std::int64_t creationTime) const;
-    bool Accept(std::uint32_t id, std::int64_t creationTime);
-    bool CanRefresh(std::uint32_t id,std::int64_t creationTime) const;
-    bool AcceptVersion(std::uint32_t id,std::int64_t creationTime,std::size_t fingerprint);
-private:
-    notice_policy::Seen* seen_;
-};
 
+namespace notice_policy {
+using dynamic_island::ffi::Text;
+using dynamic_island::ffi::View;
+using Options = NotificationReceiverOptions;
+static_assert(sizeof(Options)==6 && offsetof(Options,ai)==5);
+struct Bytes {
+    const char* data;
+    std::size_t size;
+    std::string String() const {return {data,size};}
+};
+inline Bytes Borrow(std::string_view value){return {value.data(),value.size()};}
+inline std::wstring Copy(Text value){return {value.ptr,value.size};}
+
+struct Listener;
+struct ReceiverSnapshot {Bytes qq, wechat, ai; std::uint64_t epoch; bool realtime, summary;};
+struct Message {Bytes source, id; Text title, body, conversation, app;};
+static_assert(sizeof(ReceiverSnapshot)==64 && offsetof(ReceiverSnapshot,epoch)==48 && sizeof(Message)==96);
+extern "C" {
+    Listener* lens_receiver_new(void (*)(Bytes) noexcept);
+    void lens_receiver_free(Listener*);
+    void lens_receiver_configure(Listener*,const Options*);
+    void lens_receiver_target(Listener*,std::uintptr_t,UINT,WPARAM);
+    bool lens_receiver_request(Listener*,bool);
+    ReceiverSnapshot lens_receiver_state(const Listener*);
+    void lens_receiver_drain(Listener*,void*,void (*)(void*,const Message*) noexcept);
+    bool lens_receiver_open(Listener*,Bytes,bool);
+    void lens_receiver_stop(Listener*);
+}
+}
+
+// Windows callbacks and the bounded shutdown are owned by the Rust receiver.
+// This boundary only copies the borrowed fields used by DynamicIslandSession.
 class IslandNotificationReceiver final {
+    notice_policy::Listener* receiver_=notice_policy::lens_receiver_new([](notice_policy::Bytes detail) noexcept {
+        diag::Log("island-receiver",{detail.data,detail.size});
+    });
 public:
-    IslandNotificationReceiver();
-    ~IslandNotificationReceiver();
+    IslandNotificationReceiver() = default;
     IslandNotificationReceiver(const IslandNotificationReceiver&) = delete;
     IslandNotificationReceiver& operator=(const IslandNotificationReceiver&) = delete;
-    void Configure(NotificationReceiverOptions);
-    // Optional UI-thread dispatcher. Posts only the cookie (wParam) and zero
-    // lParam when notices become pending; never passes notice text or a pointer.
-    // Clear the target before destroying its HWND. Drain acknowledges the wake.
-    void SetWakeTarget(HWND, UINT message, WPARAM cookie);
-    // Only an explicit settings button may request system notification access.
-    bool RequestAccess(bool userInitiated=false);
-    NotificationReceiverState Snapshot() const;
-    std::vector<ReceivedIslandNotification> Drain();
-    // Restores an existing application window. A history click can also open
-    // its verified Windows Start entry using locally discovered metadata.
-    bool OpenApp(std::string_view source, NotificationOpenOrigin origin = NotificationOpenOrigin::Popup);
-    void Shutdown();
-private:
-    struct Impl;
-    std::shared_ptr<Impl> impl_;
-    std::thread worker_;
+    ~IslandNotificationReceiver(){notice_policy::lens_receiver_free(receiver_);}
+    void Configure(NotificationReceiverOptions next){notice_policy::lens_receiver_configure(receiver_,&next);}
+    void SetWakeTarget(HWND target,UINT message,WPARAM cookie){
+        notice_policy::lens_receiver_target(receiver_,reinterpret_cast<std::uintptr_t>(target),message,cookie);
+    }
+    bool RequestAccess(bool userInitiated=false){return notice_policy::lens_receiver_request(receiver_,userInitiated);}
+    NotificationReceiverState Snapshot() const {
+        const auto v=notice_policy::lens_receiver_state(receiver_);
+        return {v.qq.String(),v.wechat.String(),v.realtime,v.summary,v.epoch,v.ai.String()};
+    }
+    std::vector<ReceivedIslandNotification> Drain(){
+        std::vector<ReceivedIslandNotification> result;
+        notice_policy::lens_receiver_drain(receiver_,&result,[](void* output,const notice_policy::Message* row) noexcept {
+            using notice_policy::Copy;
+            static_cast<std::vector<ReceivedIslandNotification>*>(output)->push_back({
+                row->source.String(),row->id.String(),Copy(row->title),Copy(row->body),
+                Copy(row->conversation),Copy(row->app)});
+        });
+        return result;
+    }
+    bool OpenApp(std::string_view source,NotificationOpenOrigin origin=NotificationOpenOrigin::Popup){
+        return notice_policy::lens_receiver_open(receiver_,notice_policy::Borrow(source),origin==NotificationOpenOrigin::History);
+    }
+    void Shutdown(){notice_policy::lens_receiver_stop(receiver_);}
 };
 }

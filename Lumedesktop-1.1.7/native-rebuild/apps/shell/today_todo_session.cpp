@@ -1,6 +1,5 @@
 #include "apps/shell/today_todo_session.h"
 #include "apps/shell/widget_session_common.h"
-#include "apps/shell/picker_graphics.h"
 #include "core/widget/widget_preferences_store.h"
 #include "platform/windows/local_settings_file_store.h"
 #include "platform/windows/today_todo/today_todo_view.h"
@@ -95,10 +94,9 @@ struct TodayTodoSession::Impl {
         if(root!=this)return root->EditColor(owner);
         if(stopped||applying||!owner||!IsWindow(owner))return State();
         auto& target=Selected();
-        PickerGraphics graphics;
         const int panel=target.prefs.panelColor;
         LumeWidgetColor color{static_cast<BYTE>((panel>>16)&255),static_cast<BYTE>((panel>>8)&255),static_cast<BYTE>(panel&255),255};
-        if(!graphics.Ready()||!LumeWidgetColorPicker::Show(owner,color,RGB(44,44,46))||stopped)return State();
+        if(!LumeWidgetColorPicker::Show(owner,color,RGB(44,44,46))||stopped)return State();
         auto next=target.prefs;next.solid=true;next.transparent=false;next.acrylic=false;next.panelColor=(color.red<<16)|(color.green<<8)|color.blue;
         const bool saved=target.Apply(next);return State(true,saved);
     }

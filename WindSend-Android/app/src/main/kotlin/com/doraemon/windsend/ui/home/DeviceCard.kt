@@ -103,26 +103,27 @@ internal class DeviceList(
         onCancel: (TransferId) -> Unit, onClick: (DeviceProfile, DeviceButton, Boolean) -> Unit,
     ) {
         val first = !::tree.isInitialized
+        val restore = devices.isEmpty() && peers.isNotEmpty()
         val changed = first || tree !== layout || devices !== peers || slots !== order || transfers != requests || active != visible
         bindPull(gesture, visible)
         cancel = onCancel
         click = onClick
-        setPadding(paddingLeft, feed.px(layout.top.value.toInt()), paddingRight, bottom)
+        setPadding(paddingLeft, feed.px(layout.top), paddingRight, bottom)
         if (!changed) return
         if (devices !== peers) owners.update(peers)
         tree = layout
         slots = order
         transfers = requests
         devices = peers
-        dividerHeight = feed.px(layout.gap.value.toInt())
+        dividerHeight = feed.px(layout.gap)
         rows.notifyDataSetChanged()
-        if (first) setSelectionFromTop(viewport.scroll[0].coerceIn(0, peers.lastIndex), viewport.scroll[1])
+        if (restore) setSelectionFromTop(viewport.scroll[0].coerceIn(0, peers.lastIndex), viewport.scroll[1])
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         if (::tree.isInitialized) {
             val width = MeasureSpec.getSize(widthMeasureSpec)
-            val inset = maxOf(feed.px(tree.side.value.toInt()), (width - feed.px(tree.maxWidth.value.toInt())) / 2)
+            val inset = maxOf(feed.px(tree.side), (width - feed.px(tree.maxWidth)) / 2)
             setPadding(inset, paddingTop, inset, paddingBottom)
         }
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
@@ -137,7 +138,7 @@ internal class DeviceList(
         }
         fun show(position: Int, token: Long) {
             val device = devices[position]
-            fun live() = active && isShown && owners.current(device.id, token)
+            fun live() = active && isShown && main.tag == token && owners.current(device.id, token)
             main.owner(token)
             main.deviceCard(res, theme, device, tree.rows[position], active) { role, held ->
                 if (live()) click(device, role, held)
@@ -148,7 +149,7 @@ internal class DeviceList(
                 removeViews(1, childCount - 1)
                 tasks = ids
                 for (id in ids) addView(PanelView(context), LayoutParams(LayoutParams.MATCH_PARENT,
-                    LayoutParams.WRAP_CONTENT).apply { topMargin = feed.px(tree.transferGap.value.toInt()) })
+                    LayoutParams.WRAP_CONTENT).apply { topMargin = feed.px(tree.transferGap) })
             }
             queue.forEachIndexed { index, at ->
                 val item = transfers[at]

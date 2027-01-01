@@ -1,4 +1,7 @@
 #include "platform/windows/dynamic_island/notification_audio.h"
+#include <cmath>
+#include <cstdint>
+#include <optional>
 #include "platform/windows/dynamic_island/off_work_voice_captions.h"
 #include <array>
 #include <cstdlib>
@@ -11,6 +14,28 @@
 
 using namespace lume::platform::windows;
 namespace {
+// The same Rust parser is used by the production waveOut stream. This
+// harness exercises the packaged resource without opening a sound device.
+constexpr unsigned CountdownMilliseconds=6000;
+constexpr std::size_t NotificationAudioMaxBytes=4u*1024u*1024u;
+struct NotificationPcmWave {
+    std::uint16_t channels,bitsPerSample,blockAlign;
+    std::uint32_t sampleRate,bytesPerSecond;
+    std::size_t dataOffset,dataBytes;
+    unsigned DurationMilliseconds() const {
+        return static_cast<unsigned>((dataBytes*1000ull+bytesPerSecond-1)/bytesPerSecond);
+    }
+};
+extern "C" bool lens_pcm_decode(const std::uint8_t*,std::size_t,NotificationPcmWave*);
+extern "C" float lens_pcm_level(const std::uint8_t*,std::size_t,std::size_t);
+std::optional<NotificationPcmWave> DecodeNotificationPcm(const std::uint8_t* bytes,std::size_t size){
+    NotificationPcmWave wave{};
+    if(!lens_pcm_decode(bytes,size,&wave))return {};
+    return wave;
+}
+float NotificationPcmLevel(const std::uint8_t* bytes,std::size_t size,const NotificationPcmWave&,std::size_t position){
+    return lens_pcm_level(bytes,size,position);
+}
 unsigned checks = 0;
 void Check(bool ok, const char* message) {
     if (!ok) { std::cerr << "FAIL: " << message << '\n'; std::exit(1); }
@@ -62,7 +87,7 @@ int main(int argc, char** argv) {
     Check(OffWorkVoiceCaption(5000,true) == L"Time to sign off!", "English countdown ends on the same tick");
     for (std::size_t i = 1; i < OffWorkVoiceCues.size(); ++i)
         Check(OffWorkVoiceCues[i].startMs > OffWorkVoiceCues[i-1].startMs &&
-            OffWorkVoiceCues[i].startMs < NotificationAudio::DurationMilliseconds,
+            OffWorkVoiceCues[i].startMs < CountdownMilliseconds,
             "each countdown label is ordered inside the effect");
     std::vector<std::uint8_t> pcm;
     for (unsigned sample = 0; sample < 480; ++sample) U16(pcm, sample < 240 ? 16384 : 0);
@@ -132,7 +157,7 @@ int main(int argc, char** argv) {
     const auto actual = Decode(recording);
     Check(actual && actual->channels == 1 && actual->sampleRate == 24000 && actual->bitsPerSample == 16,
           "bundled sound is 24 kHz mono PCM");
-    Check(actual->DurationMilliseconds() == NotificationAudio::DurationMilliseconds, "countdown duration matches playback");
+    Check(actual->DurationMilliseconds() == CountdownMilliseconds, "countdown duration matches playback");
     for (const auto& cue : OffWorkVoiceCues) {
         const auto offset = static_cast<std::size_t>(cue.startMs) * actual->bytesPerSecond / 1000;
         Check(NotificationPcmLevel(recording.data(), recording.size(), *actual, offset) > .01f, "every caption starts on an audible tick");
@@ -144,5 +169,29 @@ int main(int argc, char** argv) {
         voice = voice || level > .01f;
     }
     Check(voice, "bundled recording contains actual non-silent audio");
+    struct Fake {
+        unsigned starts=0,stops=0;
+        unsigned at=0;
+        bool known=true;
+    } fake;
+    const auto handle=lens_voice_new({&fake,
+        [](void* p,bool on) noexcept {auto& t=*static_cast<Fake*>(p); ++(on?t.starts:t.stops);},
+        [](void*) noexcept {return 0.25f;},
+        [](void* p,unsigned* out) noexcept {auto& t=*static_cast<Fake*>(p); *out=t.at;return t.known;}});
+    Check(handle&&!lens_voice_playing(handle),"unpresented reminder is silent");
+    Check(lens_voice_present(handle,true)==1&&lens_voice_present(handle,true)==0&&fake.starts==1,
+        "a second monitor shares the same injected device");
+    Check(lens_voice_level(handle)==0.25f&&lens_voice_position(handle)==0,"position zero is a valid sample");
+    fake.at=4050;
+    Check(OffWorkVoiceCaption(lens_voice_position(handle))==L"1","countdown follows the reported sample");
+    fake.known=false;
+    Check(lens_voice_position(handle)==4050,"a missing position holds the previous caption");
+    lens_voice_present(handle,false);
+    Check(lens_voice_playing(handle)&&fake.stops==0,"the other monitor keeps playback");
+    lens_voice_present(handle,false);
+    Check(!lens_voice_playing(handle)&&fake.stops==1&&lens_voice_position(handle)==CountdownMilliseconds,
+        "the last monitor stops playback and keeps the final caption");
+    lens_voice_free(handle);
+    Check(fake.stops==1,"destroying the reminder does not issue a second stop");
     std::cout << "notification audio: " << checks << " silent PCM checks passed\n";
 }

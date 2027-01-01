@@ -21,7 +21,7 @@ use windows_sys::{
 const INTEGRITY_POLL: usize = 3;
 const DRAG: u32 = WM_APP + 21;
 const FULLSCREEN: u32 = WM_APP + 22;
-const MATERIAL_CHANGED: u32 = WM_APP + 0x5a0;
+const MATERIAL_CHANGED: u32 = lens_widget_ui::messages::MATERIAL;
 const READY: i32 = 1;
 const MANAGER_HOME: i32 = 5_908_212;
 

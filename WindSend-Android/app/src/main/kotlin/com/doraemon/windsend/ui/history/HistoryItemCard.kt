@@ -5,11 +5,9 @@ import android.graphics.Typeface
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.MotionEvent
-import android.view.View
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
-import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.core.view.ViewCompat
 import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
 import com.doraemon.windsend.R
@@ -175,7 +173,7 @@ internal class HistoryItemCard(private val feed: NativeFeed) : FrameLayout(feed.
         if (uri != null) loader = list.scope.launch {
             val bitmap = HistoryThumbnailLoader.loadThumbnail(context, uri) ?: return@launch
             if (live()) {
-                image.setImageBitmap(bitmap.asAndroidBitmap())
+                image.setImageBitmap(bitmap)
                 image.contentDescription = head.name
                 image.visibility = VISIBLE
             }

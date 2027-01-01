@@ -1,6 +1,6 @@
 #pragma once
 #include "apps/shell/material_selection_request.h"
-#include "apps/shell/picker_graphics.h"
+#include "platform/windows/widget_ui/LumeWidgetColorPicker.h"
 #include "core/clock/clock_controller.h"
 #include "core/ui/clock_page_state.h"
 #include "core/ui/page_bridge.h"
@@ -64,8 +64,6 @@ private:
     }
     void Edit(ui::PageCommand command, HWND owner) {
         if (!owner || !IsWindow(owner)) return;
-        PickerGraphics graphics;
-        if (!graphics.Ready()) return;
         const auto p = controller_.Snapshot().Active();
         if (command == ui::PageCommand::ClockColor) {
             LumeWidgetColor color{static_cast<BYTE>((p.color >> 16) & 255), static_cast<BYTE>((p.color >> 8) & 255),

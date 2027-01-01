@@ -10,7 +10,7 @@ const SUBCLASS: usize = 0x544f444f;
 const CARET_TIMER: usize = 0x544f444f;
 const FIRST_FRAME: usize = 0x544f4450;
 const PRESENT: u32 = WM_APP + 542;
-const STATUS_CHANGED: u32 = WM_APP + 0x5a0;
+const STATUS_CHANGED: u32 = crate::messages::MATERIAL;
 const ACTIVE: PCWSTR = w!("LumeTodoGlassActive");
 
 #[repr(C)]

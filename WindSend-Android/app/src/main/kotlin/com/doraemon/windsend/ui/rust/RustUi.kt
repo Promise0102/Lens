@@ -311,7 +311,14 @@ internal class PanelView(context: Context) : ViewGroup(context) {
         removeCallbacks(hold)
         if (handle != 0L) handle = RustUi.panel(handle, null, SystemClock.uptimeMillis())
         model = byteArrayOf()
+        // Revoke the old descendants, including their accessibility IDs.
+        // A delayed activation must never resolve to a recycled row.
         children.values.forEach { it.cancelPendingInputEvents(); it.clearFocus() }
+        removeAllViews()
+        children.clear()
+        kind = ""
+        actions = emptyList()
+        labels = emptyList()
     }
 
     fun bind(data: ByteArray, scale: Float, updated: List<UiAction>, strings: List<String>,
@@ -355,7 +362,7 @@ internal class PanelView(context: Context) : ViewGroup(context) {
             val summary = labels.take(4).filter { it.isNotBlank() }.joinToString(", ")
             contentDescription = summary.takeIf { it.isNotEmpty() && "open" !in roles && "main" !in roles }
             ViewCompat.setAccessibilityHeading(this, contentDescription != null && labels[0].isNotBlank() &&
-                (kind == "header" || kind == "toolbar" || kind == "draft_head" || kind == "empty" || kind.startsWith("history_")))
+                (kind == "prompt" || kind == "header" || kind == "toolbar" || kind == "draft_head" || kind == "empty" || kind.startsWith("history_")))
             actions.forEachIndexed { i, a ->
                 val child = children.getOrPut(roles[i]) { Target().also { addView(it) } }
                 val name = when {

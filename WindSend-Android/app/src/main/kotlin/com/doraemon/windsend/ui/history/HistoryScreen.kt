@@ -1,28 +1,23 @@
 package com.doraemon.windsend.ui.history
 
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import com.doraemon.windsend.ui.rust.ShowPrompt
+import com.doraemon.windsend.ui.rust.RustUi
 import androidx.compose.runtime.saveable.listSaver
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.viewinterop.AndroidView
 import com.doraemon.windsend.ui.rust.NativeFeed
-import com.doraemon.windsend.ui.rust.RustUi
 import com.doraemon.windsend.ui.rust.bit
 import com.doraemon.windsend.ui.rust.Body
 import com.doraemon.windsend.ui.rust.HistoryCalendar
 import com.doraemon.windsend.ui.rust.HistoryTree
-import com.doraemon.windsend.ui.rust.RustBox
-import com.doraemon.windsend.ui.rust.RustColumn
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import com.doraemon.windsend.ui.rust.RustRing
-import androidx.compose.material3.ExperimentalMaterial3Api
-import com.doraemon.windsend.ui.rust.RustDivider
 import androidx.compose.material3.MaterialTheme
-import com.doraemon.windsend.ui.rust.RustScaffold
-import com.doraemon.windsend.ui.home.HistoryPullBox
-import com.doraemon.windsend.ui.rust.CanvasSegments
+import com.doraemon.windsend.ui.home.PullHost
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -36,13 +31,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalResources
-import androidx.compose.ui.res.stringResource
 import com.doraemon.windsend.R
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.history.HistoryDirectionFilter
@@ -52,18 +43,15 @@ import com.doraemon.windsend.history.HistoryTabFilter
 import com.doraemon.windsend.history.HistoryUriAccess
 import com.doraemon.windsend.history.TransferHistoryEntry
 import com.doraemon.windsend.history.TransferHistoryRepository
-import com.doraemon.windsend.platform.ProvideAppClipboard
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.protocol.transfer.SavedDownloadItem
 import com.doraemon.windsend.runtime.AppUiSettings
 import com.doraemon.windsend.transfer.DownloadClipboardResult
 import com.doraemon.windsend.ui.feedback.ActionFeedback
-import com.doraemon.windsend.ui.layout.withoutBottom
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun HistoryScreen(
     repository: TransferHistoryRepository,
@@ -84,13 +72,11 @@ internal fun HistoryScreen(
     onPostFeedback: (ActionFeedback) -> Unit,
     onOpenDiagnostics: (String) -> Unit,
     onBack: () -> Unit,
-) = ProvideAppClipboard {
+) {
     val context = LocalContext.current
-    val layoutDirection = LocalLayoutDirection.current
     val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     val viewport = rememberSaveable(saver = historyPosition) { HistoryViewport() }
-    val searchFocusRequester = remember { FocusRequester() }
 
     val devicesById = remember(devices) { devices.associateBy { it.id } }
     val changeVersion by repository.changeVersion.collectAsState()
@@ -165,12 +151,6 @@ internal fun HistoryScreen(
         searchActive = false
         rawSearchQuery = ""
         debouncedSearchQuery = ""
-    }
-
-    LaunchedEffect(searchActive) {
-        if (historyPage[1] != 0) {
-            runCatching { searchFocusRequester.requestFocus() }
-        }
     }
 
     LaunchedEffect(rawSearchQuery) {
@@ -273,127 +253,71 @@ internal fun HistoryScreen(
         }
     }
 
-    RustScaffold(
-        topBar = {
-            HistoryTopBar(
-                interactions = interactions,
-                searchActive = searchActive,
-                rawSearchQuery = rawSearchQuery,
-                searchFocusRequester = searchFocusRequester,
-                onSearchQueryChange = { next ->
-                    rawSearchQuery = next
-                    if (next.isEmpty()) debouncedSearchQuery = ""
-                },
-                onEnterSearch = { searchActive = true },
-                onExitSearch = {
+    val scheme = MaterialTheme.colorScheme
+    val reset = viewport.reset
+    val query = rawSearchQuery
+    val searching = searchActive
+    val refresh = isRefreshing
+    val expanded = pinnedExpanded
+    key(resources, scheme.surface, scheme.primary, scheme.onSurface) {
+        AndroidView(
+            modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
+            factory = {
+                val feed = NativeFeed(it, resources, scheme)
+                HistoryWindow(feed, interactions, PullHost(feed, HistoryList(feed, interactions, scope, viewport)))
+            },
+            update = { page ->
+                fun leaveSearch() {
                     searchActive = false
                     rawSearchQuery = ""
                     debouncedSearchQuery = ""
-                },
-                onBack = onBack,
-                onRequestCleanup = { interactions.show(HistoryInteraction.Cleanup()) },
-                onRequestClear = { interactions.show(HistoryInteraction.Clear()) },
-            )
-        },
-    ) { innerPadding ->
-        RustColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding.withoutBottom(layoutDirection)),
-        ) {
-            CanvasSegments(listOf(
-                HistoryTabFilter.ALL to stringResource(R.string.history_tab_all),
-                HistoryTabFilter.TEXT to stringResource(R.string.history_tab_text),
-                HistoryTabFilter.FILES to stringResource(R.string.history_tab_files),
-            ), selectedTab) { selectedTab = it }
-
-            HistoryFilterBar(
-                interactions = interactions,
-                directionFilter = directionFilter,
-                peerFilterId = peerFilterId,
-                distinctPeers = distinctPeers,
-                devicesById = devicesById,
-                onDirectionFilterChange = { directionFilter = it },
-                onPeerFilterChange = { peerFilterId = it },
-                onResetBarFilters = {
+                }
+                fun clearFilters() {
                     directionFilter = HistoryDirectionFilter.ALL
                     peerFilterId = null
-                },
-            )
-
-            RustDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
-
-            when (tree.body) {
-                Body.Loading -> RustBox(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    RustRing()
                 }
-
-                Body.Empty, Body.Failed -> HistoryStatus(
-                    failed = tree.body == Body.Failed,
-                    onRetry = {
+                page.bind(
+                    isCurrentRoute, tree.body, currentFilter, searching, query, distinctPeers, devicesById, onBack,
+                    onSearch = { if (it) searchActive = true else leaveSearch() },
+                    onQuery = { rawSearchQuery = it; if (it.isEmpty()) debouncedSearchQuery = "" },
+                    onTab = { selectedTab = it },
+                    onDirection = { directionFilter = it },
+                    resetBar = ::clearFilters,
+                    resetAll = { selectedTab = HistoryTabFilter.ALL; clearFilters(); leaveSearch() },
+                    retry = {
                         loadFailed = false
                         isInitialLoading = true
                         initialLoadCompleted = false
                         retryTick++
                     },
-                    filtered = currentFilter.hasActiveFilter,
-                    onResetFilters = {
-                        selectedTab = HistoryTabFilter.ALL
-                        directionFilter = HistoryDirectionFilter.ALL
-                        peerFilterId = null
-                        rawSearchQuery = ""
-                        debouncedSearchQuery = ""
-                        searchActive = false
-                    },
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(bottom = innerPadding.calculateBottomPadding()),
                 )
-
-                Body.Content -> HistoryPullBox(
-                    isRefreshing = isRefreshing,
-                    onRefresh = { manualRefreshTick++ },
-                    modifier = Modifier.weight(1f),
-                ) { listModifier, pull ->
-                    val scheme = MaterialTheme.colorScheme
-                    val bottom = with(LocalDensity.current) { innerPadding.calculateBottomPadding().roundToPx() }
-                    val reset = viewport.reset
-                    key(resources, scheme.surface, scheme.primary, scheme.onSurface) {
-                        AndroidView(
-                            modifier = listModifier,
-                            factory = { HistoryList(NativeFeed(it, resources, scheme), interactions, scope, viewport) },
-                            update = { list ->
-                                list.bind(calendar, tree, devicesById, settings, isCurrentRoute, pinnedExpanded,
-                                    bottom, reset, pull, HistoryListActions(
-                                        toggle = { pinnedExpanded = !pinnedExpanded },
-                                        primary = { actions.performPrimaryAction(it, ::postToastMessage) },
-                                        folder = { actions.openSavedFolder(it, ::postToastMessage) },
-                                        file = { entry, file -> actions.openFileItem(entry, file, ::postToastMessage) },
-                                        share = { actions.shareEntry(it, ::postToastMessage) },
-                                        pin = { item ->
-                                            scope.launch { repository.setPinned(item.id, !item.isPinned) }
-                                        },
-                                    ))
-                            },
-                        )
-                    }
-                }
-            }
-        }
+                val shown = tree.body == Body.Content && isCurrentRoute
+                val pull = page.content.bind(Unit, shown && !refresh, shown && refresh) { manualRefreshTick++ }
+                page.content.list.bind(calendar, tree, devicesById, settings, shown, expanded, 0, reset, pull,
+                    HistoryListActions(
+                        toggle = { pinnedExpanded = !pinnedExpanded },
+                        primary = { actions.performPrimaryAction(it, ::postToastMessage) },
+                        folder = { actions.openSavedFolder(it, ::postToastMessage) },
+                        file = { entry, file -> actions.openFileItem(entry, file, ::postToastMessage) },
+                        share = { actions.shareEntry(it, ::postToastMessage) },
+                        pin = { item -> scope.launch { repository.setPinned(item.id, !item.isPinned) } },
+                    ))
+            },
+        )
     }
 
     // RustTransition retains outgoing screens. Transfer the intent to the page before any
     // suspension, so a late SQLite result never needs to write to navigation state.
     if (historyPage[0] == 0) {
         SideEffect { interactions.show(HistoryInteraction.Browsing) }
-        return@ProvideAppClipboard
+        return
     }
     if (historyPage[0] == 1) {
         SideEffect {
             interactions.show(HistoryInteraction.Lookup.Incoming(checkNotNull(incomingOpId)))
             onIncomingRequestConsumed()
         }
-        return@ProvideAppClipboard
+        return
     }
 
     // The same sheet owns the loaded body, scroll position and selection beneath any child window.
@@ -410,6 +334,7 @@ internal fun HistoryScreen(
             val detailScope = rememberCoroutineScope()
             HistoryDetailSheet(
                 entry = entry,
+                active = { interactions.current === detail },
                 onCopyDownload = { target ->
                     withActiveDetail {
                         detailScope.launch {
@@ -436,11 +361,11 @@ internal fun HistoryScreen(
                 onPrimaryAction = { withActiveDetail { actions.performPrimaryAction(it, detailFeedback::post) } },
                 onOpenFileItem = { item -> withActiveDetail { actions.openFileItem(it, item, detailFeedback::post) } },
                 onShare = { withActiveDetail { actions.shareEntry(it, detailFeedback::post) } },
-                onResend = { interactions.show(HistoryInteraction.Resend(detail)) },
+                onResend = { withActiveDetail { interactions.show(HistoryInteraction.Resend(detail)) } },
                 onTogglePin = {
                     withActiveDetail { target -> scope.launch { repository.setPinned(target.id, !target.isPinned) } }
                 },
-                onDelete = { interactions.show(HistoryInteraction.Delete(detail)) },
+                onDelete = { withActiveDetail { interactions.show(HistoryInteraction.Delete(detail)) } },
                 onOpenDiagnostics = { opId ->
                     if (interactions.dismiss(detail)) onOpenDiagnostics(opId)
                 },
@@ -450,7 +375,15 @@ internal fun HistoryScreen(
     }
 
     when (val modal = interactions.current) {
-        HistoryInteraction.Browsing, is HistoryInteraction.Detail, is HistoryInteraction.Menu -> Unit
+        HistoryInteraction.Browsing, is HistoryInteraction.Detail -> Unit
+        is HistoryInteraction.Menu -> when (modal.anchor) {
+            is HistoryMenuAnchor.Entry -> Unit // Anchored by the recycled entry itself.
+            else -> if (modal.anchor == HistoryMenuAnchor.DeviceFilter && distinctPeers.isEmpty()) {
+                SideEffect { interactions.dismiss(modal) }
+            } else {
+                ShowPrompt(resources.historyMenu(modal, interactions, distinctPeers, devicesById) { peerFilterId = it })
+            }
+        }
         is HistoryInteraction.Lookup -> LaunchedEffect(modal) {
             interactions.resolve(
                 request = modal,
@@ -478,10 +411,11 @@ internal fun HistoryScreen(
         }
 
         is HistoryInteraction.Delete -> key(modal) {
-            HistoryDeleteConfirmDialog(
-                onConfirm = { interactions.confirm(modal, actions::deleteEntry) },
-                onDismiss = { interactions.dismiss(modal) },
-            )
+            ShowPrompt(resources.historyPrompt(modal, 1, R.string.history_delete_title,
+                resources.getString(R.string.history_delete_message), R.string.common_delete,
+                onDismiss = { interactions.dismiss(modal) }) {
+                interactions.confirm(modal, actions::deleteEntry)
+            })
         }
 
         // Devices can also disappear while the picker is already open.
@@ -507,23 +441,25 @@ internal fun HistoryScreen(
                     3 -> formatBatchSummary(resources, payload)
                     else -> resources.getString(R.string.history_type_file)
                 }
-                HistoryResendDeviceDialog(
+                ShowPrompt(resources.resendPrompt(
                     devices = devices,
                     contentSummary = summary,
                     onSelectDevice = { chosen ->
                         interactions.confirm(modal) { entry -> actions.resendToDevice(entry, chosen, ::postToastMessage) }
                     },
                     onDismiss = { interactions.dismiss(modal) },
-                )
+                ))
             }
         }
 
         is HistoryInteraction.Cleanup -> {
-            HistoryCleanupConfirmDialog(
-                maxDays = settings.historyMaxDays,
-                maxCount = settings.historyMaxCount,
+            ShowPrompt(resources.historyPrompt(modal, 2, R.string.history_cleanup_title,
+                resources.getString(R.string.history_cleanup_message,
+                    formatRetentionDays(resources, settings.historyMaxDays),
+                    formatRetentionCount(resources, settings.historyMaxCount)),
+                R.string.history_cleanup_confirm, onDismiss = { interactions.dismiss(modal) },
                 onConfirm = {
-                    if (!interactions.dismiss(modal)) return@HistoryCleanupConfirmDialog
+                    if (!interactions.dismiss(modal)) return@historyPrompt
                     scope.launch {
                         val summary = repository.runCleanup(
                             policy = HistoryRetentionPolicy(
@@ -544,17 +480,16 @@ internal fun HistoryScreen(
                         postToastMessage(msg)
                     }
                 },
-                onDismiss = { interactions.dismiss(modal) },
-            )
+            ))
         }
 
         is HistoryInteraction.Clear -> {
-            HistoryClearConfirmDialog(
-                onConfirm = { includePinned ->
-                    if (interactions.dismiss(modal)) actions.clearHistory(includePinned)
-                },
-                onDismiss = { interactions.dismiss(modal) },
-            )
+            var pinned by remember(modal) { mutableStateOf(false) }
+            ShowPrompt(resources.historyPrompt(modal, 3, R.string.history_clear_title,
+                resources.getString(R.string.history_clear_message), R.string.common_clear,
+                onDismiss = { interactions.dismiss(modal) }, pinned = pinned, toggle = { pinned = !pinned }) {
+                if (interactions.dismiss(modal)) actions.clearHistory(it)
+            })
         }
     }
 }

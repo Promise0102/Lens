@@ -1,6 +1,7 @@
 //! Shared page protocol, native menu commands and transactional window changes.
 use super::{paint::*, settings::*, wire::*};
 use serde::Serialize;
+pub mod panel;
 #[repr(C)]
 struct Fields {
     kind: Str,
@@ -247,12 +248,41 @@ impl Host {
         l: Limits,
         policy: FailurePolicy,
     ) -> Result<(), &'static str> {
-        let applied = (self.run)(self.ctx, next, false);
-        let layer = !applied && (self.layer)(self.ctx);
+        self.transact(old, next, l, policy)
+    }
+}
+impl Transaction for Host {
+    fn run(&self, p: &Window, rollback: bool) -> bool {
+        (self.run)(self.ctx, p, rollback)
+    }
+    fn save(&self, p: &Window) -> bool {
+        (self.save)(self.ctx, p)
+    }
+    fn bounds(&self, p: &mut Window) {
+        (self.bounds)(self.ctx, p)
+    }
+    fn layer(&self) -> bool {
+        (self.layer)(self.ctx)
+    }
+}
+trait Transaction {
+    fn run(&self, p: &Window, rollback: bool) -> bool;
+    fn save(&self, p: &Window) -> bool;
+    fn bounds(&self, p: &mut Window);
+    fn layer(&self) -> bool;
+    fn transact(
+        &self,
+        old: &Window,
+        next: &mut Window,
+        l: Limits,
+        policy: FailurePolicy,
+    ) -> Result<(), &'static str> {
+        let applied = self.run(next, false);
+        let layer = !applied && self.layer();
         if applied {
             if next.enabled {
                 let mut b = Window::default();
-                (self.bounds)(self.ctx, &mut b);
+                self.bounds(&mut b);
                 b.constrain(l);
                 next.x = b.x;
                 next.y = b.y;
@@ -260,11 +290,11 @@ impl Host {
                 next.height = b.height;
                 next.placed = b.placed;
             }
-            if (self.save)(self.ctx, next) {
+            if self.save(next) {
                 return Ok(());
             }
         }
-        let restored = (self.run)(self.ctx, old, true);
+        let restored = self.run(old, true);
         Err(
             if layer && (restored || policy != FailurePolicy::RollbackFirst) {
                 "layer"

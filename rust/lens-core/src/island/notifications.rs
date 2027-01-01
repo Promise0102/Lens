@@ -1,14 +1,13 @@
 //! Notification policy. The host owns platform access checks, windows and
 //! file I/O. Policy never asks the OS for access or retrieves a message.
 mod alerts;
-mod content;
-mod events;
+pub mod content;
+pub mod events;
 mod history;
-mod queue;
+pub mod queue;
 
-// The Windows MTA consumes batches detached under the shell mutex. Other
-// platforms retain the same pure ordering and version checks.
-pub use events::{Seen, lens_notice_seen_can, lens_notice_seen_reset};
+pub use alerts::{Lease, Visibility, voice_position};
+pub use events::Seen;
 pub use queue::Batch;
 
 use super::{
@@ -49,18 +48,18 @@ pub extern "C" fn lens_notice_is_message(kind: Bytes) -> bool {
 #[repr(C)]
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
 pub struct Options {
-    enabled: bool,
-    qq: bool,
-    wechat: bool,
-    preview: bool,
-    summaries: bool,
-    ai: bool,
+    pub enabled: bool,
+    pub qq: bool,
+    pub wechat: bool,
+    pub preview: bool,
+    pub summaries: bool,
+    pub ai: bool,
 }
 impl Options {
-    fn listening(self) -> bool {
+    pub fn listening(self) -> bool {
         self.enabled && (self.qq || self.wechat || self.ai)
     }
-    fn selected(self, source: &str) -> bool {
+    pub fn selected(self, source: &str) -> bool {
         self.enabled
             && match source {
                 "qq" => self.qq,
@@ -69,7 +68,7 @@ impl Options {
                 _ => false,
             }
     }
-    fn summary(self) -> bool {
+    pub fn summary(self) -> bool {
         self.enabled && self.wechat && self.summaries && self.preview
     }
 }
@@ -79,18 +78,12 @@ pub extern "C" fn lens_notice_selected(o: &Options, source: Bytes) -> bool {
 }
 #[repr(C)]
 pub struct Access {
-    listening: bool,
-    preview: bool,
-    header: bool,
-    summary: bool,
+    pub listening: bool,
+    pub preview: bool,
+    pub header: bool,
+    pub summary: bool,
 }
-#[unsafe(no_mangle)]
-pub extern "C" fn lens_notice_access(
-    o: &Options,
-    denied: bool,
-    unlocked: bool,
-    system: bool,
-) -> Access {
+pub fn access(o: &Options, denied: bool, unlocked: bool, system: bool) -> Access {
     let listening = o.listening();
     Access {
         listening,
@@ -99,17 +92,10 @@ pub extern "C" fn lens_notice_access(
         summary: o.summary() && unlocked,
     }
 }
-#[unsafe(no_mangle)]
-pub extern "C" fn lens_notice_revoked(
-    available: bool,
-    old_denied: bool,
-    allowed: bool,
-    denied: bool,
-) -> bool {
+pub fn revoked(available: bool, old_denied: bool, allowed: bool, denied: bool) -> bool {
     available && (!allowed || denied) || denied && !old_denied
 }
-#[unsafe(no_mangle)]
-pub extern "C" fn lens_notice_channel(enabled: bool, allowed: bool, usable: bool) -> u32 {
+pub fn channel(enabled: bool, allowed: bool, usable: bool) -> u32 {
     if !enabled {
         0
     } else if allowed && usable {
@@ -289,18 +275,16 @@ pub extern "C" fn lens_notice_runtime(r: &Runtime, base: Text, out: Writer) {
     out.write(ascii(Value::Object(ui)).as_bytes())
 }
 
-#[repr(C)]
 pub struct Connection {
-    qq: Bytes,
-    wechat: Bytes,
-    ai: Bytes,
-    system: bool,
-    realtime: bool,
-    attention: bool,
-    clear_qq: bool,
+    pub qq: &'static str,
+    pub wechat: &'static str,
+    pub ai: &'static str,
+    pub system: bool,
+    pub realtime: bool,
+    pub attention: bool,
+    pub clear_qq: bool,
 }
-#[unsafe(no_mangle)]
-pub extern "C" fn lens_notice_connection(
+pub fn connection(
     o: &Options,
     channel: u32,
     allowed: bool,
@@ -344,32 +328,30 @@ pub extern "C" fn lens_notice_connection(
         "error"
     };
     Connection {
-        qq: Bytes::new(qq),
-        wechat: Bytes::new(wechat),
-        ai: Bytes::new(if o.ai && !apartment { "error" } else { "" }),
+        qq,
+        wechat,
+        ai: if o.ai && !apartment { "error" } else { "" },
         system,
         realtime: o.qq && system && events && allowed,
         attention: o.qq && channel == 2,
         clear_qq,
     }
 }
-#[unsafe(no_mangle)]
-pub extern "C" fn lens_notice_starting(o: &Options, error: bool) -> Status {
+pub fn starting(o: &Options, error: bool) -> [&'static str; 3] {
     let value = |active: bool, initial: &'static str| {
-        Bytes::new(if !o.enabled || !active {
+        if !o.enabled || !active {
             "disabled"
         } else if error {
             "error"
         } else {
             initial
-        })
+        }
     };
-    Status {
-        qq: value(o.qq, "access-required"),
-        wechat: value(o.wechat, "starting"),
-        ai: value(o.ai, "starting"),
-        epoch: 0,
-    }
+    [
+        value(o.qq, "access-required"),
+        value(o.wechat, "starting"),
+        value(o.ai, "starting"),
+    ]
 }
 
 #[cfg(test)]
@@ -387,7 +369,7 @@ mod tests {
                 summaries: on(4),
                 ai: on(5),
             };
-            let a = lens_notice_access(&o, on(6), on(7), on(8));
+            let a = access(&o, on(6), on(7), on(8));
             assert_eq!(
                 a.preview,
                 on(0) && (on(1) || on(2) || on(5)) && on(3) && !on(6) && on(7)

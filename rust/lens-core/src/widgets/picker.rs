@@ -1,6 +1,22 @@
 //! Color and position editors. The caller supplies the current values and
 //! owns HWND, focus, IME, native control creation and the modal loop.
-use super::canvas::{Bounds, Canvas, Primitive::*, SizeBox, Text};
+pub use super::canvas::{Bounds, SizeBox};
+pub use session::*;
+
+#[derive(Clone, Copy)]
+pub enum Shape {
+    Rect,
+    Round,
+    Border,
+    Line,
+    Disc,
+    Ring,
+}
+use Shape::*;
+pub trait Painter {
+    fn draw(&self, kind: Shape, area: [f32; 4], argb: u32, width: f32);
+    fn centered(&self, text: &str, area: [f32; 4], argb: u32, size: f32);
+}
 use std::f64::consts::PI;
 
 mod session;
@@ -53,9 +69,8 @@ impl Color {
         }
     }
 }
-#[repr(C)]
-#[derive(Default)]
-pub struct Model {
+#[derive(Default, Clone, Copy)]
+struct Model {
     color: Color,
     hue: f64,
     tone: f64,
@@ -75,8 +90,7 @@ fn center(i: usize) -> (f32, f32) {
     (45. + (i % 7) as f32 * 38.5, 482. + (i / 7) as f32 * 40.)
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn lens_picker_sync(m: &mut Model) {
+fn color_sync(m: &mut Model) {
     let [r, g, b] = [m.color.r, m.color.g, m.color.b].map(|v| f64::from(v) / 255.);
     let max = r.max(g).max(b);
     let delta = max - r.min(g).min(b);
@@ -148,16 +162,12 @@ fn hex(v: &[u16]) -> Option<u32> {
     number(v, 16).map(|n| n as u32)
 }
 
-/// # Safety
-/// The five borrowed UTF-16 fields must remain readable until return.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn lens_picker_parse(m: &mut Model, fields: &[Text; 5], use_hex: bool) {
-    let channel = |i: usize, fallback: u8| {
-        number(fields[i].units(), 10).map_or(fallback, |n| n.clamp(0, 255) as u8)
-    };
+fn color_parse(m: &mut Model, fields: &[&[u16]; 5], use_hex: bool) {
+    let channel =
+        |i: usize, fallback: u8| number(fields[i], 10).map_or(fallback, |n| n.clamp(0, 255) as u8);
     let alpha = channel(4, m.color.a);
     if use_hex {
-        if let Some(rgb) = hex(fields[0].units()) {
+        if let Some(rgb) = hex(fields[0]) {
             m.color = Color::from_rgb(rgb, alpha);
         }
     } else {
@@ -166,11 +176,10 @@ pub unsafe extern "C" fn lens_picker_parse(m: &mut Model, fields: &[Text; 5], us
         m.color.b = channel(3, m.color.b);
     }
     m.color.a = alpha;
-    lens_picker_sync(m);
+    color_sync(m);
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn lens_picker_hit(x: f64, y: f64) -> i32 {
+fn color_hit(x: f64, y: f64) -> i32 {
     if x >= 278. && y <= 48. {
         return -1;
     }
@@ -204,8 +213,7 @@ pub extern "C" fn lens_picker_hit(x: f64, y: f64) -> i32 {
     0
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn lens_picker_drag(m: &mut Model, action: i32, x: f64, y: f64, first: u32) {
+fn color_drag(m: &mut Model, action: i32, x: f64, y: f64, first: u32) {
     let fraction = ((x - 30.) / 260.).clamp(0., 1.);
     match action {
         1 => {
@@ -227,7 +235,7 @@ pub extern "C" fn lens_picker_drag(m: &mut Model, action: i32, x: f64, y: f64, f
         }
         4..=17 => {
             m.color = Color::from_rgb(swatch((action - 4) as usize, first), m.color.a);
-            lens_picker_sync(m);
+            color_sync(m);
             return;
         }
         _ => return,
@@ -242,19 +250,11 @@ const FIELDS: [(i32, i32, &str); 5] = [
     (195, 40, "蓝"),
     (242, 50, "透明"),
 ];
-#[unsafe(no_mangle)]
-pub extern "C" fn lens_picker_field(index: usize, scale: f64) -> SizeBox {
+pub fn color_field(index: usize, scale: f64) -> SizeBox {
     let (x, width, _) = FIELDS[index.min(4)];
     SizeBox::scaled(x, 394, width, 34, scale)
 }
-#[unsafe(no_mangle)]
-pub extern "C" fn lens_picker_bounds(
-    work: Bounds,
-    x: i32,
-    y: i32,
-    dpi: u32,
-    scale: &mut f64,
-) -> SizeBox {
+pub fn color_bounds(work: Bounds, x: i32, y: i32, dpi: u32, scale: &mut f64) -> SizeBox {
     *scale = (f64::from(dpi) / 96.)
         .max(1.)
         .min((f64::from(work.right - work.left) - 16.) / 320.)
@@ -266,8 +266,7 @@ pub extern "C" fn lens_picker_bounds(
     b
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn lens_picker_draw(c: &Canvas, m: &Model, first: u32) {
+fn color_draw(c: &impl Painter, m: &Model, first: u32) {
     const WHITE: u32 = 0xffffffff;
     const BORDER: u32 = 0xffc8c8c8;
     c.draw(Rect, [0., 0., 320., 620.], WHITE, 0.);
@@ -355,11 +354,7 @@ pub extern "C" fn lens_picker_draw(c: &Canvas, m: &Model, first: u32) {
     c.centered("确定", accept, WHITE, 14.);
 }
 
-/// # Safety
-/// text is a borrowed UTF-16 span. Keep the host's signed coordinate limits.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn lens_position_parse(text: Text, value: &mut i32) -> bool {
-    let units = text.units();
+fn position_parse(units: &[u16], value: &mut i32) -> bool {
     if units.is_empty() {
         return false;
     }
@@ -380,13 +375,7 @@ pub unsafe extern "C" fn lens_position_parse(text: Text, value: &mut i32) -> boo
     *value = n;
     true
 }
-#[unsafe(no_mangle)]
-pub extern "C" fn lens_position_bounds(
-    owner: Bounds,
-    work: Bounds,
-    monitor: bool,
-    scale: f64,
-) -> SizeBox {
+pub fn position_bounds(owner: Bounds, work: Bounds, monitor: bool, scale: f64) -> SizeBox {
     let mut b = SizeBox::scaled(0, 0, 320, 210, scale);
     b.x = owner.left + ((owner.right - owner.left - b.w) / 2).max(0);
     b.y = owner.top + ((owner.bottom - owner.top - b.h) / 2).max(0);
@@ -396,8 +385,7 @@ pub extern "C" fn lens_position_bounds(
     }
     b
 }
-#[unsafe(no_mangle)]
-pub extern "C" fn lens_position_field(index: usize, scale: f64) -> SizeBox {
+pub fn position_field(index: usize, scale: f64) -> SizeBox {
     let (x, y, w, h) = match index {
         0 => (24, 48, 24, 24),
         1 => (24, 88, 24, 24),
@@ -418,20 +406,14 @@ mod tests {
             color: Color::from_rgb(0xabcdef, 77),
             ..Default::default()
         };
-        lens_picker_sync(&mut model);
-        lens_picker_drag(
-            &mut model,
-            lens_picker_hit(45., 482.),
-            45.,
-            482.,
-            0x00123456,
-        );
+        color_sync(&mut model);
+        color_drag(&mut model, color_hit(45., 482.), 45., 482., 0x00123456);
         assert_eq!(model.color, Color::from_rgb(0x563412, 77));
-        lens_picker_drag(&mut model, 3, 160., 360., 0);
+        color_drag(&mut model, 3, 160., 360., 0);
         assert_eq!(model.color, Color::from_rgb(0x563412, 128));
-        assert_eq!(lens_picker_hit(160., 38.), 1);
-        assert_eq!(lens_picker_hit(228., 572.), -2);
-        assert_eq!(lens_picker_hit(295., 20.), -1);
+        assert_eq!(color_hit(160., 38.), 1);
+        assert_eq!(color_hit(228., 572.), -2);
+        assert_eq!(color_hit(295., 20.), -1);
     }
     #[test]
     fn legacy_numeric_limits_and_hex() {
@@ -446,19 +428,7 @@ mod tests {
         ] {
             let units: Vec<_> = input.encode_utf16().collect();
             let mut value = 99;
-            // SAFETY: local vector is live for the parse.
-            assert_eq!(
-                unsafe {
-                    lens_position_parse(
-                        Text {
-                            data: units.as_ptr(),
-                            len: units.len(),
-                        },
-                        &mut value,
-                    )
-                },
-                ok
-            );
+            assert_eq!(position_parse(&units, &mut value), ok);
             assert_eq!(expected, value);
         }
         assert_eq!(

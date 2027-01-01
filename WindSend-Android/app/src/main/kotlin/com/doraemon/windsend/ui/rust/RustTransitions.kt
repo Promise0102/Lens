@@ -1,17 +1,9 @@
 package com.doraemon.windsend.ui.rust
 
 import android.animation.ValueAnimator
-import androidx.compose.animation.core.AnimationVector
-import androidx.compose.animation.core.FiniteAnimationSpec
-import androidx.compose.animation.core.FloatAnimationSpec
-import androidx.compose.animation.core.TwoWayConverter
-import androidx.compose.animation.core.VectorizedFloatAnimationSpec
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.foundation.lazy.LazyItemScope
-import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -19,16 +11,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.layout.Measurable
-import androidx.compose.ui.layout.MeasureResult
-import androidx.compose.ui.layout.MeasureScope
-import androidx.compose.ui.node.LayoutModifierNode
-import androidx.compose.ui.node.ModifierNodeElement
-import androidx.compose.ui.node.invalidateMeasurement
-import androidx.compose.ui.unit.Constraints
-import androidx.compose.ui.unit.constrainWidth
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.constrainHeight
 import kotlinx.coroutines.flow.first
@@ -130,101 +112,3 @@ internal fun Modifier.inactiveDuringExit(active: Boolean): Modifier =
             while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
         }
     }
-
-// AndroidX retains keyed offscreen items and supplies their start and end
-// coordinates. Each coordinate and its velocity are sampled by the same
-// native clock as the opacity, including after a reorder during a drag.
-private fun duration() = RustUi.motion(28, 0f, 0f, 0f).toInt()
-
-private object ItemTrack : FloatAnimationSpec {
-    override fun getDurationNanos(initialValue: Float, targetValue: Float, initialVelocity: Float) =
-        duration() * 1_000_000L
-
-    override fun getValueFromNanos(playTimeNanos: Long, initialValue: Float, targetValue: Float, initialVelocity: Float) =
-        RustUi.motion(32, initialValue, playTimeNanos / 1_000_000f, targetValue)
-
-    override fun getVelocityFromNanos(playTimeNanos: Long, initialValue: Float, targetValue: Float, initialVelocity: Float) =
-        RustUi.motion(33, initialValue, playTimeNanos / 1_000_000f, targetValue)
-}
-
-private class ItemMotion<T> : FiniteAnimationSpec<T> {
-    override fun <V : AnimationVector> vectorize(converter: TwoWayConverter<T, V>) =
-        VectorizedFloatAnimationSpec<V>(ItemTrack)
-}
-
-private val itemAlpha = ItemMotion<Float>()
-private val itemPosition = ItemMotion<IntOffset>()
-internal fun LazyItemScope.rustItemMotion() = Modifier.animateItem(
-    fadeInSpec = itemAlpha, placementSpec = itemPosition, fadeOutSpec = itemAlpha,
-)
-
-internal fun Modifier.rustContentSize() = clipToBounds().then(ResizeElement)
-
-private data object ResizeElement : ModifierNodeElement<ResizeNode>() {
-    override fun create() = ResizeNode()
-    override fun update(node: ResizeNode) = Unit
-}
-
-// Android supplies one measurement and a frame clock. Rust retains the
-// displayed size, origin, destination and retarget/finish state in this buffer.
-private class ResizeNode : Modifier.Node(), LayoutModifierNode {
-    private val frame = intArrayOf(-1, -1, 0, 0, 0, 0, 0, 0, 0)
-    private var job: Job? = null
-    private var elapsed = 0f
-
-    override fun MeasureScope.measure(measurable: Measurable, constraints: Constraints): MeasureResult {
-        val child = measurable.measure(constraints)
-        frame[6] = child.width
-        frame[7] = child.height
-        RustUi.place(14, if (ValueAnimator.areAnimatorsEnabled()) elapsed else -1f, frame)
-        if (frame[8] == 2) {
-            job?.cancel()
-            elapsed = 0f
-            job = coroutineScope.launch {
-                val start = withFrameNanos { it }
-                val limit = duration()
-                while (frame[8] != 0 && elapsed < limit) {
-                    elapsed = withFrameNanos { it - start } / 1_000_000f
-                    invalidateMeasurement()
-                }
-            }
-        }
-        return layout(constraints.constrainWidth(frame[0]), constraints.constrainHeight(frame[1])) {
-            child.placeRelative(0, 0)
-        }
-    }
-
-    override fun onReset() = reset()
-    override fun onDetach() = reset()
-
-    private fun reset() {
-        job?.cancel()
-        frame[0] = -1
-        frame[8] = 0
-        elapsed = 0f
-    }
-}
-
-internal suspend fun LazyListState.rustScrollToStart() {
-    fun plan(): IntArray {
-        val info = layoutInfo
-        val items = info.visibleItemsInfo
-        val p = intArrayOf(firstVisibleItemIndex, firstVisibleItemScrollOffset,
-            items.sumOf { it.size }, items.size, info.mainAxisItemSpacing,
-            if (ValueAnimator.areAnimatorsEnabled()) 1 else 0)
-        RustUi.place(25, 0f, p)
-        return p
-    }
-    val snap = plan()[0]
-    if (snap >= 0) scrollToItem(snap)
-    if (snap == 0) return
-    scroll {
-        val distance = plan()[1]
-        var last = 0f
-        playRustMotion(0f, distance.toFloat(), 21) { value ->
-            scrollBy(last - value)
-            last = value
-        }
-    }
-    if (plan()[2] != 0) scrollToItem(0)
-}

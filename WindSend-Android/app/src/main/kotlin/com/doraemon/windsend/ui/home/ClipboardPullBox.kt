@@ -1,168 +1,165 @@
 package com.doraemon.windsend.ui.home
 
-import com.doraemon.windsend.ui.rust.playRustMotion
-import com.doraemon.windsend.ui.rust.RustBox
-import com.doraemon.windsend.ui.rust.RustRow
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import com.doraemon.windsend.ui.rust.RustRing
-import com.doraemon.windsend.ui.rust.RustIcon
-import androidx.compose.material3.MaterialTheme
-import com.doraemon.windsend.ui.rust.RustText
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.CustomAccessibilityAction
-import androidx.compose.ui.semantics.customActions
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
+import android.animation.ValueAnimator
+import android.os.Build
+import android.os.SystemClock
+import android.text.TextUtils
+import android.view.Gravity
+import android.view.HapticFeedbackConstants
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import androidx.core.view.ViewCompat
 import com.doraemon.windsend.R
 import com.doraemon.windsend.protocol.device.DeviceProfile
+import com.doraemon.windsend.ui.rust.NativeFeed
+import com.doraemon.windsend.ui.rust.RustUi
 
-private val TriggerDistance = 96.dp
-private val SwappingDistance = 64.dp
-
-@Composable
-internal fun ClipboardPullBox(
-    target: DeviceProfile,
-    runningAction: HomeAction?,
-    onSwap: () -> Unit,
-    modifier: Modifier = Modifier,
-    content: @Composable (Modifier, ClipboardPullGesture?) -> Unit,
-) {
-    PullBox(target.id, runningAction == null, runningAction == HomeAction.PULL_SWAP, onSwap, modifier,
-        content) { gesture, busy ->
-        ClipboardPullIndicator(target.name, gesture, busy)
+/** The real list remains the touch and keyboard target. No relayout during
+ * a drag. A single native sample drives both the ring and the rebound. */
+internal class PullHost<T : PullList>(private val feed: NativeFeed, val list: T) : FrameLayout(feed.context) {
+    private val indicator = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
+    private val ring = feed.Spinner()
+    private val art = feed.Art()
+    private val label = feed.text(8).apply {
+        maxLines = 1
+        ellipsize = TextUtils.TruncateAt.END
     }
-}
-
-@Composable
-internal fun HistoryPullBox(
-    isRefreshing: Boolean,
-    onRefresh: () -> Unit,
-    modifier: Modifier,
-    content: @Composable (Modifier, ClipboardPullGesture?) -> Unit,
-) {
-    val label = stringResource(R.string.history_refresh)
-    val accessible = modifier.semantics {
-        if (!isRefreshing) customActions = listOf(CustomAccessibilityAction(label) { onRefresh(); true })
-    }
-    PullBox(Unit, !isRefreshing, isRefreshing, onRefresh, accessible, content) { gesture, busy ->
-        RustRing(
-            modifier = Modifier.size(28.dp).graphicsLayer { translationY = (gesture.offsetPx - size.height) / 2f },
-            progress = if (busy) null else { { gesture.progress } },
-        )
-    }
-}
-
-@Composable
-private fun PullBox(
-    identity: Any,
-    enabled: Boolean,
-    swapping: Boolean,
-    onSwap: () -> Unit,
-    modifier: Modifier,
-    content: @Composable (Modifier, ClipboardPullGesture?) -> Unit,
-    indicator: @Composable (ClipboardPullGesture, Boolean) -> Unit,
-) {
-    val triggerPx = with(LocalDensity.current) { TriggerDistance.toPx() }
-    val swappingPx = with(LocalDensity.current) { SwappingDistance.toPx() }
-    val haptics = LocalHapticFeedback.current
-    val requestSwap by rememberUpdatedState(onSwap)
-    val gesture = remember(identity, triggerPx, haptics) {
-        ClipboardPullGesture(
-            triggerPx = triggerPx,
-            onArmed = { haptics.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate) },
-            onSwap = { requestSwap() },
-        )
-    }
-    // A different peer or a busy device invalidates the original touch.
-    DisposableEffect(gesture, enabled) {
-        onDispose { gesture.cancel() }
-    }
-    val rebound = gesture.rebound
-    LaunchedEffect(rebound, swapping) {
-        val destination = if (swapping) swappingPx else 0f
-        if (rebound != null && rebound.travelPx != destination) {
-            playRustMotion(rebound.travelPx, destination, 21) { rebound.travelPx = it }
+    private var callback: (() -> Unit)? = null
+    private var target: Any? = null
+    private var refreshing = false
+    private var requestId = -1
+    private var gesture: ClipboardPullGesture? = null
+    private var spring: ClipboardPullGesture.Rebound? = null
+    private var to = 0f
+    private var started = 0L
+    private val frame = FloatArray(8)
+    private val sample = object : Runnable {
+        override fun run() {
+            val current = spring ?: return
+            if (gesture?.rebound !== current) return
+            val time = if (ValueAnimator.areAnimatorsEnabled()) (SystemClock.uptimeMillis() - started).toFloat()
+                else -1f
+            RustUi.pull(7, time, frame)
+            current.travelPx = frame[5]
+            drawOffset(frame[6], current.progress, current.submitted || refreshing)
+            if (current.travelPx != to) postOnAnimation(this)
         }
     }
 
-    RustBox(modifier.clipToBounds(), contentAlignment = Alignment.TopCenter) {
-        val visible by remember(gesture) {
-            derivedStateOf { gesture.offsetPx > 0f }
-        }
-        if (visible) {
-            indicator(gesture, swapping || rebound?.submitted == true)
-        }
-        // Layer reads bypass composition and measurement for every drag sample.
-        content(Modifier.fillMaxSize().graphicsLayer {
-            translationY = gesture.offsetPx
-        }, gesture.takeIf { enabled })
+    init {
+        val icon = FrameLayout(context)
+        icon.addView(ring)
+        icon.addView(art)
+        val size = feed.size(14)
+        indicator.addView(icon, size, size)
+        indicator.addView(label, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT)
+            .apply { marginStart = feed.size(17) })
+        indicator.visibility = INVISIBLE
+        addView(indicator, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
+        addView(list, LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
     }
-}
 
-@Composable
-private fun ClipboardPullIndicator(
-    peer: String,
-    gesture: ClipboardPullGesture,
-    submitted: Boolean,
-) {
-    val label = when {
-        submitted -> R.string.home_pull_swapping
-        gesture.armed -> R.string.home_pull_release
-        else -> R.string.home_pull_swap
-    }
-    val tint = if (submitted || gesture.armed) MaterialTheme.colorScheme.primary
-    else MaterialTheme.colorScheme.onSurfaceVariant
-    RustRow(
-        modifier = Modifier.padding(horizontal = 16.dp).graphicsLayer {
-            val gap = gesture.offsetPx
-            translationY = (gap - size.height) / 2f
-            alpha = (gap / size.height).coerceIn(0f, 1f)
-        },
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        RustBox(contentAlignment = Alignment.Center) {
-            if (submitted) {
-                RustRing(Modifier.size(28.dp), color = tint, strokeWidth = 2.dp)
-            } else {
-                RustRing(
-                    progress = { gesture.progress },
-                    modifier = Modifier.size(28.dp),
-                    color = tint,
-                    strokeWidth = 2.dp,
-                )
+    fun bind(owner: Any?, enabled: Boolean, busy: Boolean, submit: () -> Unit): ClipboardPullGesture? {
+        if (owner != target) {
+            reset()
+            target = owner
+            val home = owner is DeviceProfile
+            art.visibility = if (home) VISIBLE else GONE
+            label.visibility = art.visibility
+            if (owner != null) {
+                gesture = ClipboardPullGesture(feed.size(40).toFloat(), {
+                    performHapticFeedback(if (Build.VERSION.SDK_INT >= 34)
+                        HapticFeedbackConstants.GESTURE_THRESHOLD_ACTIVATE else HapticFeedbackConstants.CLOCK_TICK)
+                }, { callback?.invoke() }).also { it.changed = ::update }
             }
-            RustIcon(
-                "sync_alt",
-                contentDescription = null,
-                modifier = Modifier.size(16.dp),
-                tint = tint,
-            )
         }
-        RustText(
-            text = stringResource(label, peer),
-            style = MaterialTheme.typography.labelLarge,
-            color = tint,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        callback = submit.takeIf { enabled && owner != null }
+        if (owner == Unit && enabled && requestId == -1) {
+            requestId = ViewCompat.addAccessibilityAction(list, feed.res.getString(R.string.history_refresh)) { _, _ ->
+                val action = callback ?: return@addAccessibilityAction false
+                if (target != Unit || !isAttachedToWindow) return@addAccessibilityAction false
+                action()
+                true
+            }
+        } else if ((!enabled || owner != Unit) && requestId != -1) {
+            ViewCompat.removeAccessibilityAction(list, requestId)
+            requestId = -1
+        }
+        if (refreshing != busy) {
+            refreshing = busy
+            update()
+        }
+        return gesture.takeIf { enabled }
+    }
+
+    private fun update() {
+        val input = gesture ?: return
+        val current = input.rebound
+        val destination = if (refreshing) feed.size(41).toFloat() else 0f
+        if (current == null) {
+            removeCallbacks(sample)
+            spring = null
+            drawOffset(input.offsetPx, input.progress, false)
+        } else if (spring !== current || to != destination) {
+            removeCallbacks(sample)
+            spring = current
+            to = destination
+            frame[0] = current.travelPx
+            frame[1] = to
+            frame[4] = feed.size(40).toFloat()
+            started = SystemClock.uptimeMillis()
+            sample.run()
+        }
+    }
+
+    private var lastLabel = 0
+    private fun drawOffset(gap: Float, fraction: Float, busy: Boolean) {
+        list.translationY = gap
+        indicator.visibility = if (gap > 0f) VISIBLE else INVISIBLE
+        if (gap <= 0f) return
+        val h = indicator.height.coerceAtLeast(feed.size(14)).toFloat()
+        indicator.translationY = (gap - h) / 2f
+        indicator.alpha = (gap / h).coerceIn(0f, 1f)
+        val armed = gesture?.armed == true
+        val tint = if (armed || busy || target == Unit) feed.accent else feed.muted
+        ring.progress = if (busy) -1f else fraction
+        ring.tint = tint
+        ring.invalidate()
+        val peer = target as? DeviceProfile ?: return
+        val id = when {
+            busy -> R.string.home_pull_swapping
+            armed -> R.string.home_pull_release
+            else -> R.string.home_pull_swap
+        }
+        if (id != lastLabel) {
+            lastLabel = id
+            art.bind("sync_alt", tint, feed.size(34))
+            label.setTextColor(tint)
+            label.text = feed.res.getString(id, peer.name)
+        }
+    }
+
+    private fun reset() {
+        callback = null
+        gesture?.changed = null
+        gesture?.cancel()
+        gesture = null
+        target = null
+        lastLabel = 0
+        refreshing = false
+        removeCallbacks(sample)
+        spring = null
+        drawOffset(0f, 0f, false)
+    }
+
+    override fun onDetachedFromWindow() {
+        removeCallbacks(sample)
+        super.onDetachedFromWindow()
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        spring = null
+        update()
     }
 }

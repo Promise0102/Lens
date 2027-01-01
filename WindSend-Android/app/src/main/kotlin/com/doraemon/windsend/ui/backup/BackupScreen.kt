@@ -1,5 +1,9 @@
 package com.doraemon.windsend.ui.backup
 
+import com.doraemon.windsend.ui.rust.UiAction
+import com.doraemon.windsend.ui.rust.Prompt
+import com.doraemon.windsend.ui.rust.ShowPrompt
+import com.doraemon.windsend.ui.rust.RustUi
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.ui.platform.LocalDensity
@@ -11,14 +15,12 @@ import com.doraemon.windsend.ui.rust.rustChrome
 import com.doraemon.windsend.ui.rust.RustPanel
 import com.doraemon.windsend.ui.rust.NativeFeed
 import com.doraemon.windsend.ui.rust.PanelStyle
-import com.doraemon.windsend.ui.rust.RustUi
 import com.doraemon.windsend.ui.rust.bit
 import com.doraemon.windsend.ui.rust.RustCard
 import com.doraemon.windsend.ui.rust.RustSurface
 import com.doraemon.windsend.ui.rust.RustBox
 import com.doraemon.windsend.ui.rust.RustColumn
 import com.doraemon.windsend.ui.rust.RustLabelAction
-import com.doraemon.windsend.ui.rust.UiAction
 import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivityResultRegistryOwner
@@ -41,7 +43,6 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import com.doraemon.windsend.ui.rust.RustDialog
 import com.doraemon.windsend.ui.rust.RustRing
 import androidx.compose.material3.MaterialTheme
 import com.doraemon.windsend.ui.rust.RustText
@@ -203,7 +204,9 @@ internal fun BackupScreen(
                                 RustRing()
                                 RustText(stringResource(progress ?: R.string.backup_destination))
                                 if (showSaveCancelAction) {
-                                    RustLabelAction(stringResource(R.string.common_cancel), onClick = session::cancelSave)
+                                    RustLabelAction(stringResource(R.string.common_cancel), onClick = {
+                                        if (session.step === step && isCurrentRoute) session.cancelSave()
+                                    })
                                 }
                             }
                         }
@@ -215,24 +218,18 @@ internal fun BackupScreen(
 
     if (isCurrentRoute) {
         session.error?.let { err ->
-            RustDialog(
-                onDismissRequest = session::dismissError,
-                text = { RustText(stringResource(err.messageRes)) },
-                dismissButton = err.opId?.let { opId ->
-                    {
-                        RustLabelAction(
-                            label = stringResource(R.string.feedback_action_diagnostics),
-                            onClick = {
+            ShowPrompt(Prompt(session::dismissError, message = resources.getString(err.messageRes),
+                owner = err, actions = buildList {
+                    err.opId?.let { opId ->
+                        add(UiAction("plain", resources.getString(R.string.feedback_action_diagnostics)) {
+                            if (session.error === err) {
                                 session.dismissError()
                                 onOpenDiagnostics(opId)
-                            },
-                        )
+                            }
+                        })
                     }
-                },
-                confirmButton = {
-                    RustLabelAction(stringResource(R.string.common_close), onClick = session::dismissError)
-                },
-            )
+                    add(UiAction("filled", resources.getString(R.string.common_close), tap = session::dismissError))
+                }))
         }
     }
 }

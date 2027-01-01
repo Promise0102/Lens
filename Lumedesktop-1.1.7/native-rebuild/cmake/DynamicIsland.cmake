@@ -5,9 +5,7 @@ add_library(lume-dynamic-island STATIC
   apps/shell/island_notification_preferences.cpp
   apps/shell/island_tools_preferences.cpp
   apps/shell/island_reminder_scheduler.cpp
-  platform/windows/dynamic_island/notification_receiver.cpp
   platform/windows/dynamic_island/remote_message_receiver.cpp
-  platform/windows/dynamic_island/notification_audio.cpp
   platform/windows/dynamic_island/island_window.cpp
   platform/windows/dynamic_island/island_batteries.cpp
   platform/windows/dynamic_island/reset_radar.cpp

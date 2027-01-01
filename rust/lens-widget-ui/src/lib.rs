@@ -26,6 +26,8 @@ mod drop_target;
 mod edit;
 mod frame_clock;
 mod island_host;
+pub mod messages;
+mod performance;
 mod preview;
 mod text;
 mod tooltip;

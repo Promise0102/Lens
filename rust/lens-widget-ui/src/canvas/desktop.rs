@@ -18,6 +18,7 @@ use windows_sys::Win32::UI::{
 
 mod events;
 mod guides;
+mod panels;
 mod paint;
 pub(super) use guides::Drag;
 use paint::Glass;
@@ -29,8 +30,8 @@ const BOTTOM_PROP: PCWSTR = w!("LumeDesktopBottom");
 const SHELF: PCWSTR = w!("LumeDesktopShelf");
 const DROP: PCWSTR = w!("LumeFileDrop");
 const UPDATE: u32 = WM_APP + 0x620;
-const ACRYLIC: u32 = WM_APP + 0x6b2;
-const MATERIAL: u32 = WM_APP + 0x5a0;
+const ACRYLIC: u32 = crate::messages::ACRYLIC;
+const MATERIAL: u32 = crate::messages::MATERIAL;
 const SNAP_TIMER: usize = 0x6a41;
 const REMOTE_TIMER: usize = 0x6a42;
 use super::motion::{self, MOTION_TIMER};

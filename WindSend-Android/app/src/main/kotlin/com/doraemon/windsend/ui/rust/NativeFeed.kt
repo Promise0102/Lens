@@ -1,5 +1,6 @@
 package com.doraemon.windsend.ui.rust
 
+import androidx.compose.ui.graphics.luminance
 import android.content.Context
 import android.animation.ValueAnimator
 import android.os.SystemClock
@@ -28,6 +29,7 @@ internal class NativeFeed(val context: Context, val res: Resources, colors: Colo
     val ink = colors.onSurface.toArgb()
     val muted = colors.onSurfaceVariant.toArgb()
     val accent = colors.primary.toArgb()
+    val style = PanelStyle(colors.surface.luminance() < .5f, accent, res.configuration.fontScale, rtl)
     val tertiary = colors.tertiary.toArgb()
     val paper = colors.surfaceContainerLow.toArgb()
     val surface = colors.surface.toArgb()
@@ -111,14 +113,16 @@ internal class NativeFeed(val context: Context, val res: Resources, colors: Colo
     }
 
     inner class Spinner : View(context) {
+        var progress = -1f
+        var tint = accent
         init { minimumHeight = size(19) }
         override fun onDraw(canvas: Canvas) {
-            val spin = ValueAnimator.areAnimatorsEnabled()
+            val spin = progress < 0f && ValueAnimator.areAnimatorsEnabled()
             val phase = if (spin) (SystemClock.uptimeMillis() % 1100L) / 1100f else 0f
             val size = spec[14].toFloat()
             val checkpoint = canvas.save()
             canvas.translate((width - size * density) / 2f, (height - size * density) / 2f)
-            painter.draw(canvas, this, edge, 12, 0, accent, -1f, phase, 3f, size, size)
+            painter.draw(canvas, this, edge, 12, 0, tint, progress, phase, 3f, size, size)
             canvas.restoreToCount(checkpoint)
             if (spin) postInvalidateOnAnimation()
         }

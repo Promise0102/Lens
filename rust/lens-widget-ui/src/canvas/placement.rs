@@ -12,7 +12,7 @@ use windows_sys::Win32::{
     System::Threading::{GetCurrentProcessId, GetCurrentThreadId},
     UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
 };
-pub(crate) const SNAP: u32 = WM_APP + 0x6a4;
+pub(crate) const SNAP: u32 = crate::messages::SNAP;
 pub(crate) const CANCEL: u32 = SNAP + 1;
 pub(crate) const LEFT: u32 = 1;
 pub(crate) const RIGHT: u32 = 2;

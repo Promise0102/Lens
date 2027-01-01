@@ -2,6 +2,23 @@
 //! payloads, text layout, thumbnails and stable keys for focus and recycling.
 use super::{Panel, Rect, color, controls, mix, pages, sheets, views};
 
+// Keep filter labels and the search input legible. The strip scrolls across
+// on narrow displays and the header leaves at least 40% for results/feedback.
+pub(super) fn history_controls(input: &[i32]) -> Vec<i32> {
+    let &[width, scale] = input else {
+        return vec![];
+    };
+    let scale = scale.clamp(1000, 1600);
+    vec![
+        48,
+        if width < 300 { 4 } else { 8 },
+        16,
+        (252 * scale / 1000).min(400),
+        (220 * scale / 1000).min(336),
+        60,
+    ]
+}
+
 // Numeric resources for all rows of one visible feed. Native text shaping
 // and image loading never send a label, payload, path or URI to this API.
 pub(super) fn feed(input: &[i32]) -> Vec<i32> {
@@ -50,7 +67,84 @@ pub(super) fn feed(input: &[i32]) -> Vec<i32> {
         12,
         8,
         28, // caption gap, status gap, side padding, avatar gap and size
+        96,
+        64, // required fresh pull and busy rebound distance
     ]
+}
+
+/// A single scroll axis per history sheet. Keep the commands above large
+/// bodies so copying an entire transcript never requires loading its tail.
+/// Only the number of virtual rows crosses the bridge, never a body or URI.
+pub(super) fn details(input: &[i32]) -> Vec<i32> {
+    let &[
+        kind @ 0..=3,
+        text @ 0..=3,
+        preview,
+        blocks,
+        length,
+        files,
+        omitted,
+        has_uri,
+        expired,
+        scale,
+    ] = input
+    else {
+        return vec![];
+    };
+    let body = match (kind, text) {
+        (0, 0) => 0, // waiting; a preview is deliberately not selectable
+        (0, 1 | 2) if blocks > 0 => 1,
+        (0, _) => 2, // lost or invalid
+        (2, _) => 3,
+        _ => 4,
+    };
+    let count = match body {
+        1 => blocks,
+        4 => files.max(0),
+        _ => 0,
+    };
+    let before = match body {
+        1 => count > 1 || length > 320,
+        4 => count > if scale > 1200 { 2 } else { 4 },
+        _ => false,
+    };
+    // Body, virtual count, command edge, image height (dp), followed by a
+    // compact list of non-repeated content rows. All file names stay lazy.
+    let mut result = vec![body, count, i32::from(before), 180];
+    match body {
+        0 => {
+            result.push(0); // loading
+            if preview != 0 {
+                result.push(1);
+            }
+        }
+        1 if text == 2 => result.push(2), // partial text warning
+        2 => result.push(3),              // unavailable
+        3 => {
+            result.push(if files > 0 && has_uri != 0 { 4 } else { 5 });
+            if files > 0 {
+                result.push(if expired != 0 { 7 } else { 6 });
+            }
+        }
+        4 if omitted > 0 => result.push(8), // always below virtual items
+        _ => {}
+    }
+    result
+}
+
+#[test]
+fn history_sheet_never_promotes_a_preview_or_eagerly_allocates_file_rows() {
+    let plan = |kind, text, blocks, files, omitted| {
+        details(&[kind, text, 1, blocks, 20, files, omitted, 1, 1, 1400])
+    };
+    assert_eq!(plan(0, 0, 9, 0, 0), [0, 0, 0, 180, 0, 1]);
+    assert_eq!(plan(0, 1, 1, 0, 0), [1, 1, 0, 180]);
+    assert_eq!(plan(0, 2, 6, 0, 0), [1, 6, 1, 180, 2]);
+    assert_eq!(plan(0, 3, 6, 0, 0), [2, 0, 0, 180, 3]);
+    assert_eq!(plan(2, 0, 0, 0, 0), [3, 0, 0, 180, 5]);
+    assert_eq!(plan(2, 0, 0, 1, 0), [3, 0, 0, 180, 4, 7]);
+    assert_eq!(plan(3, 0, 0, 100_000, 2), [4, 100_000, 1, 180, 8]);
+    assert!(details(&[]).is_empty());
 }
 
 /// Compile one input bar and all enabled states per configuration. Typing

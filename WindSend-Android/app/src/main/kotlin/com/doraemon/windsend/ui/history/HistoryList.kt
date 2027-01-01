@@ -131,7 +131,7 @@ internal class HistoryList(
         gesture: ClipboardPullGesture?, callbacks: HistoryListActions,
     ) {
         val first = !::tree.isInitialized
-        val restore = if (reset != scrollReset) viewport.first to viewport.inset else null
+        val restore = if (visible && reset != scrollReset) viewport.first to viewport.inset else null
         val reload = first || calendar !== content
         val changed = reload || tree !== layout || peers != devices || pinned != showPinned || visible != active
         bindPull(gesture, visible)

@@ -18,8 +18,9 @@ struct Raw {
     online: bool,
 }
 #[repr(C)]
-struct Snapshot {
-    cpu: f64,
+#[derive(Clone, Copy)]
+pub struct Snapshot {
+    pub cpu: f64,
     memory: f64,
     gpu: f64,
     down: f64,
@@ -43,14 +44,16 @@ extern "C" fn lens_performance_gpu(engines: *const Engine, count: usize) -> f64 
     }
     // SAFETY: engine spans and their names borrow the host sample.
     let list = unsafe { std::slice::from_raw_parts(engines, count) };
+    gpu_usage(list.iter().map(|e| (e.name.units(), e.usage)))
+}
+pub fn gpu_usage<'a>(engines: impl Iterator<Item = (&'a [u16], f64)>) -> f64 {
     let mut totals = HashMap::new();
     let mut busiest = 0f64;
     // Processes share an engine; separate engines cannot be added together.
-    for e in list {
-        if !e.usage.is_finite() || e.usage < 0. {
+    for (name, usage) in engines {
+        if !usage.is_finite() || usage < 0. {
             continue;
         }
-        let name = e.name.units();
         let Some(i) = name
             .windows(6)
             .position(|s| s == [95, 108, 117, 105, 100, 95])
@@ -58,7 +61,7 @@ extern "C" fn lens_performance_gpu(engines: *const Engine, count: usize) -> f64 
             continue;
         }; // _luid_
         let v = totals.entry(&name[i..]).or_insert(0.);
-        *v = (*v + e.usage).min(100.);
+        *v = (*v + usage).min(100.);
         busiest = busiest.max(*v);
     }
     busiest
@@ -101,6 +104,55 @@ extern "C" fn lens_performance_sample(
             out.down += rx.saturating_sub(a) as f64 / seconds;
             out.up += tx.saturating_sub(b) as f64 / seconds;
         }
+    }
+}
+// Only the clock, CPU and physical network deltas survive a sample. GPU
+// engine names and raw PDH buffers never enter the shared snapshot cache.
+#[derive(Default)]
+pub struct Baseline {
+    pub millis: u64,
+    pub idle: u64,
+    pub total: u64,
+    pub processors: u32,
+    pub network: Option<Vec<[u64; 3]>>,
+}
+impl Baseline {
+    fn view(&self) -> Raw {
+        let network = self.network.as_deref().unwrap_or(&[]);
+        Raw {
+            time: self.millis,
+            idle: self.idle,
+            total: self.total,
+            processors: self.processors,
+            network: network.as_ptr(),
+            count: network.len(),
+            online: self.network.is_some(),
+        }
+    }
+    pub fn snapshot(
+        &self,
+        previous: Option<&Self>,
+        total: u64,
+        free: u64,
+        gpu: Option<f64>,
+    ) -> Snapshot {
+        let mut result = Snapshot {
+            cpu: f64::NAN,
+            memory: f64::NAN,
+            gpu: gpu.unwrap_or(f64::NAN),
+            down: f64::NAN,
+            up: f64::NAN,
+            used: 0,
+            total: 0,
+        };
+        lens_performance_sample(
+            &self.view(),
+            previous.map(Self::view).as_ref(),
+            total,
+            free,
+            &mut result,
+        );
+        result
     }
 }
 fn percent(v: f64) -> String {
@@ -526,35 +578,30 @@ use super::{
     settings::{Files, Window},
     wire::Str,
 };
-#[unsafe(no_mangle)]
-extern "C" fn lens_performance_unify(w: &mut Window) {
+pub(super) fn unify(w: &mut Window) {
     if w.width == 340 && w.height == 216 {
         w.width = 320;
         w.height = 152
     }
 }
-#[unsafe(no_mangle)]
-extern "C" fn lens_performance_load(files: &Files, path: Str, p: &mut Look) {
+pub(super) fn load(files: &Files, path: Str, p: &mut Look) {
     let j = super::session::read(files, path, 4096);
     p.style = session::number(&j, "style", 1, 3, p.style);
     p.color = session::number(&j, "color", 0, 0xffffff, p.color as i32) as u32;
     p.alpha = session::number(&j, "alpha", 0, 255, p.alpha)
 }
-#[unsafe(no_mangle)]
-extern "C" fn lens_performance_save(files: &Files, path: Str, p: &Look) -> bool {
+pub(super) fn save(files: &Files, path: Str, p: &Look) -> bool {
     let text = serde_json::json!({"version":1,"style":p.style,"color":p.color,"alpha":p.alpha})
         .to_string();
     path.get().is_some_and(|s| files.replace(s, &text))
 }
-#[unsafe(no_mangle)]
-extern "C" fn lens_performance_extra(p: &Look, out: Writer) {
+pub(super) fn extra(p: &Look, out: Writer) {
     session::extra(
         serde_json::json!({"style":p.style.to_string(),"color":session::color(p.color)}),
         out,
     )
 }
-#[unsafe(no_mangle)]
-extern "C" fn lens_performance_style(id: i32) -> i32 {
+pub(super) fn style(id: i32) -> i32 {
     match id {
         2963878 => 1,
         2963879 => 2,

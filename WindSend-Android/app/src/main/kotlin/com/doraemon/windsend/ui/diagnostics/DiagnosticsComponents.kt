@@ -1,5 +1,6 @@
 package com.doraemon.windsend.ui.diagnostics
 
+import com.doraemon.windsend.ui.rust.PanelPopup
 import android.graphics.drawable.ColorDrawable
 import android.text.TextUtils
 import android.view.Gravity
@@ -12,8 +13,6 @@ import android.widget.BaseAdapter
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ListView
-import android.widget.PopupWindow
-import android.widget.ScrollView
 import androidx.core.view.ViewCompat
 import androidx.core.widget.doAfterTextChanged
 import com.doraemon.windsend.R
@@ -73,15 +72,7 @@ internal class DiagnosticWindow(
 ) : LinearLayout(feed.context) {
     private val res = feed.res
     private val toolbar = PanelView(context)
-    private val options = PanelView(context)
-    private val popup = PopupWindow(ScrollView(context).apply {
-        addView(options, MATCH_PARENT, WRAP_CONTENT)
-        setBackgroundColor(0)
-    }, WRAP_CONTENT, WRAP_CONTENT, true).apply {
-        isOutsideTouchable = true
-        setBackgroundDrawable(ColorDrawable(0))
-        elevation = feed.size(11).toFloat()
-    }
+    private val popup = PanelPopup(feed, toolbar)
     private val summary = PanelView(context)
     private val source = PanelView(context)
     private val busy = feed.Spinner()
@@ -130,7 +121,6 @@ internal class DiagnosticWindow(
         orientation = VERTICAL
         layoutDirection = res.configuration.layoutDirection
         isFocusableInTouchMode = true
-        ViewCompat.setAccessibilityPaneTitle(options, res.getString(R.string.home_more_options))
         addView(toolbar, MATCH_PARENT, WRAP_CONTENT)
         editor.apply {
             isSingleLine = true
@@ -175,8 +165,7 @@ internal class DiagnosticWindow(
     }
 
     override fun onDetachedFromWindow() {
-        popup.setOnDismissListener(null)
-        popup.dismiss()
+        popup.close()
         if (events.childCount > 0) {
             cursor[2] = events.firstVisiblePosition
             cursor[3] = events.getChildAt(0).top
@@ -186,23 +175,7 @@ internal class DiagnosticWindow(
 
     fun chrome(actions: List<UiAction>, commands: List<UiAction>, expanded: Boolean, dismiss: () -> Unit) {
         toolbar.render(theme, "toolbar", res.getString(R.string.diagnostics_title), actions = actions)
-        if (!expanded) {
-            popup.setOnDismissListener(null)
-            popup.dismiss()
-            return
-        }
-        options.render(theme, "options", actions = commands)
-        if (popup.isShowing || !toolbar.isAttachedToWindow) return
-        val span = minOf(toolbar.width, feed.px(320))
-        val space = popup.getMaxAvailableHeight(toolbar)
-        if (space <= 0 || span <= 0) return
-        val content = popup.contentView
-        content.measure(MeasureSpec.makeMeasureSpec(span, MeasureSpec.EXACTLY),
-            MeasureSpec.makeMeasureSpec(space, MeasureSpec.AT_MOST))
-        popup.width = span
-        popup.height = content.measuredHeight
-        popup.setOnDismissListener { dismiss() }
-        popup.showAsDropDown(toolbar, 0, 0, Gravity.END)
+        popup.bind(if (expanded) Unit else null, "options", 320, commands, dismiss = dismiss)
     }
 
     fun bind(

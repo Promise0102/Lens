@@ -1,6 +1,5 @@
 #include "apps/shell/spectrum_session.h"
 #include "apps/shell/widget_session_common.h"
-#include "apps/shell/picker_graphics.h"
 #include "platform/windows/local_settings_file_store.h"
 #include "platform/windows/spectrum/spectrum_capture.h"
 #include <memory>
@@ -88,11 +87,10 @@ struct SpectrumSession::Impl{
     // The settings page's 组件颜色: the one colour 样式二 is drawn in.
     std::wstring EditColor(HWND owner){
         if(stopped||applying||!owner||!IsWindow(owner))return State();
-        PickerGraphics graphics;
         const auto& b=prefs.blocks;
         LumeWidgetColor color{static_cast<BYTE>((b.color>>16)&255),static_cast<BYTE>((b.color>>8)&255),
                               static_cast<BYTE>(b.color&255),static_cast<BYTE>(b.alpha)};
-        if(!graphics.Ready()||!LumeWidgetColorPicker::Show(owner,color,RGB(255,255,255))||stopped)return State();
+        if(!LumeWidgetColorPicker::Show(owner,color,RGB(255,255,255))||stopped)return State();
         auto next=prefs;next.blocks.color=(color.red<<16)|(color.green<<8)|color.blue;next.blocks.alpha=color.alpha;
         const bool saved=Apply(next);return State(true,saved);
     }

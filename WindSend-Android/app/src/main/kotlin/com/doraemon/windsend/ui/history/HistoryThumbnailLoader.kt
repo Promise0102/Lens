@@ -5,8 +5,6 @@ import android.graphics.Bitmap
 import android.os.Build
 import android.util.LruCache
 import android.util.Size
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.net.toUri
 import com.doraemon.windsend.platform.SampledImageDecoder.decodeSampledBitmap
 import kotlinx.coroutines.Dispatchers
@@ -38,8 +36,8 @@ internal object HistoryThumbnailLoader {
     fun getCachedThumbnail(
         uriString: String,
         targetPx: Int = DEFAULT_THUMB_PX,
-    ): ImageBitmap? {
-        return thumbnailCache.get(cacheKey(uriString, targetPx))?.asImageBitmap()
+    ): Bitmap? {
+        return thumbnailCache.get(cacheKey(uriString, targetPx))
     }
 
     /**
@@ -49,7 +47,7 @@ internal object HistoryThumbnailLoader {
     fun getBestCachedThumbnail(
         uriString: String,
         targetPx: Int,
-    ): ImageBitmap? {
+    ): Bitmap? {
         return getCachedThumbnail(uriString, targetPx)
             ?: if (targetPx != DEFAULT_THUMB_PX) getCachedThumbnail(uriString, DEFAULT_THUMB_PX) else null
     }
@@ -58,22 +56,22 @@ internal object HistoryThumbnailLoader {
         context: Context,
         uriString: String,
         targetPx: Int = DEFAULT_THUMB_PX,
-    ): ImageBitmap? {
+    ): Bitmap? {
         val key = cacheKey(uriString, targetPx)
-        thumbnailCache.get(key)?.let { return it.asImageBitmap() }
+        thumbnailCache.get(key)?.let { return it }
         val decoded = withContext(Dispatchers.IO) {
             decodeThumbnailBitmap(context, uriString, targetPx)
         } ?: return null
         thumbnailCache.put(key, decoded)
-        return decoded.asImageBitmap()
+        return decoded
     }
 
     suspend fun loadFullPreview(
         context: Context,
         uriString: String,
         maxEdgePx: Int = DEFAULT_PREVIEW_MAX_EDGE_PX,
-    ): ImageBitmap? = withContext(Dispatchers.IO) {
-        decodeSampledBitmap(context, uriString, maxEdgePx)?.asImageBitmap()
+    ): Bitmap? = withContext(Dispatchers.IO) {
+        decodeSampledBitmap(context, uriString, maxEdgePx)
     }
 
     suspend fun isUriReadable(context: Context, uriString: String?): Boolean {

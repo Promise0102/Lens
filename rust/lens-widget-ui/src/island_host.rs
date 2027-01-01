@@ -1,6 +1,7 @@
 //! Dynamic island windows belong to the shell UI thread. The registry owns
 //! window identities, not C++ objects. A snapshot may survive a nested dispatch,
 //! but retiring it revokes all later calls into the owner, even after HWND reuse.
+mod voice;
 use std::{
     cell::{Cell, RefCell},
     ffi::c_void,

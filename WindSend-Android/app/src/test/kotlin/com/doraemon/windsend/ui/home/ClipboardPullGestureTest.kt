@@ -9,6 +9,18 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+// Replay the original two-axis nested-scroll traces against the same
+// native events that ListView now emits, without shipping Compose adapters.
+@Suppress("UNUSED_PARAMETER")
+private fun ClipboardPullGesture.onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource) =
+    Offset(0f, dragNative(available.y, false, source == NestedScrollSource.UserInput))
+
+private fun ClipboardPullGesture.onPreScroll(available: Offset, source: NestedScrollSource) =
+    Offset(0f, dragNative(available.y, true, source == NestedScrollSource.UserInput))
+
+private fun ClipboardPullGesture.onPreFling(available: Velocity) =
+    if (fling()) Velocity(0f, available.y) else Velocity.Zero
+
 class ClipboardPullGestureTest {
     private var haptics = 0
     private var swaps = 0

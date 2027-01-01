@@ -13,7 +13,7 @@ use windows_sys::{
         },
         UI::WindowsAndMessaging::{
             DispatchMessageW, GetMessageW, MSG, PM_NOREMOVE, PeekMessageW, PostQuitMessage,
-            TranslateMessage, WM_APP, WM_USER,
+            TranslateMessage, WM_USER,
         },
     },
     core::w,
@@ -110,7 +110,7 @@ impl Platform for Win32 {
     }
 
     fn pump(&self, session: &Session) -> Result<bool, ()> {
-        const SHELL_WAKE: u32 = WM_APP + 43;
+        const SHELL_WAKE: u32 = lens_widget_ui::messages::SHELL_WAKE;
         let mut msg = MSG::default();
         match unsafe { GetMessageW(&mut msg, null_mut(), 0, 0) } {
             -1 => return Err(()),

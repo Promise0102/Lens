@@ -1,18 +1,11 @@
 package com.doraemon.windsend.ui.home
 
+import android.content.res.Resources
+import com.doraemon.windsend.ui.rust.UiAction
+import com.doraemon.windsend.ui.rust.PanelRow
+import com.doraemon.windsend.ui.rust.Prompt
 import com.doraemon.windsend.ui.rust.RustUi
 import com.doraemon.windsend.ui.rust.bit
-import com.doraemon.windsend.ui.rust.RustPanel
-import com.doraemon.windsend.ui.rust.UiAction
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
-import com.doraemon.windsend.ui.rust.rustScroll
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import com.doraemon.windsend.R
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.ui.device.deviceAddressLabel
@@ -28,8 +21,7 @@ private enum class Command(val role: String, val label: Int) {
     Delete("delete", R.string.device_menu_delete),
 }
 
-@Composable
-internal fun DeviceActionsDialog(
+internal fun Resources.deviceActionsPrompt(
     device: DeviceProfile,
     clipboardActionsEnabled: Boolean,
     transferActionsEnabled: Boolean,
@@ -41,13 +33,11 @@ internal fun DeviceActionsDialog(
     onEdit: () -> Unit,
     onDelete: () -> Unit,
     onDismiss: () -> Unit,
-) {
-    val menu = remember(device.actionPasteFile, clipboardActionsEnabled, transferActionsEnabled) {
-        RustUi.page(6, intArrayOf(device.actionPasteFile.bit(), clipboardActionsEnabled.bit(), transferActionsEnabled.bit()))
-    }
+): Prompt {
+    val menu = RustUi.page(6, intArrayOf(device.actionPasteFile.bit(), clipboardActionsEnabled.bit(), transferActionsEnabled.bit()))
     val commands = menu.drop(3).map { Command.entries[it / 2] }
     val actions = commands.mapIndexed { index, command ->
-        UiAction(command.role, stringResource(command.label), enabled = menu[index + 3] and 1 != 0) {
+        UiAction(command.role, getString(command.label), enabled = menu[index + 3] and 1 != 0) {
             onDismiss()
             when (command) {
                 Command.Folder -> onTransferFolder()
@@ -60,9 +50,8 @@ internal fun DeviceActionsDialog(
             }
         }
     }
-    Dialog(onDismissRequest = onDismiss) {
-        RustPanel("commands", device.name, deviceAddressLabel(device),
-            modifier = Modifier.widthIn(max = menu[0].dp).rustScroll(rememberScrollState()),
-            relay = device.isRelayOnly, actions = actions)
-    }
+    return Prompt(onDismiss, width = menu[0], owner = device, rows = listOf(
+        PanelRow("commands", device.name, deviceAddressLabel(this, device),
+            relay = device.isRelayOnly, actions = actions),
+    ))
 }

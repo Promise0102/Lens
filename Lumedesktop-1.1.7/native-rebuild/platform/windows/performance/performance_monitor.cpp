@@ -1,126 +1,89 @@
 #include "platform/windows/performance/performance_monitor.h"
 #include "platform/windows/performance/performance_sampler.h"
-#include <chrono>
-#include <condition_variable>
-#include <mutex>
-#include <thread>
+#include "core/performance/performance_wire.h"
 #include <utility>
 
 namespace lume::platform::windows {
 namespace {
-// Mirrored widgets share the expensive system/PDH query while keeping their
-// own UI subscriptions. The final hidden/stopped consumer releases the query.
-struct SharedSampler {
-    std::mutex mutex;
-    PerformanceSampler sampler;
-    std::optional<performance::RawSample> previous;
-    std::optional<performance::Snapshot> latest;
-    std::chrono::steady_clock::time_point next{};
-    std::optional<performance::Snapshot> Read() {
-        std::lock_guard lock(mutex);
-        const auto now=std::chrono::steady_clock::now();
-        if(now<next)return latest;
-        auto raw=sampler.Read();
-        latest=performance::CreateSnapshot(raw,previous?&*previous:nullptr);
-        previous=std::move(raw);next=now+std::chrono::seconds(1);
-        return latest;
-    }
+using namespace performance;
+struct Timed { wire::Sample sample; std::uint64_t millis; };
+struct EngineView { const wchar_t* name; std::size_t len; double usage; };
+struct View {
+    std::uint64_t millis,idle,total,memory,available;
+    const NetworkCounters* network;
+    std::size_t count;
+    const EngineView* engines;
+    std::size_t len;
+    unsigned processors;
+    bool online,gpu;
 };
-std::shared_ptr<SharedSampler> AcquireSampler() {
-    static std::mutex mutex;
-    static std::weak_ptr<SharedSampler> shared;
-    std::lock_guard lock(mutex);
-    auto source=shared.lock();
-    if(!source){source=std::make_shared<SharedSampler>();shared=source;}
-    return source;
+static_assert(sizeof(Timed)==64 && sizeof(View)==80 && sizeof(NetworkCounters)==24 && sizeof(EngineView)==24);
+using Notify=std::function<void()>;
+extern "C" {
+void* lens_sampler_new();
+void lens_sampler_drop(void*);
+void lens_sampler_read(void*,RawSample*,void (*)(RawSample*,const View*));
+void* lens_monitor_new(Notify*,void (*)(Notify*));
+void lens_monitor_drop(void*);
+bool lens_monitor_start(const void*);
+void lens_monitor_stop(const void*);
+void lens_monitor_set_active(const void*,bool);
+bool lens_monitor_running(const void*);
+bool lens_monitor_latest(const void*,Timed*);
 }
-}
-struct PerformanceMonitor::State {
-    explicit State(std::function<void()> notify) : notify(std::move(notify)) {}
-    void Run() {
-        try {
-            std::shared_ptr<SharedSampler> sampler;
-            for (;;) {
-                {
-                    std::unique_lock lock(mutex);
-                    if (!active) {
-                        sampler.reset();
-                        // Keep the last real snapshot for a stable first frame
-                        // on resume; no query or timestamp advances while hidden.
-                        wake.wait(lock,[this]{return stop||active;});
-                    }
-                    if (stop) break;
-                }
-                const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
-                const bool resumed = !sampler;
-                if(resumed)sampler=AcquireSampler();
-                auto next = sampler->Read();
-                {
-                    std::lock_guard lock(mutex);
-                    if (stop) break;
-                    if (!active) continue;
-                    // A newly acquired sampler first establishes CPU deltas.
-                    // Retain the old snapshot only for that one baseline read.
-                    if (!(resumed && latest && next && !next->cpu && latest->cpu))
-                        latest = next;
-                }
-                if (notify) notify();
-                std::unique_lock lock(mutex);
-                wake.wait_until(lock, deadline, [this] { return stop||!active; });
-                if(stop)break;
+void Copy(RawSample* result,const View* view) noexcept {
+    try {
+        result->monotonicMillis=view->millis;
+        result->totalMemory=view->memory;
+        result->freeMemory=view->available;
+        if(view->processors)result->cpu=CpuCounters{view->idle,view->total,view->processors};
+        if(view->online)result->interfaces.emplace(view->network,view->network+view->count);
+        if(view->gpu){
+            auto& engines=result->engines.emplace();
+            engines.reserve(view->len);
+            for(std::size_t i=0;i<view->len;++i){
+                const auto& e=view->engines[i];
+                engines.push_back({std::wstring{e.name,e.len},e.usage});
             }
-        } catch (...) {
-            // A failed source never crashes the UI or leaks a PDH query. Clear
-            // stale statistics and notify the owner to present unavailable.
-            {
-                std::lock_guard lock(mutex);
-                latest.reset();
-            }
-            try { if (notify) notify(); } catch (...) {}
         }
-        std::lock_guard lock(mutex);
-        running = false;
-    }
-    std::function<void()> notify;
-    mutable std::mutex mutex;
-    std::condition_variable wake;
-    std::thread worker;
-    std::optional<performance::Snapshot> latest;
-    bool stop = false, running = false, active = true;
+    }catch(...){*result={};}
+}
+void Post(Notify* notify) noexcept {
+    try { if(*notify)(*notify)(); }catch(...){}
+}
+}
+
+// Kept for synchronous diagnostics. The live worker computes deltas directly
+// in Rust and never materializes C++ vectors on its notification path.
+struct PerformanceSampler::State {
+    void* handle=lens_sampler_new();
+    ~State(){lens_sampler_drop(handle);}
 };
-PerformanceMonitor::PerformanceMonitor(std::function<void()> notify) : state_(std::make_unique<State>(std::move(notify))) {}
-PerformanceMonitor::~PerformanceMonitor() { Stop(); }
-bool PerformanceMonitor::Start() {
-    if (Running()) return true;
-    Stop();
-    std::lock_guard lock(state_->mutex);
-    state_->stop = false;
-    state_->running = true;
-    try { state_->worker = std::thread([state = state_.get()] { state->Run(); }); }
-    catch (...) { state_->running = false; return false; }
-    return true;
+PerformanceSampler::PerformanceSampler():state_(std::make_unique<State>()){}
+PerformanceSampler::~PerformanceSampler()=default;
+RawSample PerformanceSampler::Read(){
+    RawSample result;
+    lens_sampler_read(state_->handle,&result,Copy);
+    return result;
 }
-void PerformanceMonitor::Stop() {
-    {
-        std::lock_guard lock(state_->mutex);
-        state_->stop = true;
-    }
-    state_->wake.notify_all();
-    if (state_->worker.joinable()) state_->worker.join();
-    std::lock_guard lock(state_->mutex);
-    state_->running = false;
-    state_->latest.reset();
-}
-void PerformanceMonitor::SetActive(bool active) {
-    {std::lock_guard lock(state_->mutex);state_->active=active;}
-    state_->wake.notify_all();
-}
-bool PerformanceMonitor::Running() const {
-    std::lock_guard lock(state_->mutex);
-    return state_->running;
-}
-std::optional<performance::Snapshot> PerformanceMonitor::Latest() const {
-    std::lock_guard lock(state_->mutex);
-    return state_->latest;
+
+struct PerformanceMonitor::State {
+    explicit State(Notify f):notify(std::move(f)),handle(lens_monitor_new(&notify,Post)){}
+    ~State(){lens_monitor_drop(handle);}
+    Notify notify;
+    void* handle;
+};
+PerformanceMonitor::PerformanceMonitor(Notify notify):state_(std::make_unique<State>(std::move(notify))){}
+PerformanceMonitor::~PerformanceMonitor()=default;
+bool PerformanceMonitor::Start(){return lens_monitor_start(state_->handle);}
+void PerformanceMonitor::Stop(){lens_monitor_stop(state_->handle);}
+void PerformanceMonitor::SetActive(bool active){lens_monitor_set_active(state_->handle,active);}
+bool PerformanceMonitor::Running()const{return lens_monitor_running(state_->handle);}
+std::optional<Snapshot> PerformanceMonitor::Latest()const{
+    using wire::Value;
+    Timed r{};
+    if(!lens_monitor_latest(state_->handle,&r))return {};
+    const auto& s=r.sample;
+    return Snapshot{Value(s.cpu),Value(s.memory),Value(s.gpu),Value(s.download),Value(s.upload),s.used,s.total,r.millis};
 }
 }

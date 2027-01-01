@@ -1,18 +1,17 @@
 package com.doraemon.windsend.ui.sync
-import com.doraemon.windsend.ui.rust.RustText
-import com.doraemon.windsend.ui.rust.RustLabelAction
-import com.doraemon.windsend.ui.rust.RustPanel
-import com.doraemon.windsend.ui.rust.RustUi
-import androidx.compose.runtime.saveable.rememberSaveable
+
 import com.doraemon.windsend.ui.rust.UiAction
+import com.doraemon.windsend.ui.rust.Prompt
+import com.doraemon.windsend.ui.rust.ShowPrompt
+import com.doraemon.windsend.ui.rust.RustUi
+import com.doraemon.windsend.ui.rust.RustPanel
+import androidx.compose.runtime.saveable.rememberSaveable
 import android.Manifest
 import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
-import androidx.compose.material3.*
-import com.doraemon.windsend.ui.rust.RustDialog
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -60,22 +59,24 @@ internal fun LumaLinkToggle(controller: ClipboardSyncController, id: String, run
         modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
         open = active, connected = active && drop,
         actions = listOf(UiAction("main", enabled = running || active, tap = ::toggle)))
-    if(ask) RustDialog(
-        onDismissRequest={ask=false}, title={RustText("开启后台互联？")},
-        text={RustText("仅连接已选的配对电脑。解锁时，系统允许读取的剪贴板变化会自动同步，可能包括私人内容。标记为敏感的手机剪贴板会跳过。部分手机需要返回此页或用快捷按钮发送。\n\n电脑可向本机发送文件。启用电脑提醒后，通知可包含对话名称、问题与选项。可随时在常驻通知中停止。")},
-        confirmButton = {
-            RustLabelAction("允许并开启", onClick = {
-                ask = false
-                when (decision(1)) {
-                    3 -> {
-                        pending = id
-                        permission.launch(Manifest.permission.POST_NOTIFICATIONS)
+    if (ask) {
+        val close = { ask = false }
+        ShowPrompt(Prompt(close, "开启后台互联？", "仅连接已选的配对电脑。解锁时，系统允许读取的剪贴板变化会自动同步，可能包括私人内容。标记为敏感的手机剪贴板会跳过。部分手机需要返回此页或用快捷按钮发送。\n\n电脑可向本机发送文件。启用电脑提醒后，通知可包含对话名称、问题与选项。可随时在常驻通知中停止。",
+            owner = id, actions = listOf(
+                UiAction("plain", "取消", tap = close),
+                UiAction("filled", "允许并开启") {
+                    if (ask) {
+                        ask = false
+                        when (decision(1)) {
+                            3 -> {
+                                pending = id
+                                permission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                            4 -> launchLink()
+                            5 -> declined()
+                        }
                     }
-                    4 -> launchLink()
-                    5 -> declined()
-                }
-            })
-        },
-        dismissButton = { RustLabelAction("取消", onClick = { ask = false }) },
-    )
+                },
+            )))
+    }
 }

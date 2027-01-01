@@ -2,8 +2,8 @@
 //! synchronously close the window; never keep a borrowed row across one.
 use super::*;
 use windows_sys::Win32::{System::SystemServices::MK_CONTROL, UI::HiDpi::GetSystemMetricsForDpi};
-const MATERIAL_CHANGED: u32 = WM_APP + 0x5a0;
-const ACRYLIC_CHANGED: u32 = WM_APP + 0x6b2;
+const MATERIAL_CHANGED: u32 = crate::messages::MATERIAL;
+const ACRYLIC_CHANGED: u32 = crate::messages::ACRYLIC;
 fn point(lp: isize) -> POINT {
     POINT {
         x: lp as i16 as i32,

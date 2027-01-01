@@ -44,6 +44,33 @@ fn page(slots: &mut [i32], gap: i32) {
     slots[..8].copy_from_slice(&[left, header, right, bottom, fab_x, fab_y, snack_x, snack_y]);
 }
 
+/// Insets have already been consumed by the Android root. The header may
+/// scroll independently, leaving space for cards and the floating action.
+pub(super) fn home_frame(input: &[i32]) -> Vec<i32> {
+    let &[w, h, density, rtl, header, fab, sw, sh] = input else {
+        return vec![];
+    };
+    if w < 0 || h < 0 || !(100..=32000).contains(&density) {
+        return vec![];
+    }
+    let gap = (density * 16 + 500) / 1000;
+    let side = fab.clamp(0, w.min(h.saturating_sub(gap).max(0)));
+    let footer = if side > 0 { side + gap } else { 0 };
+    let bar = header.clamp(0, (h / 5 * 3).min(h - footer));
+    let mut rect = [w, h, 0, 0, 0, 0, bar, side, side, sw, sh, rtl];
+    page(&mut rect, gap);
+    vec![
+        bar,
+        h - bar,
+        side,
+        rect[4],
+        rect[5],
+        rect[6],
+        rect[7].max(bar),
+        sh.clamp(0, h - bar - footer),
+    ]
+}
+
 // Prefer the leading edge and a downward opening. Flip before shifting.
 // The pivot is at the centre of the anchor's intersection with the popup.
 fn popup(slots: &mut [i32], margin: i32) {

@@ -1,5 +1,4 @@
 #include "apps/shell/countdown_session.h"
-#include "apps/shell/picker_graphics.h"
 #include "apps/shell/widget_shell.h"
 #include "platform/windows/countdown/countdown_view.h"
 #include "platform/windows/widget_ui/LumeWidgetColorPicker.h"
@@ -107,10 +106,9 @@ struct CountdownSession::Impl{
     }
     std::optional<std::wstring> Pick(HWND owner,bool accent){
         if(shell.Busy()||!owner||!IsWindow(owner))return shell.State();
-        PickerGraphics graphics;
         int& rgb=accent?stored.look.accent:stored.look.color;int& alpha=accent?stored.look.accentAlpha:stored.look.alpha;
         LumeWidgetColor color{static_cast<BYTE>((rgb>>16)&255),static_cast<BYTE>((rgb>>8)&255),static_cast<BYTE>(rgb&255),static_cast<BYTE>(alpha)};
-        if(!graphics.Ready()||!LumeWidgetColorPicker::Show(owner,color,RGB(255,255,255))||shell.Busy())return shell.State();
+        if(!LumeWidgetColorPicker::Show(owner,color,RGB(255,255,255))||shell.Busy())return shell.State();
         auto next=stored;
         (accent?next.look.accent:next.look.color)=(color.red<<16)|(color.green<<8)|color.blue;
         (accent?next.look.accentAlpha:next.look.alpha)=color.alpha;

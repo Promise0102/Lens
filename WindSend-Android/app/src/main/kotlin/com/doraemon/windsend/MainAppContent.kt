@@ -54,7 +54,8 @@ import com.doraemon.windsend.ui.home.ActionFeedbackBar
 import com.doraemon.windsend.ui.home.FeedbackActions
 import com.doraemon.windsend.ui.home.FeedbackReview
 import com.doraemon.windsend.ui.home.FeedbackReviewAction
-import com.doraemon.windsend.ui.home.FeedbackReviewDialog
+import com.doraemon.windsend.ui.home.feedbackReviewPrompt
+import com.doraemon.windsend.ui.rust.ShowPrompt
 import com.doraemon.windsend.ui.home.HomeFilePickers
 import com.doraemon.windsend.ui.home.FeedbackTimeout
 import com.doraemon.windsend.ui.home.HomeFeedbackMapper
@@ -122,7 +123,7 @@ internal fun MainAppContent(
     }
     var reviewing by retain(route) { mutableStateOf<FeedbackReview?>(null) }
     reviewing?.let { selection ->
-        FeedbackReviewDialog(
+        ShowPrompt(localizedResources.feedbackReviewPrompt(
             review = selection,
             availableCopies = results.interruptedCopies,
             onOpenDiagnostics = openDiagnostics,
@@ -133,7 +134,7 @@ internal fun MainAppContent(
             },
             onOpenHistory = { opId -> onRouteChange(route.openHistory(opId)) },
             onDismiss = { reviewing = null },
-        )
+        ))
     }
     val feedbackActions = FeedbackActions(
         onCopy = results::copyReceived,

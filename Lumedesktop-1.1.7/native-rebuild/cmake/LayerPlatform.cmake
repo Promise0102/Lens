@@ -83,12 +83,11 @@ target_link_libraries(lume-weather-runtime PUBLIC lume-core PRIVATE winhttp runt
 lume_enable_native_warnings(lume-weather-runtime)
 
 add_library(lume-performance-runtime STATIC
-  platform/windows/performance/performance_sampler.cpp
   platform/windows/performance/performance_monitor.cpp
 )
 target_include_directories(lume-performance-runtime PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_definitions(lume-performance-runtime PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00 WINVER=0x0A00)
-target_link_libraries(lume-performance-runtime PUBLIC lume-core PRIVATE pdh iphlpapi)
+target_link_libraries(lume-performance-runtime PUBLIC lume-core PRIVATE lens-rust-core pdh iphlpapi)
 lume_enable_native_warnings(lume-performance-runtime)
 
 add_library(lume-spectrum-runtime STATIC platform/windows/spectrum/spectrum_capture.cpp)
@@ -100,7 +99,7 @@ lume_enable_native_warnings(lume-spectrum-runtime)
 add_library(lume-window-surface STATIC platform/windows/rounded_window_surface.cpp)
 target_include_directories(lume-window-surface PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_definitions(lume-window-surface PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_link_libraries(lume-window-surface PRIVATE dwmapi comctl32 user32 gdi32)
+target_link_libraries(lume-window-surface PRIVATE lens-rust-core dwmapi comctl32 user32 gdi32)
 lume_enable_native_warnings(lume-window-surface)
 
 add_library(lume-widget-ui STATIC
@@ -111,8 +110,7 @@ add_library(lume-widget-ui STATIC
   platform/windows/widget_ui/direct_write_edit.cpp
   platform/windows/widget_ui/direct_write_tooltip.cpp
   platform/windows/widget_ui/LumeWidgetMenu.cpp
-  platform/windows/widget_ui/LumeWidgetColorPicker.cpp
-  platform/windows/widget_ui/LumeWidgetPositionEditor.cpp
+  platform/windows/widget_ui/widget_editors.cpp
 )
 target_include_directories(lume-widget-ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_definitions(lume-widget-ui PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00 WINVER=0x0A00)

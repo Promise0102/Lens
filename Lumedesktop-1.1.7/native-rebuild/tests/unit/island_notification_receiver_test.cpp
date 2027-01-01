@@ -114,57 +114,8 @@ void SendAttention(HWND receiver, HWND source) {
 }
 int main(int argc, char** argv) {
     if (argc == 2 && std::strcmp(argv[1], "--attention-fixture") == 0) return FixtureMain();
-    Check(IsQQNotificationSource(L"QQ"));
-    for (const auto* source : {L"", L"qq", L"QQMusic", L"Tencent.QQMusic", L"NotQQ", L"QQ.exe", L"QQ "})
-        Check(!IsQQNotificationSource(source));
-    Check(IsQQExecutablePath(L"C:\\Apps\\Tencent\\QQ.exe"));
-    Check(MatchesInstalledNotificationApp("qq", L"QQ", L"C:\\Apps\\Tencent\\QQ.exe"));
-    Check(!MatchesInstalledNotificationApp("qq", L"QQMusic", L"C:\\Apps\\Tencent\\QQ.exe"));
-    Check(!MatchesInstalledNotificationApp("qq", L"QQ", L"C:\\Apps\\Tencent\\QQMusic.exe"));
-    Check(!MatchesInstalledNotificationApp("qq", L"QQ", L"\\\\remote\\share\\QQ.exe"));
-    Check(!MatchesInstalledNotificationApp("qq", L"QQ", L"qq://open/QQ.exe"));
-    Check(!MatchesInstalledNotificationApp("qq", L"QQ", L"C:\\Apps\\QQ.exe --payload"));
-    Check(MatchesInstalledNotificationApp("wechat", L"D:\\Apps\\Weixin\\WEIXIN.EXE", L"d:\\apps\\weixin\\Weixin.exe"));
-    Check(!MatchesInstalledNotificationApp("wechat", L"D:\\Other\\Weixin.exe", L"D:\\Apps\\Weixin\\Weixin.exe"));
-    for (const auto* path : {L"", L"C:\\QQMusic.exe", L"C:\\NotQQ.exe", L"C:\\QQ.exe.bak", L"C:\\QQ.exe\\Other.exe"})
-        Check(!IsQQExecutablePath(path));
-    using A = QQNotificationAccess; using C = QQNotificationChannel;
-    Check(SelectQQNotificationChannel(true, false, A::Allowed, true) == C::System);
-    Check(SelectQQNotificationChannel(true, true, A::Allowed, true) == C::System);
-    Check(SelectQQNotificationChannel(true, false, A::Denied, false) == C::Attention);
-    Check(SelectQQNotificationChannel(true, true, A::Denied, false) == C::Attention);
-    Check(SelectQQNotificationChannel(true, true, A::Denied, true) == C::Attention);
-    Check(SelectQQNotificationChannel(true, false, A::Unspecified, false) == C::Attention);
-    Check(SelectQQNotificationChannel(true, false, A::Unavailable, false) == C::Attention);
-    Check(SelectQQNotificationChannel(true, true, A::Unspecified, false) == C::Attention);
-    Check(SelectQQNotificationChannel(true, true, A::Allowed, false) == C::Attention);
-    Check(SelectQQNotificationChannel(true, true, A::Unavailable, false) == C::Attention);
-    Check(SelectQQNotificationChannel(false, false, A::Allowed, true) == C::Disabled);
-    {
-        QQNotificationDeduplicator seen;
-        seen.Reset(1000);
-        Check(!seen.Accept(10, 999));  // Initial baseline does not replay history.
-        Check(seen.CanAccept(10, 1000));
-        Check(seen.CanAccept(10, 1000)); // Failed payload construction does not consume a key.
-        Check(seen.Accept(10, 1000));  // An event during baseline loading survives.
-        Check(!seen.Accept(10, 1000)); // Event then full snapshot is one delivery.
-        Check(seen.Accept(11, 1001));  // Full snapshot then event also deduplicates.
-        Check(!seen.Accept(11, 1001));
-        Check(seen.Accept(10, 1002));  // Windows numeric IDs may be reused.
-        Check(!seen.Accept(10, 1000)); // Removal never forgets the old delivery.
-        seen.Reset(2000);             // Disable/re-enable establishes a new baseline.
-        Check(!seen.Accept(10, 1002));
-        Check(seen.Accept(10, 2000));
-        seen.Reset(1000);
-        for (std::uint32_t id = 0; id < QQNotificationDeduplicator::Capacity + 4; ++id)
-            Check(seen.Accept(id, 1000 + id));
-        Check(!seen.Accept(0, 1000));  // Evicted keys cannot be replayed by snapshots.
-        Check(seen.Accept(9000, 9999));
-    }
-    Check(IsWeChatExecutablePath(L"C:\\Program Files\\Tencent\\WeChat\\WeChat.exe"));
-    Check(IsWeChatExecutablePath(L"D:\\Apps\\Weixin\\WEIXIN.EXE"));
-    for (const auto* path : {L"", L"C:\\WeChat.exe\\Other.exe", L"C:\\NotWeChat.exe", L"C:\\WeChat.exe.bak"})
-        Check(!IsWeChatExecutablePath(path));
+    // Identity, path, channel and deduplication rules are tested directly in
+    // winrt/notifications/receiver/tests.rs without starting the system listener.
     const auto start = std::chrono::steady_clock::now();
     IslandNotificationReceiver receiver;
     const auto state = receiver.Snapshot();

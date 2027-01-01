@@ -15,8 +15,8 @@
 #include "platform/windows/dynamic_island/island_tools_data.h"
 #include "platform/windows/dynamic_island/island_preview.h"
 #include "platform/windows/dynamic_island/notification_receiver.h"
-#include "platform/windows/dynamic_island/remote_message_receiver.h"
 #include "platform/windows/dynamic_island/notification_audio.h"
+#include "platform/windows/dynamic_island/remote_message_receiver.h"
 #include "platform/windows/diagnostics/runtime_log.h"
 #include "platform/windows/widget_ui/window_layer_policy.h"
 #include "vendor/nlohmann/json.hpp"
@@ -61,46 +61,38 @@ std::wstring HistoryTime(std::int64_t timestamp) {
     if (!std::wcsftime(value, std::size(value), L"%Y-%m-%d %H:%M", &local)) return {};
     return value;
 }
+// The same notice may outlive its session options on multiple screens.
 struct ReminderVoice {
-    NotificationAudio audio;
-    std::function<void(bool)> playback;
-    std::function<float()> level;
-    std::function<std::optional<unsigned>()> position;
-    mutable unsigned lastPositionMs = 0;
-    ULONGLONG startedAt = 0;
-    inbox::Lease lease{};
-    bool playing=false;
-    void Present(bool visible){
-        const auto action=inbox::lens_notice_lease(&lease,visible);
-        if(action==inbox::Visibility::Start){
-            startedAt=GetTickCount64();
-            if(playback){playback(true);playing=true;}
-            else playing=audio.PlayOffWork();
-            diag::Log("island-notifications",playing?"off-work-voice=start":"off-work-voice=unavailable");
-        }else if(action==inbox::Visibility::Stop)Stop();
+    const decltype(DynamicIslandSessionOptions::reminderVoice) play;
+    const decltype(DynamicIslandSessionOptions::reminderVoiceLevel) level;
+    const decltype(DynamicIslandSessionOptions::reminderVoicePosition) position;
+    std::unique_ptr<ReminderOutput,decltype(&lens_voice_free)> handle;
+    static void Play(void* self,bool on) noexcept {
+        try {static_cast<ReminderVoice*>(self)->play(on);} catch(...) {}
     }
-    void Stop() {
-        if (!playing) return;
-        playing = false;
-        if (playback) playback(false);
-        else audio.Stop();
+    static float Level(void* self) noexcept {
+        try {return static_cast<ReminderVoice*>(self)->level();} catch(...) {return 0.f;}
     }
-    float Level() const { return playing && lease.viewers ? (level ? level() : audio.Level()) : 0.f; }
-    bool Playing() const {
-        if (!lease.played || !lease.viewers) return false;
-        return playing ? (playback || audio.Playing()) : GetTickCount64() - startedAt < NotificationAudio::DurationMilliseconds;
+    static bool Position(void* self,unsigned* out) noexcept {
+        try {
+            const auto at=static_cast<ReminderVoice*>(self)->position();
+            if(at)*out=*at;
+            return at.has_value();
+        } catch(...) {return false;}
+    }
+    explicit ReminderVoice(const DynamicIslandSessionOptions& options)
+        : play(options.reminderVoice),level(options.reminderVoiceLevel),position(options.reminderVoicePosition),
+          handle(lens_voice_new({this,play?Play:nullptr,level?Level:nullptr,position?Position:nullptr}),lens_voice_free) {}
+    ReminderVoice(const ReminderVoice&)=delete;
+    ReminderVoice& operator=(const ReminderVoice&)=delete;
+    void Present(bool visible) {
+        const auto status=lens_voice_present(handle.get(),visible);
+        if(status)diag::Log("island-notifications",status==1?"off-work-voice=start":"off-work-voice=unavailable");
     }
     std::wstring Caption(bool english) const {
-        if(!lease.played)return {};
-        const bool fallback=!playing&&lease.viewers;
-        const bool finished=!lease.viewers||(!fallback&&!playback&&!audio.Playing());
-        std::optional<unsigned> actual;
-        if(!fallback&&!finished)actual=position?position():(playback?std::nullopt:audio.PositionMilliseconds());
-        lastPositionMs=inbox::lens_notice_position(lastPositionMs,NotificationAudio::DurationMilliseconds,
-            fallback?GetTickCount64()-startedAt:0,fallback,finished,actual.value_or(0),actual.has_value());
-        return std::wstring(OffWorkVoiceCaption(lastPositionMs, english));
+        const auto positionMs=lens_voice_position(handle.get());
+        return positionMs==std::numeric_limits<unsigned>::max()?std::wstring{}:std::wstring(OffWorkVoiceCaption(positionMs,english));
     }
-    ~ReminderVoice() { Stop(); }
 };
 }
 struct DynamicIslandSession::Impl {
@@ -810,11 +802,10 @@ struct DynamicIslandSession::Impl {
             notice.immediate=style.immediate;
             notice.durationMs=style.duration;
             if(style.immediate){
-                auto voice=std::make_shared<ReminderVoice>();voice->playback=options.reminderVoice;voice->level=options.reminderVoiceLevel;
-                voice->position=options.reminderVoicePosition;
+                auto voice=std::make_shared<ReminderVoice>(options);
                 notice.presented=[voice](bool visible){voice->Present(visible);};
-                notice.audioLevel=[voice]{return voice->Level();};
-                notice.audioPlaying=[voice]{return voice->Playing();};
+                notice.audioLevel=[voice]{return lens_voice_level(voice->handle.get());};
+                notice.audioPlaying=[voice]{return lens_voice_playing(voice->handle.get());};
                 notice.voiceCaption=[voice,language=english]{return voice->Caption(language);};
             }
             QueueNotification(std::move(notice));

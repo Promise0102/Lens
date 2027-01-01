@@ -448,6 +448,24 @@ fn device_context_menu_preserves_unavailable_rows_and_delete_at_end() {
 }
 
 #[test]
+fn only_a_requested_dark_mode_action_changes_the_feedback_header_glyph() {
+    let menu = json!({"kind":"header","title":"Home","actions":[["theme","",true]]});
+    let mut normal = menu.clone();
+    let mut alternate = menu.clone();
+    normal["open"] = json!(false);
+    alternate["open"] = json!(true);
+    let original = layout(&menu, &STILL);
+    let sun = layout(&normal, &STILL);
+    let moon = layout(&alternate, &STILL);
+    assert_eq!(original.ops.len(), sun.ops.len());
+    assert_eq!(sun.ops.len(), moon.ops.len() + 8);
+    for frame in [original, sun, moon] {
+        check_targets(&frame, STILL[0]);
+        assert_eq!(frame.hit(STILL[0] - 24., 24.), 1);
+    }
+}
+
+#[test]
 fn narrow_header_displays_title_and_commands_without_overflow() {
     let menu = json!({"kind":"header","title":"棱光互联","actions":[["more","",true],["theme","",true],["colors","",true]]});
     for width in [232., 270., 306., 320.] {

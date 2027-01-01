@@ -7,7 +7,7 @@ namespace lume::platform::windows::widget_draw {
 struct Text { const wchar_t* data; std::size_t len; };
 inline Text Wide(const std::wstring& text) { return {text.data(),text.size()}; }
 struct Box { int x,y,w,h; };
-enum class Op:unsigned { Rect,Round,Border,Line,Disc,Ring,Centered,Label,Icon };
+enum class Op:unsigned { Rect,Round,Line=3,Label=7,Icon=8 };
 struct Command { Op op; float area[4]; unsigned argb; float width; int icon; Text text; };
 struct Canvas {
     void* context;
@@ -23,11 +23,8 @@ struct Canvas {
             const Color color(d.argb);
             switch(d.op) {
             case Op::Rect: { SolidBrush brush(color); g.FillRectangle(&brush,r); break; }
-            case Op::Disc: { SolidBrush brush(color); g.FillEllipse(&brush,r); break; }
-            case Op::Ring: { Pen pen(color,d.width); g.DrawEllipse(&pen,r); break; }
             case Op::Line: { Pen pen(color,d.width); g.DrawLine(&pen,a[0],a[1],a[2],a[3]); break; }
-            case Op::Round:
-            case Op::Border: {
+            case Op::Round: {
                 GraphicsPath path;
                 const float diameter=d.width*2.f;
                 path.AddArc(r.X,r.Y,diameter,diameter,180.f,90.f);
@@ -35,15 +32,14 @@ struct Canvas {
                 path.AddArc(r.GetRight()-diameter,r.GetBottom()-diameter,diameter,diameter,0.f,90.f);
                 path.AddArc(r.X,r.GetBottom()-diameter,diameter,diameter,90.f,90.f);
                 path.CloseFigure();
-                if(d.op==Op::Round){ SolidBrush brush(color); g.FillPath(&brush,&path); }
-                else { Pen pen(color); g.DrawPath(&pen,&path); }
+                SolidBrush brush(color);
+                g.FillPath(&brush,&path);
                 break;
             }
-            case Op::Label:
-            case Op::Centered: {
+            case Op::Label: {
                 direct_write::Style style;
                 style.size=d.width;
-                style.flags|=d.op==Op::Label ? DT_END_ELLIPSIS : DT_CENTER;
+                style.flags|=DT_END_ELLIPSIS;
                 const auto text=d.text.len ? std::wstring(d.text.data,d.text.len) : std::wstring{};
                 direct_write::Draw(g,text,r,color,style);
                 break;

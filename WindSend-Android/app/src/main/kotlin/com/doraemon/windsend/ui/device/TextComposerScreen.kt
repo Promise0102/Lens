@@ -42,7 +42,6 @@ import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.ui.feedback.ActionFeedback
 import com.doraemon.windsend.ui.home.ActionFeedbackBar
 import com.doraemon.windsend.ui.home.FeedbackActions
-import com.doraemon.windsend.ui.home.FeedbackTitle
 import com.doraemon.windsend.ui.layout.centeredMaxContentWidth
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -142,7 +141,7 @@ internal fun TextComposerScreen(
                 RustRow(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     AndroidView(factory = { PanelView(it) }, modifier = Modifier.weight(1f),
                         update = { controls.head(it, device, onBack, onOpenDiagnostics) })
-                    if (split && feedback != null) RustBox(Modifier.weight(.84f)) { FeedbackTitle(feedback, feedbackActions) }
+                    if (split && feedback != null) RustBox(Modifier.weight(.84f)) { ActionFeedbackBar(feedback, feedbackActions, title = true) }
                 }
                 // Keep one IME connection and selection while resizing around the keyboard.
                 RustColumn(Modifier.centeredMaxContentWidth().weight(1f)) {

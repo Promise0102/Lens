@@ -1,31 +1,6 @@
 package com.doraemon.windsend.ui.home
 
-import com.doraemon.windsend.ui.rust.RustSurface
-import com.doraemon.windsend.ui.rust.RustColumn
-import com.doraemon.windsend.ui.rust.RustRow
 import android.content.res.Resources
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.material3.ButtonDefaults
-import com.doraemon.windsend.ui.rust.RustIcon
-import androidx.compose.material3.MaterialTheme
-import com.doraemon.windsend.ui.rust.RustSwitch
-import com.doraemon.windsend.ui.rust.RustText
-import com.doraemon.windsend.ui.rust.RustTextButton
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.unit.dp
-import com.doraemon.windsend.ui.settings.DISABLED_CONTENT_ALPHA
 import com.doraemon.windsend.R
 import com.doraemon.windsend.runtime.RustRuntime
 import com.doraemon.windsend.platform.UserErrorMessageMapper
@@ -34,101 +9,6 @@ import com.doraemon.windsend.protocol.device.DeviceEndpoint
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.protocol.tls.CertificateInspector
 import java.util.UUID
-
-@Composable
-internal fun AutoSelectSwitchRow(
-    checked: Boolean,
-    enabled: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-) {
-    RustRow(
-        modifier = Modifier
-            .fillMaxWidth()
-            .toggleable(
-                value = checked,
-                enabled = enabled,
-                role = Role.Switch,
-                onValueChange = onCheckedChange,
-            )
-            .padding(vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        RustText(
-            text = stringResource(R.string.pairing_auto_select_ip),
-            style = MaterialTheme.typography.bodyMedium,
-            color = if (enabled) {
-                MaterialTheme.colorScheme.onSurface
-            } else {
-                MaterialTheme.colorScheme.onSurface.copy(alpha = DISABLED_CONTENT_ALPHA)
-            },
-            modifier = Modifier.weight(1f),
-        )
-        RustSwitch(checked = checked, enabled = enabled, onCheckedChange = null)
-    }
-}
-
-internal data class StatusBannerAction(
-    val label: String,
-    val glyph: String? = null,
-    val onClick: () -> Unit,
-)
-
-@Composable
-internal fun StatusBanner(
-    containerColor: Color,
-    contentColor: Color,
-    text: String,
-    action: StatusBannerAction? = null,
-) {
-    RustSurface(
-        color = containerColor,
-        radius = 14.dp,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        RustColumn(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(
-                    start = 12.dp,
-                    end = 12.dp,
-                    top = 10.dp,
-                    bottom = if (action != null) 4.dp else 10.dp,
-                ),
-        ) {
-            RustText(
-                text = text,
-                style = MaterialTheme.typography.bodySmall,
-                color = contentColor,
-            )
-            if (action != null) {
-                RustRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                ) {
-                    RustTextButton(
-                        onClick = action.onClick,
-                        colors = ButtonDefaults.textButtonColors(contentColor = contentColor),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                    ) {
-                        action.glyph?.let { glyph ->
-                            RustIcon(
-                                glyph = glyph,
-                                contentDescription = null,
-                                modifier = Modifier.size(15.dp),
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                        }
-                        RustText(
-                            text = action.label,
-                            style = MaterialTheme.typography.labelMedium,
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
 
 internal fun mapDiscoveryFailureMessage(resources: Resources, err: Throwable): String {
     return UserErrorMessageMapper.formatThrowable(resources, err)

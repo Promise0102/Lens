@@ -3,12 +3,10 @@
 //! may ask for access. The MTA polls existing authorization without prompting.
 use super::Apartment;
 use lens_core::island::notifications::{
-    Batch, Seen, lens_notice_channel, lens_notice_seen_can, lens_notice_seen_reset,
+    Batch, Seen, channel,
+    events::{seen_can, seen_reset},
 };
-use std::{
-    ffi::{CStr, c_char, c_void},
-    sync::Arc,
-};
+use std::{ffi::CStr, sync::Arc};
 use windows::{
     Foundation::TypedEventHandler,
     UI::Notifications::{
@@ -29,6 +27,7 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::*,
 };
 
+mod receiver;
 #[cfg(test)]
 mod tests;
 
@@ -42,50 +41,31 @@ const MAX_MATCHED: usize = 1024;
 fn now() -> u64 {
     unsafe { GetTickCount64() }
 }
-#[unsafe(no_mangle)]
-extern "C" fn lens_toast_utc() -> i64 {
+fn utc() -> i64 {
     let mut time = FILETIME::default();
     unsafe { GetSystemTimeAsFileTime(&mut time) };
     ((time.dwHighDateTime as i64) << 32) | i64::from(time.dwLowDateTime)
 }
 
-#[derive(Clone, Copy)]
-#[repr(C)]
-struct Text {
-    ptr: *const u16,
-    size: usize,
+// Only a weak receiver leaves the MTA. The listener, content borrow and
+// snapshot cursor never cross an apartment or an asynchronous callback.
+trait Host: Send + Sync + 'static {
+    fn signal(&self, generation: u64, id: u32, removed: bool);
+    fn gate(&self, generation: u64, id: u32, app: Option<&[u16]>) -> u32;
+    fn status(&self, generation: u64, code: u32);
+    fn take(&self, generation: u64) -> Option<Batch>;
+    fn publish(
+        &self,
+        generation: u64,
+        id: u32,
+        created: i64,
+        app: &[u16],
+        seen: &mut Seen,
+        toast: Option<&dyn Envelope>,
+    );
+    fn log(&self, generation: u64, op: u32) -> bool;
+    fn failure(&self, stage: &CStr, code: i32);
 }
-impl From<&[u16]> for Text {
-    fn from(v: &[u16]) -> Self {
-        Self {
-            ptr: v.as_ptr(),
-            size: v.len(),
-        }
-    }
-}
-type Owner = *mut c_void;
-type Signal = extern "C" fn(usize, u64, u32, bool, bool);
-struct Events(usize, Signal);
-impl Drop for Events {
-    fn drop(&mut self) {
-        (self.1)(self.0, 0, 0, false, true);
-    }
-}
-#[repr(C)]
-struct Host {
-    owner: Owner,
-    weak: usize,
-    signal: Signal,
-    // Gate returns 0 for stale settings, 1 to skip, 2 for header only or
-    // 3 for a selected source with preview consent on an unlocked desktop.
-    gate: extern "C" fn(Owner, u64, u32, Text) -> u32,
-    status: extern "C" fn(Owner, u64, u32),
-    take: extern "C" fn(Owner, u64) -> *mut Batch,
-    publish: extern "C" fn(Owner, u64, u32, i64, Text, *mut Seen, *const c_void),
-    log: extern "C" fn(Owner, u64, u32) -> bool,
-    failure: extern "C" fn(Owner, *const c_char, i32),
-}
-#[repr(C)]
 #[derive(Default, Clone, Copy)]
 struct Poll {
     next: u64,
@@ -109,7 +89,7 @@ impl Drop for Subscription {
 trait Envelope {
     fn metadata(&self) -> Result<(u32, i64)>;
     fn identity(&self) -> Result<windows_core::HSTRING>;
-    fn content(&self) -> *const c_void;
+    fn content(&self, append: &mut dyn FnMut(&[u16], bool) -> bool) -> Result<()>;
 }
 impl Envelope for Toast {
     fn metadata(&self) -> Result<(u32, i64)> {
@@ -118,14 +98,25 @@ impl Envelope for Toast {
     fn identity(&self) -> Result<windows_core::HSTRING> {
         self.AppInfo()?.AppUserModelId()
     }
-    fn content(&self) -> *const c_void {
-        std::ptr::from_ref(self).cast()
+    fn content(&self, append: &mut dyn FnMut(&[u16], bool) -> bool) -> Result<()> {
+        let binding = self
+            .Notification()?
+            .Visual()?
+            .GetBinding(&KnownNotificationBindings::ToastGeneric()?)?;
+        let elements = binding.GetTextElements()?;
+        let n = elements.Size()?.min(64);
+        for i in 0..n {
+            let text = elements.GetAt(i)?.Text()?;
+            if !append(&text, i == 0 && n > 1) {
+                break;
+            }
+        }
+        Ok(())
     }
 }
 
-struct Thread {
-    host: Host,
-    events: Arc<Events>,
+struct Thread<H: Host> {
+    host: Arc<H>,
     generation: u64,
     listener: Option<Listener>,
     subscription: Option<Subscription>,
@@ -138,26 +129,18 @@ struct Thread {
     // Drop after releasing all projected interfaces on the owning thread.
     apartment: Option<Apartment>,
 }
-impl Thread {
+impl<H: Host> Thread<H> {
     fn valid(&self) -> bool {
-        (self.host.gate)(
-            self.host.owner,
-            self.generation,
-            0,
-            Text {
-                ptr: std::ptr::null(),
-                size: 0,
-            },
-        ) != 0
+        self.host.gate(self.generation, 0, None) != 0
     }
     fn status(&self, code: u32) {
-        (self.host.status)(self.host.owner, self.generation, code);
+        self.host.status(self.generation, code);
     }
     fn report(&self, stage: &CStr, err: Error) {
-        (self.host.failure)(self.host.owner, stage.as_ptr(), err.code().0);
+        self.host.failure(stage, err.code().0);
     }
     fn log(&mut self, op: u32) {
-        self.logged = (self.host.log)(self.host.owner, self.generation, op);
+        self.logged = self.host.log(self.generation, op);
     }
     fn reset(&mut self) {
         self.subscription = None;
@@ -168,12 +151,12 @@ impl Thread {
         if self.logged {
             self.log(0);
         }
-        lens_notice_seen_reset(&mut self.seen, lens_toast_utc());
+        seen_reset(&mut self.seen, utc());
     }
     fn subscribe(&mut self, listener: &Listener) -> Result<()> {
         let key = Arc::new(());
         let active = Arc::downgrade(&key);
-        let weak = Arc::downgrade(&self.events);
+        let weak = Arc::downgrade(&self.host);
         let generation = self.generation;
         let token = listener.NotificationChanged(&TypedEventHandler::<Listener, Args>::new(
             move |_, args| {
@@ -182,7 +165,7 @@ impl Thread {
                     if matches!(kind, Kind::Added | Kind::Removed) {
                         let id = args.UserNotificationId()?;
                         if active.upgrade().is_some() {
-                            (port.1)(port.0, generation, id, kind == Kind::Removed, false);
+                            port.signal(generation, id, kind == Kind::Removed);
                         }
                     }
                 }
@@ -210,10 +193,10 @@ impl Thread {
         }
     }
     fn fresh(&self, id: u32, created: i64, preview: bool, event: bool) -> bool {
-        lens_notice_seen_can(&self.seen, id, created, false)
+        seen_can(&self.seen, id, created, false)
             || (preview
-                && lens_notice_seen_can(&self.seen, id, created, true)
-                && (event || lens_toast_utc().saturating_sub(created) <= 600_000_000))
+                && seen_can(&self.seen, id, created, true)
+                && (event || utc().saturating_sub(created) <= 600_000_000))
     }
     fn receive(
         &mut self,
@@ -238,8 +221,7 @@ impl Thread {
                 return Ok(());
             }
         }
-        let app = Text::from(&identity[..]);
-        let gate = (self.host.gate)(self.host.owner, self.generation, id, app);
+        let gate = self.host.gate(self.generation, id, Some(&identity));
         if gate == 0 {
             return Err(E_ABORT.into());
         }
@@ -260,29 +242,21 @@ impl Thread {
         }
         // The host consumes this stack borrow synchronously. It rechecks
         // permission, generation, dismissal and lock state before publishing.
-        let text = if gate == 3 && preview {
-            notification.content()
-        } else {
-            std::ptr::null()
-        };
-        (self.host.publish)(
-            self.host.owner,
+        let toast = (gate == 3 && preview).then_some(notification as &dyn Envelope);
+        self.host.publish(
             self.generation,
             id,
             created,
-            app,
-            &raw mut self.seen,
-            text,
+            &identity,
+            &mut self.seen,
+            toast,
         );
         Ok(())
     }
     fn process(&mut self, listener: &Listener, preview: bool) -> Result<()> {
-        let ptr = (self.host.take)(self.host.owner, self.generation);
-        if ptr.is_null() {
+        let Some(batch) = self.host.take(self.generation) else {
             return Ok(());
-        }
-        // lens_notice_events_take detached this allocation under the host mutex.
-        let batch = unsafe { Box::from_raw(ptr) };
+        };
         self.authorized(listener)?;
         for (id, removed, expected) in batch.entries() {
             if removed {
@@ -397,7 +371,7 @@ impl Thread {
             if self.logged {
                 self.log(0);
             }
-            lens_notice_seen_reset(&mut self.seen, lens_toast_utc());
+            seen_reset(&mut self.seen, utc());
             self.system = false;
             return Ok(());
         }
@@ -450,113 +424,86 @@ fn pump(ms: u32) {
         }
     }
 }
-#[unsafe(no_mangle)]
-extern "C" fn lens_toast_new(host: Host) -> *mut Thread {
-    let events = Arc::new(Events(host.weak, host.signal));
-    Box::into_raw(Box::new(Thread {
-        host,
-        events,
-        generation: u64::MAX,
-        listener: None,
-        subscription: None,
-        no_events: false,
-        logged: false,
-        next: 0,
-        system: false,
-        seen: Seen::with_capacity(2048),
-        stage: c"listener-current",
-        apartment: Apartment::enter().ok(),
-    }))
-}
-#[unsafe(no_mangle)]
-extern "C" fn lens_toast_reset(t: &mut Thread) {
-    t.reset();
-}
-#[unsafe(no_mangle)]
-unsafe extern "C" fn lens_toast_drop(t: *mut Thread) {
-    if !t.is_null() {
-        let mut t = unsafe { Box::from_raw(t) };
-        t.reset();
+impl<H: Host> Thread<H> {
+    fn new(host: Arc<H>) -> Self {
+        Self {
+            host,
+            generation: u64::MAX,
+            listener: None,
+            subscription: None,
+            no_events: false,
+            logged: false,
+            next: 0,
+            system: false,
+            seen: Seen::with_capacity(2048),
+            stage: c"listener-current",
+            apartment: Apartment::enter().ok(),
+        }
     }
-}
-#[unsafe(no_mangle)]
-extern "C" fn lens_toast_poll(
-    t: &mut Thread,
-    generation: u64,
-    since: i64,
-    dirty: bool,
-    preview: bool,
-    packaged: bool,
-) -> Poll {
-    if t.generation != generation {
-        t.reset();
-        t.generation = generation;
-        lens_notice_seen_reset(&mut t.seen, since);
-    }
-    let apartment = t.apartment.is_some();
-    if apartment && t.valid() {
-        if let Err(err) = t.cycle(dirty, preview) {
-            let code = err.code();
-            if t.valid() {
-                if code != E_ABORT {
-                    t.report(t.stage, err);
-                }
-                let access = if code == E_ACCESSDENIED {
-                    if !packaged && t.stage == c"listener-current" {
-                        UNAVAILABLE
-                    } else {
-                        DENIED
-                    }
-                } else if code == E_ABORT {
-                    0
-                } else {
-                    FAULT
-                };
-                t.status(access);
-            }
+    fn poll(
+        &mut self,
+        generation: u64,
+        since: i64,
+        dirty: bool,
+        preview: bool,
+        packaged: bool,
+    ) -> Poll {
+        let t = self;
+        if t.generation != generation {
             t.reset();
-            t.next = now().saturating_add(5000);
+            t.generation = generation;
+            seen_reset(&mut t.seen, since);
+        }
+        let apartment = t.apartment.is_some();
+        if apartment && t.valid() {
+            if let Err(err) = t.cycle(dirty, preview) {
+                let code = err.code();
+                if t.valid() {
+                    if code != E_ABORT {
+                        t.report(t.stage, err);
+                    }
+                    let access = if code == E_ACCESSDENIED {
+                        if !packaged && t.stage == c"listener-current" {
+                            UNAVAILABLE
+                        } else {
+                            DENIED
+                        }
+                    } else if code == E_ABORT {
+                        0
+                    } else {
+                        FAULT
+                    };
+                    t.status(access);
+                }
+                t.reset();
+                t.next = now().saturating_add(5000);
+            }
+        }
+        Poll {
+            next: t.next,
+            channel: channel(true, t.system, t.system),
+            realtime: t.subscription.is_some() || t.logged,
+            apartment,
         }
     }
-    Poll {
-        next: t.next,
-        channel: lens_notice_channel(true, t.system, t.system),
-        realtime: t.subscription.is_some() || t.logged,
-        apartment,
+}
+impl<H: Host> Drop for Thread<H> {
+    fn drop(&mut self) {
+        self.reset();
     }
 }
 
-type Append = extern "C" fn(Owner, Text, bool) -> bool;
-fn lines(toast: &Toast, ctx: Owner, append: Append) -> Result<()> {
-    let binding = toast
-        .Notification()?
-        .Visual()?
-        .GetBinding(&KnownNotificationBindings::ToastGeneric()?)?;
-    let elements = binding.GetTextElements()?;
-    let n = elements.Size()?.min(64);
-    for i in 0..n {
-        let text = elements.GetAt(i)?.Text()?;
-        if !append(ctx, Text::from(&text[..]), i == 0 && n > 1) {
-            break;
-        }
-    }
-    Ok(())
-}
-#[unsafe(no_mangle)]
-unsafe extern "C" fn lens_toast_lines(toast: *const Toast, ctx: Owner, append: Append) -> bool {
-    unsafe { toast.as_ref() }.is_some_and(|toast| lines(toast, ctx, append).is_ok())
-}
-
-struct Finish(usize, extern "C" fn(usize));
+struct Finish(Option<Box<dyn FnOnce() + Send>>);
 impl Drop for Finish {
     fn drop(&mut self) {
-        (self.1)(self.0);
+        if let Some(done) = self.0.take() {
+            done()
+        }
     }
 }
-#[unsafe(no_mangle)]
-extern "C" fn lens_toast_request(ctx: usize, done: extern "C" fn(usize)) -> bool {
-    // UI thread only. Never ask if Windows already recorded a decision.
-    let finish = Finish(ctx, done);
+fn request(done: impl FnOnce() + Send + 'static) -> bool {
+    // The completion may happen synchronously, even if registration fails.
+    let finish = Finish(Some(Box::new(done)));
     let Ok(listener) = Listener::Current() else {
         return false;
     };

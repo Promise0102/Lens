@@ -269,6 +269,11 @@ impl<'a> Panel<'a> {
                 }
             }
             "theme" | "settings" | "history" | "colors" => {
+                if name == "theme" && self.label("kind") == "header" && self.flag("open") {
+                    self.rect(Rect(x - 10., y - 10., 20., 20.), 10., c);
+                    self.rect(Rect(x - 5., y - 13., 18., 18.), 9., self.card);
+                    return;
+                }
                 if name == "colors" {
                     for (dx, dy, shade) in [
                         (-5., -5., c),
@@ -971,7 +976,8 @@ impl<'a> Panel<'a> {
             self.track(height - 10.);
             return;
         }
-        let enabled = self.action("main").is_some_and(|x| x.2);
+        let read_only = kind == "row" && self.action("main").is_none();
+        let enabled = read_only || self.action("main").is_some_and(|x| x.2);
         let reset = self.action("reset").is_some();
         let title_h = self.height(0, 22.);
         let detail_h = if subtitle.is_empty() {
@@ -996,7 +1002,7 @@ impl<'a> Panel<'a> {
         self.plate(total);
         let leading = self.flag("leading") && (info || self.w >= 220.);
         let start = if leading { 54. } else { 18. };
-        let end = if stacked || switch_below {
+        let end = if stacked || switch_below || read_only {
             18.
         } else if reset {
             88.
@@ -1033,7 +1039,13 @@ impl<'a> Panel<'a> {
             subtitle,
             Rect(start, y + (title_h + detail_h + 6.) / 2., text_w, 0.),
             12.,
-            if self.flag("connected") {
+            if self.flag("error") {
+                if self.flag("dark") {
+                    0xffffa0af
+                } else {
+                    0xffac193d
+                }
+            } else if self.flag("connected") {
                 self.connected
             } else {
                 self.muted
@@ -1089,7 +1101,7 @@ impl<'a> Panel<'a> {
                 self.line(x - 6., y, x - 2., y + 4., 2., stroke);
                 self.line(x - 2., y + 4., x + 6., y - 5., 2., stroke);
             }
-        } else {
+        } else if !read_only {
             self.mark("next", self.w - 24., h * 0.5, self.muted)
         }
     }
@@ -1245,6 +1257,36 @@ impl<'a> Panel<'a> {
             "toolbar" | "draft_head" => self.toolbar(),
             "draft_send" => self.draft_send(),
             "options" => self.options(),
+            "prompt" => {
+                let title = if self.label("title").is_empty() {
+                    0.
+                } else {
+                    self.height(0, 28.)
+                };
+                let body = if self.label("detail").is_empty() {
+                    0.
+                } else {
+                    self.height(1, 22.)
+                };
+                let gap = if title > 0. && body > 0. { 12. } else { 0. };
+                self.frame.height = (title + gap + body + 8.).max(1.);
+                self.local(
+                    0,
+                    self.label("title"),
+                    Rect(0., 4. + title / 2., self.w, 0.),
+                    21.,
+                    self.ink,
+                    1,
+                );
+                self.local(
+                    1,
+                    self.label("detail"),
+                    Rect(0., 4. + title + gap + body / 2., self.w, 0.),
+                    15.,
+                    self.muted,
+                    0,
+                );
+            }
             "log_event" | "log_stats" | "log_strip" | "summary" => self.diagnostic(),
             "notice" | "title_notice" | "result_copy" | "result_failure" => self.feedback(),
             "connection" => self.connection(),

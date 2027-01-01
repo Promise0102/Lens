@@ -1,43 +1,29 @@
 package com.doraemon.windsend.ui.home
 
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import kotlin.math.roundToInt
+import com.doraemon.windsend.ui.rust.UiAction
+import com.doraemon.windsend.ui.rust.ShowPrompt
+import com.doraemon.windsend.ui.rust.confirmationPrompt
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.viewinterop.AndroidView
 import com.doraemon.windsend.ui.rust.NativeFeed
-import com.doraemon.windsend.ui.rust.PanelStyle
 import com.doraemon.windsend.ui.rust.DeviceButton
 import com.doraemon.windsend.ui.rust.Body
 import com.doraemon.windsend.ui.rust.HomeCommand
 import com.doraemon.windsend.ui.rust.bit
 import com.doraemon.windsend.sync.canReceiveIslandFiles
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.foundation.layout.width
 import com.doraemon.windsend.ui.rust.HomeTree
-import com.doraemon.windsend.ui.rust.RustBox
-import com.doraemon.windsend.ui.rust.RustColumn
-import com.doraemon.windsend.ui.rust.RustLabelAction
-import com.doraemon.windsend.ui.rust.RustPanel
-import com.doraemon.windsend.ui.rust.RustStatus
-import com.doraemon.windsend.ui.rust.UiAction
 import android.os.Build
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
-import com.doraemon.windsend.ui.rust.rustScroll
-import com.doraemon.windsend.ui.rust.RustDialog
-import com.doraemon.windsend.ui.rust.RustDropdownMenu
-import androidx.compose.material3.ExperimentalMaterial3Api
-import com.doraemon.windsend.ui.rust.RustIcon
-import com.doraemon.windsend.ui.rust.RustIconButton
-import com.doraemon.windsend.ui.rust.RustScaffold
-import com.doraemon.windsend.ui.rust.RustText
-import com.doraemon.windsend.ui.rust.RustTopBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,16 +31,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.retain.RetainedEffect
 import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.pluralStringResource
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
 import com.doraemon.windsend.R
 import com.doraemon.windsend.data.DeviceStoreState
 import com.doraemon.windsend.platform.FileActionLauncher
@@ -65,10 +47,7 @@ import com.doraemon.windsend.runtime.AppUiSettings
 import com.doraemon.windsend.transfer.ActiveTransferState
 import com.doraemon.windsend.transfer.TransferId
 import com.doraemon.windsend.ui.feedback.ActionFeedback
-import com.doraemon.windsend.ui.layout.centeredMaxContentWidth
-import com.doraemon.windsend.ui.layout.withoutBottom
 import com.doraemon.windsend.ui.theme.AppColorSeed
-import com.doraemon.windsend.ui.theme.scaffoldTopBarColors
 
 /**
  * High-frequency primary surface modeled directly after WindSend's existing home shell:
@@ -77,7 +56,6 @@ import com.doraemon.windsend.ui.theme.scaffoldTopBarColors
  * Diagnostics, save-directory customization, and device configuration stay tucked behind dedicated
  * screens so low-frequency controls never crowd the primary Copy / Push / Transfer workflow.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun HomeScreen(
     isDarkTheme: Boolean,
@@ -187,118 +165,73 @@ internal fun HomeScreen(
             HomeCommand.Settings -> R.string.home_menu_settings
             else -> R.string.home_more_options
         }
-        UiAction(item.role, stringResource(description)) { run(item) }
+        UiAction(item.role, resources.getString(description)) { run(item) }
     }
-    RustScaffold(
-        snackbarHost = {
-            if (!inTitle) ActionFeedbackBar(feedback, feedbackActions)
-        },
-        topBar = {
-            RustTopBar(
-                colors = scaffoldTopBarColors(),
-                title = {
-                    if (tree.drawHeader) RustPanel("header", stringResource(R.string.app_name), actions = header)
-                    else if (titleFeedback == null) RustText(stringResource(R.string.home_title))
-                    else FeedbackTitle(titleFeedback, feedbackActions)
-                },
-                actions = {
-                    if (!tree.drawHeader) for (action in header) {
-                        val glyph = when (action.role) {
-                            "theme" -> if (isDarkTheme) "light_mode" else "dark_mode"
-                            "colors" -> "palette"
-                            else -> "more"
-                        }
-                        RustIconButton(onClick = action.tap) { RustIcon(glyph, action.label) }
-                    }
-                    RustBox {
-                        HomeMenu(tree, popup == HomeCommand.Palette, { popup = null }) {
-                            tree.colors.map { (index, selected) ->
-                                val seed = AppColorSeed.entries.getOrNull(index)
-                                val label = stringResource(seed?.labelRes ?: R.string.color_seed_dynamic)
-                                val role = if (seed == null) "system" else "seed$index"
-                                MenuEntry(UiAction(role, label, !selected) {
-                                    popup = null
-                                    if (seed == null) onEnableDynamicColor() else onSelectColorSeed(seed)
-                                }, seed?.seedColor)
-                            }
-                        }
-                        HomeMenu(tree, popup == HomeCommand.More, { popup = null }) {
-                            tree.menu.map { item ->
-                                val label = when (item) {
-                                    HomeCommand.Settings -> stringResource(R.string.home_menu_settings)
-                                    HomeCommand.Sort -> stringResource(R.string.home_menu_sort)
-                                    HomeCommand.History -> stringResource(R.string.home_menu_history)
-                                    HomeCommand.Copies -> pluralStringResource(R.plurals.feedback_review_copies,
-                                        pendingCopyCount, pendingCopyCount)
-                                    HomeCommand.About -> stringResource(R.string.home_menu_about)
-                                    else -> error("Unexpected overflow action $item")
-                                }
-                                MenuEntry(UiAction(item.role, label) { run(item) })
-                            }
-                        }
-                    }
-                },
-            )
-        },
-        floatingActionButton = {
-            if (tree.addSize > 0.dp) RustPanel("plus", modifier = Modifier.size(tree.addSize),
-                actions = listOf(UiAction("add", stringResource(R.string.home_add_device)) { run(HomeCommand.Add) }))
-        },
-    ) { innerPadding ->
-        when (tree.body) {
-            Body.Loading -> RustBox(Modifier.fillMaxSize().padding(innerPadding))
-            Body.Empty, Body.Failed -> HomeStatus(tree, Modifier.fillMaxSize().padding(innerPadding), run)
-            Body.Content -> {
-                val pullSyncTarget = settings.pullSyncTarget.resolve(devices)
-                val transfers = backgroundRequests + activeTransfers.values
-                val recipients = transfers.map { it.deviceId }
-                val slots = remember(devices, recipients) { TransferSlots(devices.map { it.id }, recipients) }
-                val density = LocalDensity.current
-                val colors = MaterialTheme.colorScheme
-                val bottom = with(density) { (tree.bottom + innerPadding.calculateBottomPadding()).roundToPx() }
-                val deviceListContent: @Composable (Modifier, ClipboardPullGesture?) -> Unit = { modifier, gesture ->
-                    key(colors, density, resources.configuration.locales, layoutDirection) {
-                        AndroidView(
-                            modifier = modifier,
-                            factory = { viewContext ->
-                                val feed = NativeFeed(viewContext, resources, colors)
-                                DeviceList(feed, PanelStyle(colors.surface.luminance() < .5f,
-                                    feed.accent, density.fontScale, feed.rtl), viewport)
-                            },
-                            update = { list ->
-                                list.bind(devices, tree, transfers, slots, bottom, isCurrentRoute, gesture, onCancelTransfer) { device, button, hold ->
-                                    when (button) {
-                                        DeviceButton.Header -> if (hold) options = device else onToggleDeviceExpanded(device.id, !device.unfolded)
-                                        DeviceButton.More -> options = device
-                                        DeviceButton.Compose -> onOpenTextComposer(device.id)
-                                        DeviceButton.Connect -> onInboxSelect(device.id.takeUnless { inboxStatus.id == it })
-                                        DeviceButton.Retry -> onInboxSelect(device.id)
-                                        DeviceButton.Copy -> actions.start(device, HomeAction.COPY)
-                                        DeviceButton.Push -> actions.start(device, HomeAction.PUSH)
-                                        DeviceButton.Files -> if (hold) filePickers.pickFolder(device.id)
-                                            else filePickers.pickFiles(device.id, settings.filePickerPreference)
-                                    }
-                                }
-                            },
-                        )
-                    }
-                }
-                val scrollContainerModifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding.withoutBottom(layoutDirection))
-                if (pullSyncTarget != null) {
-                    ClipboardPullBox(
-                        target = pullSyncTarget,
-                        runningAction = actions.runningAction(pullSyncTarget.id),
-                        onSwap = { actions.start(pullSyncTarget, HomeAction.PULL_SWAP) },
-                        modifier = scrollContainerModifier,
-                        content = deviceListContent,
-                    )
-                } else {
-                    deviceListContent(scrollContainerModifier, null)
+    val menu = if (isCurrentRoute) popup else null
+    val choices = when (menu) {
+        HomeCommand.Palette -> tree.colors.map { (index, selected) ->
+            val seed = AppColorSeed.entries.getOrNull(index)
+            val label = resources.getString(seed?.labelRes ?: R.string.color_seed_dynamic)
+            val role = if (seed == null) "system" else "seed$index"
+            UiAction(role, label, !selected) {
+                if (popup == menu) {
+                    popup = null
+                    if (seed == null) onEnableDynamicColor() else onSelectColorSeed(seed)
                 }
             }
         }
+        HomeCommand.More -> tree.menu.map { item ->
+            val label = when (item) {
+                HomeCommand.Settings -> resources.getString(R.string.home_menu_settings)
+                HomeCommand.Sort -> resources.getString(R.string.home_menu_sort)
+                HomeCommand.History -> resources.getString(R.string.home_menu_history)
+                HomeCommand.Copies -> resources.getQuantityString(R.plurals.feedback_review_copies,
+                    pendingCopyCount, pendingCopyCount)
+                HomeCommand.About -> resources.getString(R.string.home_menu_about)
+                else -> error("Unexpected overflow action")
+            }
+            UiAction(item.role, label) { if (popup == menu) run(item) }
+        }
+        else -> emptyList()
+    }
+    val swatches = if (menu == HomeCommand.Palette) tree.colors.map { (index, _) ->
+        AppColorSeed.entries.getOrNull(index)?.seedColor?.toArgb()?.toString().orEmpty()
+    } else List(choices.size) { "" }
+    val pullSyncTarget = settings.pullSyncTarget.resolve(devices)
+    val transfers = backgroundRequests + activeTransfers.values
+    val recipients = transfers.map { it.deviceId }
+    val slots = remember(devices, recipients) { TransferSlots(devices.map { it.id }, recipients) }
+    val density = LocalDensity.current
+    val colors = MaterialTheme.colorScheme
+    val bottom = (tree.bottom * density.density).roundToInt()
+    val running = pullSyncTarget?.let { actions.runningAction(it.id) }
+    key(colors, density, resources.configuration.locales, layoutDirection) {
+        AndroidView(
+            modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
+            factory = { HomeWindow(NativeFeed(it, resources, colors), viewport) },
+            update = { window ->
+                window.bind(tree, header, isDarkTheme, menu, choices, swatches, { if (popup == menu) popup = null },
+                    feedback, feedbackActions, inTitle, run)
+                val shown = isCurrentRoute && tree.body == Body.Content
+                val host = window.content
+                val gesture = host.bind(pullSyncTarget, shown && running == null, shown && running == HomeAction.PULL_SWAP) {
+                    pullSyncTarget?.let { actions.start(it, HomeAction.PULL_SWAP) }
+                }
+                host.list.bind(devices, tree, transfers, slots, bottom, shown, gesture, onCancelTransfer) { device, button, hold ->
+                    when (button) {
+                        DeviceButton.Header -> if (hold) options = device else onToggleDeviceExpanded(device.id, !device.unfolded)
+                        DeviceButton.More -> options = device
+                        DeviceButton.Compose -> onOpenTextComposer(device.id)
+                        DeviceButton.Connect -> onInboxSelect(device.id.takeUnless { inboxStatus.id == it })
+                        DeviceButton.Retry -> onInboxSelect(device.id)
+                        DeviceButton.Copy -> actions.start(device, HomeAction.COPY)
+                        DeviceButton.Push -> actions.start(device, HomeAction.PUSH)
+                        DeviceButton.Files -> if (hold) filePickers.pickFolder(device.id)
+                            else filePickers.pickFiles(device.id, settings.filePickerPreference)
+                    }
+                }
+            },
+        )
     }
 
     options?.let { device ->
@@ -307,7 +240,7 @@ internal fun HomeScreen(
             SideEffect { options = null }
         } else {
             val controls = tree.rows[position]
-            DeviceActionsDialog(
+            ShowPrompt(resources.deviceActionsPrompt(
                 device = device,
                 clipboardActionsEnabled = controls.clipboard,
                 transferActionsEnabled = controls.transfer,
@@ -319,7 +252,7 @@ internal fun HomeScreen(
                 onEdit = { onOpenDeviceSettings(device.id) },
                 onDelete = { deletingDevice = device },
                 onDismiss = { options = null },
-            )
+            ))
         }
     }
 
@@ -345,27 +278,18 @@ internal fun HomeScreen(
     }
 
     deletingDevice?.let { target ->
-        RustDialog(
-            onDismissRequest = { deletingDevice = null },
-            title = { RustText(stringResource(R.string.device_delete_title)) },
-            text = { RustText(stringResource(R.string.device_delete_message, target.name)) },
-            dismissButton = {
-                RustLabelAction(stringResource(R.string.common_cancel), onClick = { deletingDevice = null })
-            },
-            confirmButton = {
-                RustLabelAction(
-                    label = stringResource(R.string.common_delete),
-                    onClick = {
-                        deletingDevice = null
-                        onDeleteDevice(target.id)
-                    },
-                )
-            },
-        )
+        ShowPrompt(resources.confirmationPrompt(R.string.device_delete_title,
+            resources.getString(R.string.device_delete_message, target.name), R.string.common_delete,
+            dismiss = { deletingDevice = null }, destructive = true, owner = target) {
+            if (deletingDevice === target) {
+                deletingDevice = null
+                onDeleteDevice(target.id)
+            }
+        })
     }
 
     if (showAboutDialog) {
-        AboutDialog(
+        ShowPrompt(resources.aboutPrompt(
             onOpenUrl = { url ->
                 if (!FileActionLauncher.openUrl(context, url)) {
                     onPostFeedback(
@@ -378,45 +302,6 @@ internal fun HomeScreen(
                 }
             },
             onDismiss = { showAboutDialog = false },
-        )
-    }
-}
-
-private data class MenuEntry(val action: UiAction, val swatch: Color? = null)
-
-@Composable
-private fun HomeMenu(
-    tree: HomeTree, open: Boolean, dismiss: () -> Unit, entries: @Composable () -> List<MenuEntry>,
-) {
-    RustDropdownMenu(open, dismiss) {
-        val rows = entries()
-        RustPanel("home_menu", modifier = Modifier.width(tree.popupWidth),
-            fields = rows.map { it.swatch?.toArgb()?.toString().orEmpty() },
-            enabled = open, actions = rows.map { it.action })
-    }
-}
-
-@Composable
-private fun HomeStatus(tree: HomeTree, modifier: Modifier, run: (HomeCommand) -> Unit) {
-    val buttons = tree.stateActions.map { command ->
-        val label = when (command) {
-            HomeCommand.Add -> R.string.home_add_device
-            HomeCommand.Restore -> R.string.home_restore_from_backup
-            HomeCommand.Retry -> R.string.common_retry
-            HomeCommand.Diagnostics -> R.string.feedback_action_diagnostics
-            else -> error("Unexpected status action $command")
-        }
-        UiAction(command.role, stringResource(label)) { run(command) }
-    }
-    RustColumn(
-        modifier.rustScroll(rememberScrollState()).padding(horizontal = tree.stateX, vertical = tree.stateY),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        val empty = tree.body == Body.Empty
-        val title = if (empty) stringResource(R.string.home_empty_title) else ""
-        val body = stringResource(if (empty) R.string.home_empty_body else R.string.err_device_load_failed)
-        RustStatus(if (empty) "empty" else "home_error", title,
-            body, buttons, Modifier.centeredMaxContentWidth(tree.maxWidth))
+        ))
     }
 }

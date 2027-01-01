@@ -114,7 +114,12 @@ pub(super) fn family(text: &[u16]) -> PCWSTR {
 }
 
 // Both factories are free-threaded. WIC, layouts and user text never enter the cache.
-fn layout(text: &[u16], width: f32, height: f32, style: &Style) -> Option<IDWriteTextLayout> {
+pub(super) fn layout(
+    text: &[u16],
+    width: f32,
+    height: f32,
+    style: &Style,
+) -> Option<IDWriteTextLayout> {
     static WRITE: OnceLock<Option<IDWriteFactory>> = OnceLock::new();
     if !style.size.is_finite() || style.size <= 0. || text.len() > u32::MAX as usize {
         return None;

@@ -2,72 +2,53 @@
 use super::*;
 use std::cell::Cell;
 
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 #[derive(Default)]
 struct Fixture {
-    gate: u32,
-    delivered: u32,
-    preview: bool,
-    released: u32,
+    gate: AtomicU32,
+    delivered: AtomicU32,
+    preview: AtomicBool,
 }
-extern "C" fn gate(ctx: Owner, generation: u64, _: u32, app: Text) -> u32 {
-    let f = unsafe { &*ctx.cast::<Fixture>() };
-    if generation != 7 {
-        return 0;
-    }
-    if !app.ptr.is_null() {
-        let app = unsafe { std::slice::from_raw_parts(app.ptr, app.size) };
-        if !app.iter().copied().eq("QQ".encode_utf16()) {
+impl Host for Fixture {
+    fn gate(&self, generation: u64, _: u32, app: Option<&[u16]>) -> u32 {
+        if generation != 7 {
+            return 0;
+        }
+        if app.is_some_and(|id| !id.iter().copied().eq("QQ".encode_utf16())) {
             return 1;
         }
+        self.gate.load(Relaxed)
     }
-    f.gate
-}
-extern "C" fn publish(
-    ctx: Owner,
-    _: u64,
-    _: u32,
-    _: i64,
-    _: Text,
-    _: *mut Seen,
-    text: *const c_void,
-) {
-    let f = unsafe { &mut *ctx.cast::<Fixture>() };
-    f.delivered += 1;
-    f.preview = !text.is_null();
-}
-extern "C" fn signal(ctx: usize, _: u64, _: u32, _: bool, release: bool) {
-    if release {
-        unsafe {
-            (*(ctx as *mut Fixture)).released += 1;
+    fn publish(
+        &self,
+        _: u64,
+        _: u32,
+        _: i64,
+        _: &[u16],
+        _: &mut Seen,
+        toast: Option<&dyn Envelope>,
+    ) {
+        self.delivered.fetch_add(1, Relaxed);
+        self.preview.store(toast.is_some(), Relaxed);
+        if let Some(t) = toast {
+            t.content(&mut |_, _| true).unwrap()
         }
     }
+    fn signal(&self, _: u64, _: u32, _: bool) {}
+    fn status(&self, _: u64, _: u32) {}
+    fn take(&self, _: u64) -> Option<Batch> {
+        None
+    }
+    fn log(&self, _: u64, _: u32) -> bool {
+        false
+    }
+    fn failure(&self, _: &CStr, _: i32) {}
 }
-extern "C" fn status(_: Owner, _: u64, _: u32) {}
-extern "C" fn take(_: Owner, _: u64) -> *mut Batch {
-    std::ptr::null_mut()
-}
-extern "C" fn log(_: Owner, _: u64, _: u32) -> bool {
-    false
-}
-extern "C" fn failure(_: Owner, _: *const c_char, _: i32) {}
-fn thread(f: &mut Fixture) -> Thread {
-    let ctx = std::ptr::from_mut(f);
-    let host = Host {
-        owner: ctx.cast(),
-        weak: ctx as usize,
-        signal,
-        gate,
-        status,
-        take,
-        publish,
-        log,
-        failure,
-    };
+fn thread(f: &Arc<Fixture>) -> Thread<Fixture> {
     let mut seen = Seen::with_capacity(2048);
-    lens_notice_seen_reset(&mut seen, 100);
+    seen_reset(&mut seen, 100);
     Thread {
-        host,
-        events: Arc::new(Events(ctx as usize, signal)),
+        host: f.clone(),
         generation: 7,
         listener: None,
         subscription: None,
@@ -106,18 +87,18 @@ impl Envelope for Sample {
         self.identities.set(self.identities.get() + 1);
         Ok(self.name.into())
     }
-    fn content(&self) -> *const c_void {
+    fn content(&self, _: &mut dyn FnMut(&[u16], bool) -> bool) -> Result<()> {
         self.content_reads.set(self.content_reads.get() + 1);
-        std::ptr::from_ref(self).cast()
+        Ok(())
     }
 }
 #[test]
 fn stale_unknown_unrelated_and_removed_rows_never_touch_text() {
-    let mut fixture = Fixture {
-        gate: 3,
+    let fixture = Arc::new(Fixture {
+        gate: AtomicU32::new(3),
         ..Default::default()
-    };
-    let mut t = thread(&mut fixture);
+    });
+    let mut t = thread(&fixture);
     let mut sample = Sample::new();
     sample.time = 99;
     t.receive(|| Ok(Access::Allowed), &sample, None, true, &mut 0)
@@ -143,22 +124,23 @@ fn stale_unknown_unrelated_and_removed_rows_never_touch_text() {
     sample.name = "Chrome";
     t.receive(|| Ok(Access::Allowed), &sample, None, true, &mut 0)
         .unwrap();
-    fixture.gate = 1;
+    fixture.gate.store(1, Relaxed);
     sample.name = "QQ";
     t.receive(|| Ok(Access::Allowed), &sample, None, true, &mut 0)
         .unwrap();
     assert_eq!(sample.content_reads.get(), 0);
-    assert_eq!(fixture.delivered, 0);
+    assert_eq!(fixture.delivered.load(Relaxed), 0);
+    assert_eq!(Arc::strong_count(&fixture), 2);
     drop(t);
-    assert_eq!(fixture.released, 1);
+    assert_eq!(Arc::strong_count(&fixture), 1);
 }
 #[test]
 fn revoked_or_reconfigured_during_read_never_publishes() {
-    let mut fixture = Fixture {
-        gate: 3,
+    let fixture = Arc::new(Fixture {
+        gate: AtomicU32::new(3),
         ..Default::default()
-    };
-    let mut t = thread(&mut fixture);
+    });
+    let mut t = thread(&fixture);
     let sample = Sample::new();
     for status in [Access::Denied, Access::Unspecified] {
         assert!(
@@ -172,27 +154,27 @@ fn revoked_or_reconfigured_during_read_never_publishes() {
             .is_err()
     );
     assert_eq!(sample.content_reads.get(), 0);
-    assert_eq!(fixture.delivered, 0);
+    assert_eq!(fixture.delivered.load(Relaxed), 0);
 }
 #[test]
 fn consent_and_final_gate_are_both_required_and_bounded() {
-    let mut fixture = Fixture {
-        gate: 2,
+    let fixture = Arc::new(Fixture {
+        gate: AtomicU32::new(2),
         ..Default::default()
-    };
-    let mut t = thread(&mut fixture);
+    });
+    let mut t = thread(&fixture);
     let sample = Sample::new();
     t.receive(|| Ok(Access::Allowed), &sample, None, true, &mut 0)
         .unwrap();
-    fixture.gate = 3;
+    fixture.gate.store(3, Relaxed);
     t.receive(|| Ok(Access::Allowed), &sample, None, false, &mut 0)
         .unwrap();
     let mut full = MAX_MATCHED;
     t.receive(|| Ok(Access::Allowed), &sample, None, true, &mut full)
         .unwrap();
     assert_eq!(sample.content_reads.get(), 0);
-    assert_eq!(fixture.delivered, 2);
-    assert!(!fixture.preview);
+    assert_eq!(fixture.delivered.load(Relaxed), 2);
+    assert!(!fixture.preview.load(Relaxed));
     t.receive(
         || Ok(Access::Allowed),
         &sample,
@@ -201,9 +183,9 @@ fn consent_and_final_gate_are_both_required_and_bounded() {
         &mut 0,
     )
     .unwrap();
-    assert_eq!(fixture.delivered, 3);
+    assert_eq!(fixture.delivered.load(Relaxed), 3);
     assert_eq!(sample.content_reads.get(), 1);
-    assert!(fixture.preview);
+    assert!(fixture.preview.load(Relaxed));
 }
 #[test]
 fn exact_brim_ids_and_bounded_polling() {
@@ -219,6 +201,8 @@ fn exact_brim_ids_and_bounded_polling() {
     assert_eq!(deadline(100, 110, false), 5110);
     assert_eq!(deadline(100, 110, true), 1100);
     assert_eq!(deadline(100, 2200, true), 2300);
-    assert_eq!(size_of::<Host>(), 72);
+    // The 72-byte callback table has been retired. Only the externally exchanged records have ABI constraints.
+    assert_eq!(size_of::<receiver::Snapshot>(), 64);
+    assert_eq!(size_of::<receiver::Row>(), 96);
     assert_eq!(size_of::<Poll>(), 16);
 }

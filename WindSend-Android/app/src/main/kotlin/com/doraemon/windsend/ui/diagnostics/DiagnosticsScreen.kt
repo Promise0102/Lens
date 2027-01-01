@@ -1,5 +1,8 @@
 package com.doraemon.windsend.ui.diagnostics
 
+import com.doraemon.windsend.ui.rust.UiAction
+import com.doraemon.windsend.ui.rust.ShowPrompt
+import com.doraemon.windsend.ui.rust.confirmationPrompt
 import com.doraemon.windsend.ui.rust.NativeFeed
 import com.doraemon.windsend.ui.rust.PanelStyle
 import androidx.compose.runtime.key
@@ -7,19 +10,15 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.viewinterop.AndroidView
 import com.doraemon.windsend.ui.rust.bit
 import com.doraemon.windsend.ui.rust.RustBox
-import com.doraemon.windsend.ui.rust.RustLabelAction
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
-import com.doraemon.windsend.ui.rust.UiAction
 import com.doraemon.windsend.ui.rust.Chrome
 import com.doraemon.windsend.ui.rust.rustChrome
-import com.doraemon.windsend.ui.rust.RustDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import com.doraemon.windsend.ui.rust.RustText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -33,7 +32,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalResources
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.lifecycle.Lifecycle
@@ -349,27 +347,18 @@ fun DiagnosticsScreen(
     }
 
     if (showClearDialog) {
-        RustDialog(
-            onDismissRequest = { showClearDialog = false },
-            title = { RustText(stringResource(R.string.diagnostics_clear_title)) },
-            text = { RustText(stringResource(R.string.diagnostics_clear_message)) },
-            dismissButton = {
-                RustLabelAction(stringResource(R.string.common_cancel), onClick = { showClearDialog = false })
-            },
-            confirmButton = {
-                RustLabelAction(
-                    label = stringResource(R.string.common_clear),
-                    onClick = {
-                        showClearDialog = false
-                        scope.launch {
-                            withContext(Dispatchers.IO) { recorder.clear() }
-                            persistedHistory = null
-                            refreshTick++
-                        }
-                    },
-                )
-            },
-        )
+        ShowPrompt(resources.confirmationPrompt(R.string.diagnostics_clear_title,
+            resources.getString(R.string.diagnostics_clear_message), R.string.common_clear,
+            dismiss = { showClearDialog = false }, destructive = true) {
+            if (showClearDialog) {
+                showClearDialog = false
+                scope.launch {
+                    withContext(Dispatchers.IO) { recorder.clear() }
+                    persistedHistory = null
+                    refreshTick++
+                }
+            }
+        })
     }
 }
 

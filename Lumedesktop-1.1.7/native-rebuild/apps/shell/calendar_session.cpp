@@ -1,23 +1,10 @@
 #include "apps/shell/calendar_session.h"
 #include "core/widget/widget_preferences.h"
 #include "platform/windows/widget_ui/LumeWidgetColorPicker.h"
-#include <objidl.h>
-#include <gdiplus.h>
 #include <utility>
 #include <algorithm>
 
 namespace lume::shell {
-namespace {
-class EditorGraphics final {
-public:
-    EditorGraphics() { Gdiplus::GdiplusStartupInput input;ok_=Gdiplus::GdiplusStartup(&token_,&input,nullptr)==Gdiplus::Ok; }
-    ~EditorGraphics() { if(ok_) Gdiplus::GdiplusShutdown(token_); }
-    bool Ready() const { return ok_; }
-private:
-    ULONG_PTR token_=0;
-    bool ok_=false;
-};
-}
 CalendarSession::CalendarSession(HINSTANCE instance,std::string path,Notify notify,std::function<void()> openSettings,
                                  std::shared_ptr<TodoSession> todos)
     : path_(std::move(path)),notify_(std::move(notify)),openSettings_(std::move(openSettings)),
@@ -104,8 +91,6 @@ void CalendarSession::HandleNative(calendar::Action action) {
 }
 std::wstring CalendarSession::EditColor(ui::PageCommand command,HWND owner) {
     if(!owner || !IsWindow(owner)) return State(ui::CalendarPageResult::Cancelled);
-    EditorGraphics graphics;
-    if(!graphics.Ready()) return State(ui::CalendarPageResult::Cancelled);
     const auto& preferences=controller_.Snapshot();
     const auto original=command==ui::PageCommand::CalendarTextColor?preferences.TextColor():
         command==ui::PageCommand::CalendarPanelColor?preferences.PanelColor():preferences.HighlightColor();

@@ -1,8 +1,8 @@
 //! Text and application identity policy. Lengths are UTF-16 code units.
 use super::{Bytes, Text, borrow, c_void, clipped, eq};
-const TITLE: usize = 256;
-const BODY: usize = 8192;
-type Space = extern "C" fn(u16) -> bool;
+pub const TITLE: usize = 256;
+pub const BODY: usize = 8192;
+type Space = fn(u16) -> bool;
 type Write = extern "C" fn(*mut c_void, Text, Text);
 #[repr(C)]
 pub struct Output {
@@ -18,15 +18,7 @@ fn any(s: &[u16], names: &[&str]) -> bool {
     names.iter().any(|name| eq(s, name))
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn lens_notice_path(
-    source: Bytes,
-    path: Text,
-    identity: Text,
-    same_folded: bool,
-) -> bool {
-    let path = path.view();
-    let id = identity.view();
+pub fn path(source: &str, path: &[u16], id: &[u16], same_folded: bool) -> bool {
     if !(4..=32767).contains(&path.len())
         || !matches!(path[0],65..=90|97..=122)
         || path[1..3] != [58, 92]
@@ -40,15 +32,13 @@ pub extern "C" fn lens_notice_path(
         return false;
     }
     let name = path.rsplit(|c| *c == 92).next().unwrap_or_default();
-    match source.string() {
+    match source {
         "qq" => eq(name, "qq.exe") && (eq(id, "QQ") || same_folded),
         "wechat" => any(name, &["wechat.exe", "weixin.exe"]) && same_folded,
         _ => false,
     }
 }
-#[unsafe(no_mangle)]
-pub extern "C" fn lens_notice_exe(source: Bytes, lower: Text) -> bool {
-    let path = lower.view();
+pub fn exe(source: &str, path: &[u16]) -> bool {
     if path.is_empty() || path.len() > 32767 {
         return false;
     }
@@ -56,18 +46,17 @@ pub extern "C" fn lens_notice_exe(source: Bytes, lower: Text) -> bool {
         .rsplit(|c| matches!(*c, 92 | 47))
         .next()
         .unwrap_or_default();
-    match source.string() {
+    match source {
         "qq" => eq(name, "qq.exe"),
         "wechat" => any(name, &["wechat.exe", "weixin.exe"]),
         _ => false,
     }
 }
-#[unsafe(no_mangle)]
-pub extern "C" fn lens_notice_aumid(source: Bytes, id: Text) -> bool {
-    match source.string() {
-        "qq" => eq(id.view(), "QQ"),
+pub fn aumid(source: &str, id: &[u16]) -> bool {
+    match source {
+        "qq" => eq(id, "QQ"),
         "wechat" => any(
-            id.view(),
+            id,
             &[
                 "WeChat",
                 "Weixin",
@@ -81,7 +70,7 @@ pub extern "C" fn lens_notice_aumid(source: Bytes, id: Text) -> bool {
 }
 // Based on BrimDeck's WindowsNoticeApps categories. No title or partial ID
 // can identify an app. Only a complete matching desktop ID or package family.
-fn ai_name(id: &[u16]) -> &'static str {
+pub fn ai_name(id: &[u16]) -> &'static str {
     if let Some(bang) = id.iter().position(|c| *c == 33) {
         let app = &id[bang + 1..];
         if !(1..=64).contains(&app.len())
@@ -107,7 +96,7 @@ fn ai_name(id: &[u16]) -> &'static str {
         _ => "",
     }
 }
-fn visible(id: &[u16]) -> &'static str {
+pub fn visible(id: &[u16]) -> &'static str {
     if any(id, &["微信", "WeChat", "Weixin"]) {
         "wechat"
     } else if any(id, &["QQ", "腾讯QQ", "腾讯 QQ"]) {
@@ -118,16 +107,7 @@ fn visible(id: &[u16]) -> &'static str {
         ""
     }
 }
-#[unsafe(no_mangle)]
-pub extern "C" fn lens_notice_ai(id: Text) -> Bytes {
-    Bytes::new(ai_name(id.view()))
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn lens_notice_visible(id: Text) -> Bytes {
-    Bytes::new(visible(id.view()))
-}
-
-fn clean(raw: &[u16], limit: usize, space: Space) -> Vec<u16> {
+pub fn clean(raw: &[u16], limit: usize, space: Space) -> Vec<u16> {
     let mut out = Vec::with_capacity(limit.min(raw.len()));
     for (i, &unit) in raw.iter().enumerate() {
         if out.len() == limit {
@@ -152,26 +132,15 @@ fn clean(raw: &[u16], limit: usize, space: Space) -> Vec<u16> {
     }
     out
 }
-#[unsafe(no_mangle)]
-pub extern "C" fn lens_notice_clean(raw: Text, limit: usize, space: Space, out: Output) {
-    out.put(&clean(raw.view(), limit, space), &[])
-}
-#[repr(u32)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum Line {
     Skip,
     Heading,
     Body,
     RowOnly,
 }
-#[unsafe(no_mangle)]
-pub extern "C" fn lens_notice_line(
-    line: Text,
-    heading: bool,
-    duplicate: bool,
-    has_title: bool,
-    body: usize,
-) -> Line {
-    let len = line.view().len();
+pub fn line(line: &[u16], heading: bool, duplicate: bool, has_title: bool, body: usize) -> Line {
+    let len = line.len();
     if len == 0 || duplicate {
         Line::Skip
     } else if heading && !has_title && body == 0 && len <= TITLE {
@@ -182,22 +151,24 @@ pub extern "C" fn lens_notice_line(
         Line::Body
     }
 }
-#[unsafe(no_mangle)]
-pub extern "C" fn lens_notice_label(app: Text, title: Text, body: Text, space: Space, out: Output) {
-    let (app, t, b) = (app.view(), title.view(), body.view());
-    if app.is_empty() || app == t || t.is_empty() && b.is_empty() {
+pub fn label(app: &[u16], title: &mut Vec<u16>, body: &mut Vec<u16>, space: Space) {
+    if app.is_empty() || app == title.as_slice() || title.is_empty() && body.is_empty() {
         return;
     }
-    if t.is_empty() {
-        return out.put(app, b);
-    }
-    if app.len() + 3 + t.len() <= TITLE {
-        out.put(&[app, &[32, 183, 32], t].concat(), b)
+    if title.is_empty() {
+        *title = app.to_vec();
+    } else if app.len() + 3 + title.len() <= TITLE {
+        *title = [app, &[32, 183, 32], title.as_slice()].concat();
     } else {
-        out.put(app, &clean(&[t, &[10], b].concat(), BODY, space))
+        *body = clean(
+            &[title.as_slice(), &[10], body.as_slice()].concat(),
+            BODY,
+            space,
+        );
+        *title = app.to_vec();
     }
 }
-fn normalize(
+pub fn normalize(
     source: &str,
     mut title: Vec<u16>,
     mut body: Vec<u16>,
@@ -246,27 +217,10 @@ fn normalize(
     }
     (title, body)
 }
-#[unsafe(no_mangle)]
-pub extern "C" fn lens_notice_normalize(
-    source: Bytes,
-    title: Text,
-    body: Text,
-    space: Space,
-    out: Output,
-) {
-    let (t, b) = normalize(
-        source.string(),
-        title.view().to_vec(),
-        body.view().to_vec(),
-        space,
-    );
-    out.put(&t, &b)
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn lens_notice_placeholder(title: Text, body: Text) -> bool {
-    (title.view().is_empty() || !visible(title.view()).is_empty())
+pub fn placeholder(title: &[u16], body: &[u16]) -> bool {
+    (title.is_empty() || !visible(title).is_empty())
         && any(
-            body.view(),
+            body,
             &[
                 "",
                 "收到一条新消息",
@@ -352,7 +306,7 @@ pub extern "C" fn lens_notice_format(
 #[cfg(test)]
 mod tests {
     use super::*;
-    extern "C" fn space(c: u16) -> bool {
+    fn space(c: u16) -> bool {
         matches!(c, 10 | 32)
     }
     #[test]

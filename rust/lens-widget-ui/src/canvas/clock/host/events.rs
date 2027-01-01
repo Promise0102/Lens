@@ -160,10 +160,10 @@ impl Form for Controller {
                 WM_DISPLAYCHANGE | REFRESH_DPI => {
                     self.paint(false);
                 }
-                v if v == WM_APP + 0x5a0 => {
+                v if v == crate::messages::MATERIAL => {
                     self.paint(false);
                 }
-                v if v == WM_APP + 0x6b2 => {
+                v if v == crate::messages::ACRYLIC => {
                     if self.profile.get().material == ACRYLIC {
                         self.paint(false);
                     }

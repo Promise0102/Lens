@@ -8,7 +8,7 @@ use lens_core::productivity::{
     Date,
     desktop_calendar::{Month, Palette},
 };
-const ACRYLIC_CHANGED: u32 = WM_APP + 0x6b2;
+const ACRYLIC_CHANGED: u32 = crate::messages::ACRYLIC;
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Config {

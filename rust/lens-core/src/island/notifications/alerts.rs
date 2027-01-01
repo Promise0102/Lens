@@ -155,53 +155,53 @@ pub extern "C" fn lens_notice_reminder(kind: u32, style: Bytes) -> Style {
         immediate,
     }
 }
-#[repr(C)]
-#[derive(Default)]
+#[derive(Default, Clone, Copy)]
 pub struct Lease {
     viewers: u32,
     played: bool,
 }
-#[repr(u32)]
 #[derive(PartialEq, Debug)]
 pub enum Visibility {
     None,
     Start,
     Stop,
 }
-#[unsafe(no_mangle)]
-pub extern "C" fn lens_notice_lease(s: &mut Lease, visible: bool) -> Visibility {
-    if visible {
-        s.viewers = s.viewers.saturating_add(1);
-        if s.viewers == 1 && !s.played {
-            s.played = true;
-            return Visibility::Start;
-        }
-    } else if s.viewers != 0 {
-        s.viewers -= 1;
-        if s.viewers == 0 {
-            return Visibility::Stop;
-        }
+impl Lease {
+    pub fn visible(self) -> bool {
+        self.viewers != 0
     }
-    Visibility::None
+    pub fn played(self) -> bool {
+        self.played
+    }
+    pub fn present(&mut self, visible: bool) -> Visibility {
+        if visible {
+            self.viewers = self.viewers.saturating_add(1);
+            if self.viewers == 1 && !self.played {
+                self.played = true;
+                return Visibility::Start;
+            }
+        } else if self.viewers != 0 {
+            self.viewers -= 1;
+            if self.viewers == 0 {
+                return Visibility::Stop;
+            }
+        }
+        Visibility::None
+    }
 }
-#[unsafe(no_mangle)]
-pub extern "C" fn lens_notice_position(
+pub fn voice_position(
     last: u32,
     duration: u32,
-    elapsed: u64,
-    fallback: bool,
+    elapsed: Option<u64>,
     finished: bool,
-    actual: u32,
-    known: bool,
+    actual: Option<u32>,
 ) -> u32 {
-    if fallback {
-        elapsed.min(duration as u64) as u32
+    if let Some(ms) = elapsed {
+        ms.min(duration as u64) as u32
     } else if finished {
         duration
-    } else if known {
-        last.max(actual.min(duration))
     } else {
-        last
+        last.max(actual.unwrap_or(0).min(duration))
     }
 }
 #[cfg(test)]
@@ -218,16 +218,10 @@ mod tests {
             (false, Visibility::None),
             (true, Visibility::None),
         ] {
-            assert_eq!(lens_notice_lease(&mut lease, on), want);
+            assert_eq!(lease.present(on), want);
         }
-        assert_eq!(
-            lens_notice_position(300, 500, 0, false, false, 200, true),
-            300
-        );
-        assert_eq!(
-            lens_notice_position(300, 500, 600, true, true, 0, false),
-            500
-        );
+        assert_eq!(voice_position(300, 500, None, false, Some(200)), 300);
+        assert_eq!(voice_position(300, 500, Some(600), true, None), 500);
     }
     #[test]
     fn blocked_warns_again_and_recharge_rearms_both_thresholds() {

@@ -13,8 +13,6 @@ struct Transition {
     bool drain,stopTasks,wake,clearReminders;
 };
 struct Style {Bytes icon;unsigned duration;bool immediate;};
-struct Lease {unsigned viewers;bool played;};
-enum class Visibility : unsigned {None,Start,Stop};
 inline Status Snapshot(const NotificationReceiverState& r){
     return {Borrow(r.qq),Borrow(r.wechat),Borrow(r.ai),r.contentEpoch};
 }
@@ -40,8 +38,6 @@ extern "C" {
     unsigned lens_notice_battery_text(Text,int,bool,bool,Output);
     void lens_notice_countdown_text(Bytes,bool,Output);
     Style lens_notice_reminder(unsigned,Bytes);
-    Visibility lens_notice_lease(Lease*,bool);
-    unsigned lens_notice_position(unsigned,unsigned,std::uint64_t,bool,bool,unsigned,bool);
     bool lens_notice_is_message(Bytes);
     bool lens_notice_active(Sources,Bytes);
     Transition lens_notice_sync(Sources,const Options*,bool,bool,bool,bool);

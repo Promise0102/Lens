@@ -1,7 +1,12 @@
 package com.doraemon.windsend.ui.rust
 
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
+import android.graphics.Canvas
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.ViewConfiguration
+import android.widget.LinearLayout
+import android.widget.SeekBar
+import com.doraemon.windsend.protocol.device.DeviceProfile
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.*
@@ -15,23 +20,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
-import androidx.compose.foundation.focusable
-import androidx.compose.foundation.progressSemantics
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.setProgress
-import androidx.compose.ui.unit.LayoutDirection
 
 // Android retains the editing connection, selection, secure transformation and
 // IME actions. Rust sees only the field flags and available dimensions.
@@ -123,76 +120,132 @@ internal fun RustField(
     )
 }
 
-@Composable
-internal fun RustThreadSlider(
-    value: Int,
-    range: IntRange,
-    onCommit: (Int) -> Unit,
-    label: @Composable (Int) -> Unit,
-) {
-    val latest by rememberUpdatedState(onCommit)
-    val source = remember { MutableInteractionSource() }
-    val requester = remember { FocusRequester() }
-    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
-    val density = (LocalDensity.current.density * 1000).toInt()
-    var pending by remember(range, value) { mutableIntStateOf(value) }
-    var saved by remember(range, value) { mutableIntStateOf(value) }
-    fun event(kind: Int, sample: Float = 0f, width: Int = 0): IntArray {
-        val p = intArrayOf(range.first, range.last, saved, pending, kind, width, density, rtl.bit())
-        RustUi.place(17, sample, p)
-        return p
+/** SeekBar provides platform accessibility and range actions. The Rust
+ * slider handles every sample, including preview, cancellation and RTL. */
+internal class ThreadControl(
+    private val feed: NativeFeed, private val title: Int, spec: IntArray,
+) : LinearLayout(feed.context) {
+    private val label = feed.text(2)
+    private val density = (feed.density * 1000).toInt()
+    private val slop = ViewConfiguration.get(context).scaledTouchSlop
+    private var saved = 0
+    private var pending = 0
+    private var original = 0
+    private var sample = 0f
+    private var commit: (Int) -> Unit = {}
+    private val track = object : SeekBar(feed.context) {
+        private var pointer = -1
+        private var down = 0f
+        private var dragging = false
+
+        override fun onDraw(canvas: Canvas) {
+            feed.painter.draw(canvas, this, feed.edge, 13, feed.onAccent, feed.accent, sample)
+        }
+
+        override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+            val code = when (keyCode) {
+                KeyEvent.KEYCODE_DPAD_LEFT -> 6
+                KeyEvent.KEYCODE_DPAD_RIGHT -> 7
+                KeyEvent.KEYCODE_DPAD_UP -> 8
+                KeyEvent.KEYCODE_DPAD_DOWN -> 9
+                KeyEvent.KEYCODE_MOVE_HOME -> 10
+                KeyEvent.KEYCODE_MOVE_END -> 11
+                KeyEvent.KEYCODE_PAGE_UP -> 12
+                KeyEvent.KEYCODE_PAGE_DOWN -> 13
+                else -> return super.onKeyDown(keyCode, event)
+            }
+            dispatch(code)
+            return true
+        }
+
+        override fun performClick(): Boolean = super.performClick()
+
+        fun cancelTracking() {
+            pointer = -1
+            dragging = false
+            isPressed = false
+            parent?.requestDisallowInterceptTouchEvent(false)
+        }
+
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            val i = event.findPointerIndex(pointer)
+            when {
+                event.actionMasked == MotionEvent.ACTION_DOWN -> {
+                    pointer = event.getPointerId(0)
+                    down = event.x
+                    isPressed = true
+                }
+                i < 0 || event.actionMasked == MotionEvent.ACTION_CANCEL ||
+                    event.actionMasked == MotionEvent.ACTION_POINTER_UP && event.actionIndex == i -> {
+                    dispatch(4)
+                    cancelTracking()
+                }
+                event.actionMasked == MotionEvent.ACTION_MOVE -> {
+                    if (!dragging && kotlin.math.abs(event.getX(i) - down) > slop) {
+                        dragging = true
+                        parent?.requestDisallowInterceptTouchEvent(true)
+                    }
+                    if (dragging) dispatch(1, event.getX(i))
+                }
+                event.actionMasked == MotionEvent.ACTION_UP -> {
+                    requestFocus()
+                    dispatch(2, event.getX(i))
+                    if (!dragging) performClick()
+                    cancelTracking()
+                }
+            }
+            return true
+        }
     }
-    fun dispatch(kind: Int, sample: Float = 0f, width: Int = 0): Boolean {
-        val result = event(kind, sample, width)
+
+    init {
+        orientation = VERTICAL
+        val side = feed.px(spec[5])
+        setPadding(side, feed.px(spec[6]), side, 0)
+        label.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        addView(label)
+        track.apply {
+            min = DeviceProfile.MIN_TRANSFER_THREADS
+            max = DeviceProfile.MAX_TRANSFER_THREADS
+            background = null
+            isSaveEnabled = false
+            isClickable = true
+            isFocusable = true
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(view: SeekBar, value: Int, fromUser: Boolean) {
+                    if (fromUser) dispatch(5, value.toFloat())
+                }
+                override fun onStartTrackingTouch(view: SeekBar) = Unit
+                override fun onStopTrackingTouch(view: SeekBar) = Unit
+            })
+        }
+        addView(track, LayoutParams.MATCH_PARENT, feed.px(spec[4]))
+    }
+
+    private fun dispatch(kind: Int, x: Float = 0f) {
+        val result = intArrayOf(track.min, track.max, saved, pending, kind, track.width, density, feed.rtl.bit())
+        RustUi.place(17, x, result)
         pending = result[0]
+        sample = Float.fromBits(result[3])
+        track.progress = pending
+        track.invalidate()
+        if (kind == 0 || result[2] != 0) {
+            label.text = feed.res.getString(title, pending)
+            track.contentDescription = label.text
+        }
         if (result[1] != 0) {
             saved = pending
-            latest(pending)
+            commit(pending)
         }
-        return result[2] != 0
     }
-    val display = event(0)
-    RustColumn(Modifier.semantics(mergeDescendants = true) {
-        setProgress { dispatch(5, it) }
-    }.progressSemantics(display[0].toFloat(), range.first.toFloat()..range.last.toFloat(), display[4])
-        .focusRequester(requester)
-        .onKeyEvent { key ->
-            val kind = when (key.key) {
-                Key.DirectionLeft -> 6
-                Key.DirectionRight -> 7
-                Key.DirectionUp -> 8
-                Key.DirectionDown -> 9
-                Key.MoveHome -> 10
-                Key.MoveEnd -> 11
-                Key.PageUp -> 12
-                Key.PageDown -> 13
-                else -> return@onKeyEvent false
-            }
-            if (key.type == KeyEventType.KeyDown) dispatch(kind)
-            true
-        }
-        .focusable(interactionSource = source)) {
-        label(display[0])
-        Spacer(
-            Modifier.fillMaxWidth().height(48.dp)
-                .pointerInput(value, range, rtl, density) {
-                    detectTapGestures {
-                        requester.requestFocus()
-                        dispatch(2, it.x, size.width)
-                    }
-                }
-                .pointerInput(value, range, rtl, density) {
-                    detectHorizontalDragGestures(
-                        onDragStart = { requester.requestFocus(); dispatch(1, it.x, size.width) },
-                        onDragEnd = { dispatch(3) },
-                        onDragCancel = { dispatch(4) },
-                    ) { change, _ ->
-                        change.consume()
-                        dispatch(1, change.position.x, size.width)
-                    }
-                }
-                .rustChrome(Chrome.Slider, fill = MaterialTheme.colorScheme.onPrimary, source = source,
-                    progress = { Float.fromBits(display[3]) }),
-        )
+
+    fun bind(value: Int, change: (Int) -> Unit) {
+        commit = change
+        if (original == value) return
+        track.cancelTracking()
+        original = value
+        pending = value
+        saved = value
+        dispatch(0)
     }
 }

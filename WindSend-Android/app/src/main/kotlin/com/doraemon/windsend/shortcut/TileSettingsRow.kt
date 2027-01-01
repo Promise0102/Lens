@@ -7,11 +7,9 @@ import com.doraemon.windsend.ui.rust.UiAction
 import com.doraemon.windsend.ui.rust.RustColumn
 import com.doraemon.windsend.ui.rust.RustRow
 import com.doraemon.windsend.ui.rust.RustLabelAction
-import android.content.Intent
 import androidx.annotation.StringRes
 import com.doraemon.windsend.ui.rust.Chrome
 import com.doraemon.windsend.ui.rust.rustChrome
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -20,7 +18,6 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import com.doraemon.windsend.ui.rust.RustRing
 import com.doraemon.windsend.ui.rust.RustIcon
-import com.doraemon.windsend.ui.rust.RustListItem
 import androidx.compose.material3.MaterialTheme
 import com.doraemon.windsend.ui.rust.RustText
 import com.doraemon.windsend.ui.rust.RustTextButton
@@ -37,7 +34,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.Image
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.res.painterResource
@@ -50,26 +46,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.doraemon.windsend.R
 import com.doraemon.windsend.transfer.TransferDirection
-import com.doraemon.windsend.ui.settings.listItemColorsForEnabled
 import kotlinx.coroutines.launch
-
-@Composable
-internal fun TileSettingsRow() {
-    val context = LocalContext.current
-    RustListItem(
-        modifier = Modifier.clickable {
-            // On Android 8–12 the locale override can supply a non-Activity context.
-            context.startActivity(
-                Intent(context, TilePreferencesActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-            )
-        },
-        colors = listItemColorsForEnabled(true),
-        leadingContent = { RustIcon("quick_settings", null) },
-        headlineContent = { RustText(stringResource(R.string.tile_menu)) },
-        supportingContent = { RustText(stringResource(R.string.tile_settings_hint)) },
-        trailingContent = { RustIcon("chevron_right", null) },
-    )
-}
 
 private sealed interface TileLoad {
     data object Loading : TileLoad
