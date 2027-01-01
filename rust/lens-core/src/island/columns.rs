@@ -11,6 +11,8 @@ use super::{
 use std::ffi::c_void;
 const BLUE: u32 = 0x339dff;
 const STEP: f32 = 50.;
+// Match the per-app history cap so every retained chat row is reachable.
+const DETAIL_ROWS: usize = 15;
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Kind {
@@ -190,7 +192,7 @@ pub struct Inbox {
     today: usize,
     selected: u64,
     identity: Text,
-    items: [Detail; 3],
+    items: [Detail; DETAIL_ROWS],
     copied: i32,
     w: f32,
     h: f32,
@@ -213,15 +215,15 @@ pub struct Metrics {
     detail_limit: f32,
     divider: f32,
     measured_width: f32,
-    measured_ids: [u64; 3],
-    heights: [f32; 3],
+    measured_ids: [u64; DETAIL_ROWS],
+    heights: [f32; DETAIL_ROWS],
 }
 const _: () = assert!(
     size_of::<Controls>() == 72
         && size_of::<Row>() == 72
         && size_of::<Detail>() == 48
-        && size_of::<Inbox>() == 328
-        && size_of::<Metrics>() == 80
+        && size_of::<Inbox>() == 904
+        && size_of::<Metrics>() == 224
 );
 fn thumb(c: &Canvas, r: Rect, limit: f32, scroll: f32, a: f32) {
     if limit <= 0. || r.h < 15. {
@@ -464,14 +466,14 @@ impl Inbox {
         let shown = if self.items[0].ai {
             1
         } else {
-            head.count.clamp(1, 3)
+            head.count.clamp(1, DETAIL_ROWS)
         };
         let items = &self.items[..shown];
         let left = 20.;
         let right = m.divider - 20.;
         let span = right - left;
         let footer = self.h - 47.;
-        let tight = self.h < 277. || self.w < 454. || shown == 3;
+        let tight = self.h < 277. || self.w < 454. || shown >= 3;
         let size = if tight { 32. } else { 52. };
         let icon_y = top + if tight { 23. } else { 38. };
         let mut heading = left;
@@ -532,43 +534,72 @@ impl Inbox {
         self.icon(self.current, rect(left, icon_y, size, size));
         let x = left + size + 20.;
         let app = [self.identity.view(), &wide(" · "), head.age.view()].concat();
+        // The sender or subject may be the only place containing message text.
+        // Move a long title into the scrollable area instead of losing its tail.
+        let title = head.title.view();
+        let title_size = if tight { 14. } else { 20. };
+        let long_title = title.iter().any(|u| matches!(*u, 10 | 13))
+            || c.measure(title, title_size, SEMIBOLD) > right - x;
         c.fitted(
             &app,
-            rect(x, icon_y + if tight { -2. } else { 4. }, right - x, 17.),
+            rect(
+                x,
+                icon_y
+                    + if long_title {
+                        (size - 17.) / 2.
+                    } else if tight {
+                        -2.
+                    } else {
+                        4.
+                    },
+                right - x,
+                17.,
+            ),
             12.,
             WHITE,
             0.61 * a,
             NORMAL,
             LEFT,
         );
-        c.fitted(
-            head.title.view(),
-            rect(
-                x,
-                icon_y + if tight { 13. } else { 21. },
-                right - x,
-                if tight { 22. } else { 29. },
-            ),
-            if tight { 14. } else { 20. },
-            WHITE,
-            a,
-            SEMIBOLD,
-            LEFT,
-        );
+        if !long_title {
+            c.label(
+                title,
+                rect(
+                    x,
+                    icon_y + if tight { 13. } else { 21. },
+                    right - x,
+                    if tight { 22. } else { 29. },
+                ),
+                title_size,
+                WHITE,
+                a,
+                SEMIBOLD,
+                LEFT,
+            );
+        }
         let y0 = icon_y + size + if tight { 7. } else { 19. };
         let bounds = rect(left, y0, span, (footer - y0 - 10.).max(1.));
         let width = span - 14.;
         let group = shown > 1;
-        let ids = self.items.map(|e| e.id);
+        let title_height = if long_title && title != items[0].body.view() {
+            c.wrap_height(title, width, 15., SEMIBOLD).ceil() + 7.
+        } else {
+            0.
+        };
+        let ids = std::array::from_fn(|i| self.items[i].id);
         if m.measured_ids != ids || m.measured_width != width {
             m.measured_ids = ids;
             m.measured_width = width;
             for (i, e) in items.iter().enumerate() {
-                m.heights[i] = c.wrap_height(e.body.view(), width, 14., NORMAL).max(19.);
+                m.heights[i] = c
+                    .wrap_height(e.body.view(), width, 14., NORMAL)
+                    .ceil()
+                    .max(19.);
             }
         }
         let extra = if group { 30. } else { 0. };
-        let total = m.heights[..shown].iter().sum::<f32>() + shown as f32 * extra;
+        let total =
+            title_height + m.heights[..shown].iter().sum::<f32>() + shown as f32 * extra + 2.;
         m.detail_limit = (total - bounds.h).max(0.);
         m.detail_scroll = m.detail_scroll.clamp(0., m.detail_limit);
         let active = items
@@ -578,6 +609,17 @@ impl Inbox {
         c.clip(bounds, || {
             let mut y = y0 - m.detail_scroll;
             let bottom = y0 + bounds.h;
+            if title_height > 0. {
+                c.wrapped(
+                    title,
+                    rect(left, y, width, title_height),
+                    15.,
+                    WHITE,
+                    a,
+                    SEMIBOLD,
+                );
+                y += title_height;
+            }
             for (i, e) in items.iter().enumerate() {
                 if y >= bottom {
                     break;
@@ -861,7 +903,7 @@ mod tests {
             today: 0,
             selected: 1,
             identity: Text::default(),
-            items: [Detail::default(); 3],
+            items: [Detail::default(); DETAIL_ROWS],
             copied: -1,
             w: 760.,
             h: 330.,

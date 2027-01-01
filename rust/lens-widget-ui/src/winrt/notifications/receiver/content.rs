@@ -54,8 +54,8 @@ pub(super) fn source(o: Options, id: &[u16]) -> Option<&'static str> {
 pub(super) fn field(row: &Value, name: &str, max: usize) -> Vec<u16> {
     row.get(name)
         .and_then(Value::as_str)
-        .filter(|s| s.len() <= 4 * max)
-        .map(|s| clean(&wide(s), max))
+        .filter(|s| name == "body" || s.len() <= 4 * max)
+        .map(|s| clean(&s.encode_utf16().take(max + 1).collect::<Vec<_>>(), max))
         .unwrap_or_default()
 }
 
@@ -67,8 +67,12 @@ pub(super) struct Notice {
     pub body: Vec<u16>,
     pub conversation: Vec<u16>,
     pub app: Vec<u16>,
+    // Receiver-local. These fields are not persisted or forwarded to the UI.
+    pub pid: u32,
+    pub revision: bool,
+    pub system_key: Option<String>,
 }
-fn fingerprint(s: &[u16]) -> usize {
+pub(super) fn fingerprint(s: &[u16]) -> usize {
     let mut hash = DefaultHasher::new();
     s.hash(&mut hash);
     hash.finish() as usize
@@ -175,6 +179,7 @@ impl Content {
 pub(super) struct Version {
     stamp: events::Banner,
     source: &'static str,
+    hint: bool,
 }
 impl Version {
     pub fn update(&mut self, item: &Notice, serial: &mut u64) -> Option<u64> {
@@ -187,9 +192,19 @@ impl Version {
             same_source: item.source == self.source,
             has_title: !item.title.is_empty(),
         };
+        let hint = item.source == "wechat" && item.placeholder();
+        let previous = self.stamp.label;
+        let fills_hint = v.same_source
+            && self.hint
+            && !hint
+            && (self.stamp.heading == v.empty || self.stamp.heading == v.heading);
         if !events::banner(&mut self.stamp, &v, serial) {
             return None;
         }
+        if fills_hint {
+            self.stamp.label = previous;
+        }
+        self.hint = hint;
         self.source = item.source;
         Some(self.stamp.label)
     }
@@ -207,7 +222,7 @@ pub(super) fn summaries(result: &Value, allowed: &[u32], serial: &mut u64) -> Ve
             }
             let title = field(row, "title", TITLE);
             let body = field(row, "body", BODY);
-            if title.is_empty() || body.is_empty() {
+            if title.is_empty() || !row["body"].is_string() {
                 return None;
             }
             *serial = serial.wrapping_add(1);
@@ -218,6 +233,8 @@ pub(super) fn summaries(result: &Value, allowed: &[u32], serial: &mut u64) -> Ve
                 title,
                 body,
                 conversation,
+                pid,
+                revision: row["revision"] == true,
                 ..Default::default()
             })
         })

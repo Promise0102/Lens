@@ -23,6 +23,7 @@ mod desktop;
 #[cfg(test)]
 mod tests;
 mod visible;
+mod wechat;
 mod worker;
 
 #[derive(Default)]
@@ -52,6 +53,7 @@ struct Inbox {
     events: queue::Events,
     recent: [events::Recent; 3],
     attention: [Attention; 2],
+    wechat: wechat::Updates,
     versions: HashMap<String, Version>,
 }
 impl Inbox {
@@ -60,11 +62,17 @@ impl Inbox {
         self.posted = false;
         self.recent = Default::default();
         self.attention = Default::default();
+        self.wechat = Default::default();
         self.versions.clear();
     }
     fn dismiss(&mut self, id: u32) {
-        self.pending
-            .retain(|item| !queue::matches_event(item.key(), id));
+        self.pending.retain(|item| {
+            !item
+                .system_key
+                .as_deref()
+                .is_some_and(|key| queue::matches_event((item.source, key), id))
+        });
+        self.wechat.dismiss(id);
         if self.pending.is_empty() {
             self.posted = false
         }
@@ -77,6 +85,7 @@ impl Inbox {
             _ => return false,
         };
         if matches!(origin, Origin::System) {
+            item.system_key = Some(item.id.clone());
             item.normalize();
             if !item.title.is_empty() || !item.body.is_empty() {
                 if self.versions.len() >= 128 && !self.versions.contains_key(&item.id) {
@@ -93,10 +102,18 @@ impl Inbox {
                 item.id.push_str(&format!(":{label}"));
             }
         }
-        if !events::recent(&mut self.recent[channel], item.hash(), origin as u32, at) {
+        if item.source == "wechat" {
+            if !self.wechat.merge(&mut item, origin, at) {
+                return false;
+            }
+            let timer = &mut self.attention[channel].timer;
+            timer.due = 0;
+            if !item.body.is_empty() && !item.placeholder() {
+                timer.last_rich = at;
+            }
+        } else if !events::recent(&mut self.recent[channel], item.hash(), origin as u32, at) {
             return false;
-        }
-        if let Some(slot) = self.attention.get_mut(channel) {
+        } else if let Some(slot) = self.attention.get_mut(channel) {
             match events::merge(
                 &mut slot.timer,
                 at,
@@ -208,6 +225,8 @@ impl State {
         if policy::revoked(self.allowed, self.denied, code == 1, denied) {
             self.epoch = self.epoch.wrapping_add(1);
             self.inbox.clear();
+            self.clear_flash();
+            self.summary = false;
         }
         self.denied = denied;
         self.allowed = code == 1 && !denied;
@@ -259,8 +278,7 @@ impl State {
     }
     fn can_request(&self) -> bool {
         !(self.stopped || self.requesting || self.allowed || self.denied)
-            && self.options.enabled
-            && (self.options.qq || self.options.ai)
+            && self.options.listening()
     }
     fn stop(&mut self) {
         self.stopped = true;

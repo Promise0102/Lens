@@ -1,4 +1,5 @@
 #include "platform/windows/application_settings/application_settings_ports.h"
+#include "platform/windows/application_settings/startup_task.h"
 #include <windows.h>
 #include <cstdlib>
 #include <filesystem>
@@ -12,6 +13,32 @@ void Check(bool ok, const char* reason) {
 }
 void Require(bool ok, const char* reason) {
     if (!ok) throw std::runtime_error(reason);
+}
+void VerifyTaskOwnership() {
+    using namespace lume::platform::windows::startup_detail;
+    const std::wstring exe = L"D:\\Apps\\Lens\\Lens.exe";
+    const auto plan = [&](const std::wstring& path, const std::wstring& args,
+                          bool enabled = true, bool requested = true) {
+        return ExistingTaskIntent(exe, path, args, L"D:\\Apps\\Lens", enabled, requested);
+    };
+    Check(plan(exe, L"--tray-only") == Intent::Keep, "same launch task is not rewritten");
+    Check(plan(exe, L"--tray-only", false) == Intent::Keep, "manual disablement is retained");
+    Check(plan(exe, L"--tray-only", true, false) == Intent::Remove, "disable only the owned task");
+    Check(plan(L"D:\\Apps\\Lens\\LumaDesk.exe", L"--tray-only") == Intent::UpdateLegacy,
+          "migrate an owned LumaDesk task");
+    Check(plan(L"D:\\Apps\\Lens\\lume.exe", L"-tray-only") == Intent::UpdateLegacy,
+          "migrate an owned Lume task");
+    Check(plan(L"D:\\Apps\\Lens\\lume.exe", L"-tray-only", false) == Intent::Keep,
+          "do not re-enable disabled legacy tasks");
+    for (bool requested : {false,true}) {
+        Check(plan(L"C:\\Other\\Lens.exe", L"--tray-only", true, requested) == Intent::Refuse,
+              "same name in another folder");
+        Check(plan(L"D:\\Apps\\Lens\\Other.exe", L"--tray-only", true, requested) == Intent::Refuse,
+              "unrecognized target in the current folder");
+        Check(plan(exe, L"--tray-only extra", true, requested) == Intent::Refuse, "different arguments");
+        Check(ExistingTaskIntent(exe, exe, L"--tray-only", L"C:\\Other", true, requested) == Intent::Refuse,
+              "wrong working folder");
+    }
 }
 struct RegistryKey {
     HKEY value = nullptr;
@@ -65,11 +92,14 @@ public:
         StartupEntry actual;
         Require(port->Read(actual) && !actual.exists && port->Write(enabled) &&
                 port->Read(actual) && SameStartupEntry(actual, enabled), "生产适配器在隔离注册表真实写入并读回");
-        Require(ensured >= 2 && taskExecutable == executable && taskArguments == L"--tray-only",
+        Require(ensured == 1 && taskExecutable == executable && taskArguments == L"--tray-only",
                 "开启开机启动时同步登录计划任务，参数与 Run 入口一致");
+        Require(port->Read(actual) && port->Write(enabled) && ensured == 1, "重复读取和写入不重复同步任务");
         userDisabled = true; removed = 0;
         Require(port->Read(actual) && removed == 1, "任务管理器禁用 Run 入口后移除登录计划任务");
+        Require(port->Read(actual) && removed == 1, "用户禁用后不反复删除");
         userDisabled = false; removed = 0;
+        Require(port->Read(actual) && ensured == 2, "用户重新启用时恢复同步");
         Require(port->Write({}) && port->Read(actual) && !actual.exists, "生产适配器删除本实例入口");
         Require(removed >= 1, "关闭开机启动时移除登录计划任务");
         const auto legacy = EnabledStartupEntry(L"\"" + executable.substr(0, executable.find_last_of(L"\\/") + 1) +
@@ -80,6 +110,7 @@ public:
         Require(port->Write(legacy) && port->Read(actual) && SameStartupEntry(actual, legacy),
                 "回滚可以恢复同目录旧命令的原始字节");
         Require(port->Write({}) && port->Read(actual) && !actual.exists, "明确关闭删除同目录旧入口");
+        const auto beforeEnsured = ensured, beforeRemoved = removed;
         for (const auto& unknown : {foreign, StartupEntry{true, REG_BINARY, {0, 1, 2, 255}},
                                    EnabledStartupEntry(L"\"C:\\Other\\lume.exe\" -tray-only")}) {
             seed(L"LumaDesk", unknown);
@@ -88,6 +119,7 @@ public:
             Require(!port->Write({}) && port->Read(actual) && SameStartupEntry(actual, unknown),
                     "生产适配器不能删除同名无关程序");
         }
+        Require(ensured == beforeEnsured && removed == beforeRemoved, "不操作其他安装的登录任务");
         const auto verification = CreateApplicationStartupRegistration(true);
         StartupEntry untouched;
         Require(port->Read(untouched) && verification->Read(actual) && !actual.exists &&
@@ -107,6 +139,7 @@ int main(int argc, char** argv) {
     using namespace lume::application_settings;
     using namespace lume::platform::windows;
     namespace fs = std::filesystem;
+    VerifyTaskOwnership();
     Check(argc == 2, "explicit project build-artifacts directory required");
     const auto base = fs::weakly_canonical(fs::u8path(argv[1]));
     bool isolated = false;

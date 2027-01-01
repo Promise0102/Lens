@@ -324,6 +324,9 @@ impl Reader {
                 return None;
             }
             let mut item = Notice::new(source, String::new());
+            if !s.shell {
+                item.pid = s.pid;
+            }
             if !o.preview {
                 let label = match source {
                     "ai" if !ai.is_empty() => ai,

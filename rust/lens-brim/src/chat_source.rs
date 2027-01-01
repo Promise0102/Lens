@@ -186,10 +186,13 @@ impl Reader {
                     continue;
                 }
                 let text = item.CachedName()?.to_string();
-                let selected = bool::try_from(
-                    &item.GetCachedPropertyValueEx(UIA_SelectionItemIsSelectedPropertyId, true)?,
-                )
-                .unwrap_or(false);
+                // Selection is optional. A non-selectable row must not discard
+                // the entire verified list or confirm an open conversation.
+                let selected = item
+                    .GetCachedPropertyValueEx(UIA_SelectionItemIsSelectedPropertyId, true)
+                    .ok()
+                    .and_then(|value| bool::try_from(&value).ok())
+                    .unwrap_or(false);
                 if let Some(row) = chat::parse(&id, &text, selected) {
                     rows.push(row);
                 }
@@ -271,12 +274,7 @@ impl Inbox {
                 .is_some_and(|at| at.elapsed() <= Duration::from_secs(3));
             let foreground = owner(unsafe { GetForegroundWindow() }) == main.pid;
             for row in account.watch.observe(rows, flashed, foreground, now) {
-                let body = if row.summary.is_empty() {
-                    "有新消息"
-                } else {
-                    &row.summary
-                };
-                items.push(json!({"title":row.name,"body":body,"pid":main.pid}));
+                items.push(json!({"title":row.name,"body":row.summary,"pid":main.pid,"revision":row.revision}));
             }
         }
         json!({"reading":reading,"items":items})

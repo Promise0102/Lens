@@ -4,7 +4,6 @@
 #include "platform/windows/widget_ui/window_layer_policy.h"
 #include "platform/windows/dynamic_island/island_preview.h"
 #include "platform/windows/dynamic_island/notification_icon.h"
-#include "platform/windows/dynamic_island/remote_message_receiver.h"
 #include "platform/windows/dynamic_island/off_work_voice_captions.h"
 #include "platform/windows/dynamic_island/notification_display_policy.h"
 #include "platform/windows/dynamic_island/island_performance_card.h"
@@ -1340,37 +1339,45 @@ void CheckReminderHistory() {
     window.SetHistorySource(entries, open, remove);
     window.Settle();
     Check(window.Frame().pixels != empty.pixels, "history repaints when the session publishes entries");
-    const auto list = window.Frame();
-    Click(window.Handle(), 100, 92);
-    Check(window.Expanded() && selected == 1 && opened == 0 && window.Frame().pixels != list.pixels,
-          "clicking a regular row opens its details in the same history panel");
-    window.Settle();
-    Click(window.Handle(), 28, 46);
-    window.Settle();
     RECT client{};
     GetClientRect(window.Handle(), &client);
-    const auto dpi = GetDpiForWindow(window.Handle());
-    const auto panelWidth = MulDiv(client.right, 96, static_cast<int>(std::lround(static_cast<float>(dpi) * 1.2f)));
-    Click(window.Handle(), panelWidth - 39, 92);
-    Check(window.Expanded() && deleted == 1 && selected == 1 && opened == 0,
-          "the right-side delete button acts on the selected ID without opening its row");
+    const auto dpi = static_cast<int>(GetDpiForWindow(window.Handle()));
+    const auto uiDpi = static_cast<int>(std::lround(static_cast<float>(dpi) * 1.2f));
+    const int panelWidth = MulDiv(client.right, 96, uiDpi);
+    const int panelHeight = MulDiv(client.bottom, 96, uiDpi);
+    // The wide layout already shows the first item on the left. Select a
+    // different row from the list so a missed click cannot pass this check.
+    const int listX = panelWidth - 100;
+    const int secondRowY = (panelWidth < 454 ? 62 : 40) + 34 + 50 + 25;
+    const auto list = window.Frame();
+    Click(window.Handle(), listX, secondRowY);
+    window.Settle();
+    Check(window.Expanded() && window.Page() == IslandPage::History && selected == 2 &&
+          opened == 0 && window.Frame().pixels != list.pixels,
+          "clicking a regular row opens its details in the same history panel");
+    // Remove belongs to the selected detail's footer in both layouts.
+    const int removeX = 36, removeY = panelHeight - 31;
+    Click(window.Handle(), removeX, removeY);
+    Check(window.Expanded() && deleted == 2 && selected == 2 && opened == 0,
+          "the detail delete button acts on the selected ID without opening its row");
     deleted = 0;
-    const auto held = MAKELPARAM(IslandPx(panelWidth - 39, static_cast<int>(dpi)), IslandPx(92, static_cast<int>(dpi)));
+    const auto held = MAKELPARAM(IslandPx(removeX, dpi), IslandPx(removeY, dpi));
     SendMessageW(window.Handle(), WM_LBUTTONDOWN, 0, held);
-    auto remaining = std::make_shared<std::vector<IslandHistoryEntry>>(entries->begin() + 1, entries->end());
+    auto remaining = std::make_shared<std::vector<IslandHistoryEntry>>(*entries);
+    remaining->erase(remaining->begin() + 1);
     window.SetHistorySource(remaining, open, remove);
     SendMessageW(window.Handle(), WM_LBUTTONUP, 0, held);
     Check(deleted == 0, "a newer snapshot cancels a held delete before it can affect the next row");
     window.Settle();
-    POINT point{100, 100};
-    ClientToScreen(window.Handle(), &point);
+    const auto beforeScroll = window.Frame();
     for (int i = 0; i < 10; ++i)
-        SendMessageW(window.Handle(), WM_MOUSEWHEEL, MAKEWPARAM(0, static_cast<WORD>(-WHEEL_DELTA)),
-                     MAKELPARAM(point.x, point.y));
+        WheelAt(window.Handle(), listX, secondRowY, -WHEEL_DELTA);
     window.Settle();
-    Check(window.Page() == IslandPage::History, "the vertical wheel scrolls history without changing tabs");
-    Click(window.Handle(), 100, 237);
-    Check(!window.Expanded() && opened == 1, "clicking a scrolled update row routes to About");
+    Check(window.Page() == IslandPage::History && window.Frame().pixels != beforeScroll.pixels,
+          "the vertical wheel scrolls the history list without changing tabs");
+    Click(window.Handle(), listX, panelHeight - 39);
+    Check(!window.Expanded() && selected == 8 && opened == 1,
+          "clicking a scrolled update row routes to About");
     window.Settle();
     IslandNotification first{"history:other", L"提醒", L"可排队"};
     first.shown = [&] { ++shown; };
@@ -2557,28 +2564,11 @@ void Scenario(){
     CoUninitialize();std::cout<<"PASS island model, native input, persistence, rollback, lifecycle and rendering\n";
 }
 }
-void CheckRemoteMessageFeed(){
-    using namespace platform::windows;
-    constexpr std::int64_t now=1800000000;
-    const auto valid=ParseRemoteIslandMessageFeed(
-        R"({"version":1,"message":{"id":"msg-001","title":"Lume 消息","body":"服务端下发的通知","expiresAt":1800000600}})",now);
-    Check(valid&&valid->id=="msg-001"&&valid->title=="Lume 消息"&&valid->body=="服务端下发的通知",
-        "remote Lume messages parse title, body and stable id");
-    Check(!ParseRemoteIslandMessageFeed(
-        R"({"version":1,"message":{"id":"expired","title":"过期","body":"忽略","expiresAt":1799999999}})",now),
-        "expired remote Lume messages are ignored");
-    Check(!ParseRemoteIslandMessageFeed(
-        R"({"version":1,"message":{"id":"bad/id","title":"Lume","body":"忽略","expiresAt":1800000600}})",now),
-        "remote Lume message ids reject path characters");
-    Check(!ParseRemoteIslandMessageFeed(R"({"version":2,"message":null})",now),
-        "unsupported remote Lume message feeds are ignored");
-}
 int main(int argc,char** argv){
     const bool browserOnly=argc==2&&std::strcmp(argv[1],"--browser-overlay-only")==0;
     const bool autoPopupOnly=argc==2&&std::strcmp(argv[1],"--auto-popup-only")==0;
     const bool historyOnly=argc==2&&std::strcmp(argv[1],"--reminder-history-only")==0;
     if(argc!=1&&!browserOnly&&!autoPopupOnly&&!historyOnly)return 2;
-    CheckRemoteMessageFeed();
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     const auto name=L"LumeIslandTest-"+std::to_wstring(GetCurrentProcessId());
     HDESK desktop=CreateDesktopW(name.c_str(),nullptr,nullptr,0,GENERIC_ALL,nullptr);Check(desktop!=nullptr,"create isolated desktop");

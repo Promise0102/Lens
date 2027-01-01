@@ -334,7 +334,6 @@ struct DesktopApplication::State {
     DynamicIslandSessionOptions IslandOptions() {
         DynamicIslandSessionOptions value;
         value.preferencesPath=options.dynamicIslandPreferencesPath;
-        value.remoteMessagesEnabled=false; // No server-side announcements or release prompts in this edition.
         value.notify=[this](const std::wstring& message){if(!View().exiting){SyncExternalMusicTimer();Post(message);Wake();}};
         value.control=[this](dynamic_island::Action action,const dynamic_island::Media& media){
             if(!BuiltInMusicEnabled())return;

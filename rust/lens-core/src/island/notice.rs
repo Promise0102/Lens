@@ -1,6 +1,6 @@
 //! Presentation of already-authorized UI data. No identity lookup, network,
 //! storage, permission requests, or audio access from the paint path.
-use super::{Text, paint::*};
+use super::{Text, notifications::content::missing_body, paint::*};
 use std::ffi::c_void;
 
 #[repr(C)]
@@ -75,6 +75,26 @@ fn agent(c: &Canvas, image: *const c_void, area: Rect, alpha: f32) {
 #[unsafe(no_mangle)]
 pub extern "C" fn lens_island_agent(c: Canvas, image: *const c_void, area: Rect, alpha: f32) {
     agent(&c, image, area, alpha);
+}
+
+// Presentation only. Never replace the stored body or a privacy notice.
+pub(super) fn chat_body(channel: u32, title: Text, body: Text, english: bool) -> Text {
+    if !matches!(channel, 1 | 2) || !missing_body(title.view(), body.view()) {
+        return body;
+    }
+    static LABELS: std::sync::LazyLock<[Vec<u16>; 4]> = std::sync::LazyLock::new(|| {
+        [
+            wide("微信未提供消息正文"),
+            wide("QQ 未提供消息正文"),
+            wide("WeChat did not provide message text."),
+            wide("QQ did not provide message text."),
+        ]
+    });
+    let label = &LABELS[2 * usize::from(english) + (channel - 1) as usize];
+    Text {
+        ptr: label.as_ptr(),
+        size: label.len(),
+    }
 }
 
 fn excerpt(text: &[u16]) -> &[u16] {
@@ -198,8 +218,9 @@ impl Notice {
             );
             let a = ((t - 0.12) * 1.65).clamp(0., 1.) * ink;
             let span = right - left;
-            c.fitted(
-                self.title.view(),
+            let title = c.fit(self.title.view(), span, 15., SEMIBOLD);
+            c.label(
+                &title,
                 rect(left, top + 29., span, 21.),
                 15.,
                 WHITE,
@@ -208,8 +229,10 @@ impl Notice {
                 LEFT,
             );
             let text = excerpt(self.body.view());
-            let longer =
-                self.body.size > text.len() || c.wrap_height(text, span, 12.5, NORMAL) > 45.;
+            let longer = title.as_ref() != self.title.view()
+                || title.iter().any(|u| matches!(*u, 10 | 13))
+                || self.body.size > text.len()
+                || c.wrap_height(text, span, 12.5, NORMAL) > 45.;
             let y = top + 53. + 6. * (1. - t);
             c.clip(rect(left, y, span, if longer { 32. } else { 45. }), || {
                 c.wrapped(
@@ -375,9 +398,16 @@ impl Notice {
         c.line(x + 9., 27., x + 17., 35., WHITE, 0.7 * a, 1.5);
         c.line(x + 17., 27., x + 9., 35., WHITE, 0.7 * a, 1.5);
         // Use the final width throughout expansion so text never reflows.
-        let title = c.wrap_height(self.title.view(), 364., 17., SEMIBOLD);
-        let body = c.wrap_height(self.body.view(), 364., 14., NORMAL);
-        let height = title + if self.body.size == 0 { 0. } else { 8. + body };
+        let width = if self.h >= 208. {
+            (w - 40.).clamp(1., 364.)
+        } else {
+            364.
+        };
+        let title = c
+            .wrap_height(self.title.view(), width, 17., SEMIBOLD)
+            .ceil();
+        let body = c.wrap_height(self.body.view(), width, 14., NORMAL).ceil();
+        let height = title + if self.body.size == 0 { 0. } else { 8. + body } + 2.;
         let limit = (height - VIEWPORT).max(0.);
         let position = self.scroll.clamp(0., limit);
         c.clip(
@@ -390,7 +420,7 @@ impl Notice {
             || {
                 c.wrapped(
                     self.title.view(),
-                    rect(20., 60. - position, 364., title),
+                    rect(20., 60. - position, width, title),
                     17.,
                     WHITE,
                     a,
@@ -398,7 +428,7 @@ impl Notice {
                 );
                 c.wrapped(
                     self.body.view(),
-                    rect(20., 68. + title - position, 364., body),
+                    rect(20., 68. + title - position, width, body),
                     14.,
                     WHITE,
                     0.82 * a,
@@ -430,6 +460,10 @@ impl Notice {
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn lens_island_notice(c: Canvas, n: &Notice) -> Scroll {
+    let n = &Notice {
+        body: chat_body(n.kind, n.title, n.body, n.english),
+        ..*n
+    };
     let collapsed = if n.kind == 0 { 62. } else { 112. };
     if n.detail {
         let alpha = ((n.h - collapsed) / (208. - collapsed)).clamp(0., 1.);
@@ -570,6 +604,89 @@ pub extern "C" fn lens_island_reminder(c: Canvas, w: f32, a: f32, i: usize, r: &
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn borrowed(s: &[u16]) -> Text {
+        Text {
+            ptr: s.as_ptr(),
+            size: s.len(),
+        }
+    }
+    #[test]
+    fn missing_body_is_explained_without_overwriting_private_or_real_text() {
+        let generic = wide("微信提醒");
+        let stub = wide("收到一条消息");
+        assert_eq!(
+            chat_body(1, borrowed(&generic), borrowed(&stub), false).view(),
+            wide("微信未提供消息正文")
+        );
+        // A sender can legitimately write a word that is also an application name.
+        let sender = wide("合成联系人");
+        let word = wide("微信");
+        assert_eq!(
+            chat_body(1, borrowed(&sender), borrowed(&word), false).view(),
+            word
+        );
+        for (channel, label) in [(1, "微信未提供消息正文"), (2, "QQ 未提供消息正文")]
+        {
+            for s in ["", "收到一条新消息", "应用未提供消息正文", "New message"] {
+                let input = wide(s);
+                assert_eq!(
+                    chat_body(channel, Text::default(), borrowed(&input), false).view(),
+                    wide(label)
+                );
+            }
+            for s in [
+                "已关闭消息预览",
+                "Message preview is off",
+                "上次会话的正文未保留",
+                "正文🙂",
+            ] {
+                let input = wide(s);
+                assert_eq!(
+                    chat_body(channel, Text::default(), borrowed(&input), false).view(),
+                    input
+                );
+            }
+        }
+    }
+    #[test]
+    fn long_popup_shows_expansion_hint_and_scrolls_past_the_final_line() {
+        let title = wide(&"合成标题".repeat(20));
+        let body = wide(&format!("{}\n末行🙂", "测试中文".repeat(500)));
+        let mut n = Notice {
+            title: borrowed(&title),
+            body: borrowed(&body),
+            caption: Text::default(),
+            image: std::ptr::null(),
+            w: 325.,
+            h: 112.,
+            hot: 0.,
+            level: 0.,
+            enter: 1.,
+            exit: 0.,
+            scroll: 0.,
+            kind: 1,
+            english: false,
+            transient: false,
+            update: false,
+            voice: false,
+            captioned: false,
+            activate: false,
+            detail: false,
+        };
+        let mut probe = probe::Probe::default();
+        lens_island_notice(probe.canvas(), &n);
+        assert!(probe.labels.iter().any(|s| s.contains("展开全文")));
+        n.detail = true;
+        n.h = 208.;
+        n.scroll = f32::MAX;
+        let scroll = lens_island_notice(probe.canvas(), &n);
+        assert_eq!(scroll.position, scroll.height - VIEWPORT);
+        let (shown, area) = probe.wrapped.last().unwrap();
+        assert_eq!(shown, &String::from_utf16(&body).unwrap());
+        assert_eq!(area.w, n.w - 40.);
+        assert!((area.y + area.h - (60. + VIEWPORT - 2.)).abs() < 0.1);
+        assert_eq!(probe.depth, 0);
+    }
     #[test]
     fn preview_never_splits_a_utf16_pair_and_detail_scroll_is_bounded() {
         let mut body = vec![0x4e00; 189];

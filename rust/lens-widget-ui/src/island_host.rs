@@ -1,6 +1,7 @@
 //! Dynamic island windows belong to the shell UI thread. The registry owns
 //! window identities, not C++ objects. A snapshot may survive a nested dispatch,
 //! but retiring it revokes all later calls into the owner, even after HWND reuse.
+mod pointer;
 mod voice;
 use std::{
     cell::{Cell, RefCell},
@@ -31,7 +32,6 @@ type Visit = extern "C" fn(*mut c_void, *mut c_void);
 struct Binding {
     owner: *mut c_void,
     dispatch: Dispatch,
-    instance: HINSTANCE,
     topmost: bool,
 }
 struct Window {
@@ -44,11 +44,11 @@ struct Window {
     menu: Cell<bool>,
     clipboard: Cell<bool>,
     foreground: Cell<HWINEVENTHOOK>,
+    pointer: pointer::Watch,
 }
 thread_local! {
     static CREATING:Cell<Option<Binding>> = const {Cell::new(None)};
     static WINDOWS:RefCell<Vec<Rc<Window>>> = const { RefCell::new(Vec::new()) };
-    static MOUSE:Cell<HHOOK> = const {Cell::new(null_mut())};
     static NEXT:Cell<usize> = const { Cell::new(1) };
 }
 fn ticket() -> usize {
@@ -79,6 +79,7 @@ impl Window {
             menu: Cell::new(false),
             clipboard: Cell::new(false),
             foreground: Cell::new(null_mut()),
+            pointer: pointer::Watch::default(),
         });
         WINDOWS.with_borrow_mut(|all| all.push(entry.clone()));
         entry
@@ -131,7 +132,7 @@ impl Window {
             }
             KillTimer(self.hwnd, TICK);
         }
-        reconcile_mouse();
+        self.sync_watch();
     }
     fn forget(&self) {
         WINDOWS.with_borrow_mut(|all| all.retain(|other| other.generation != self.generation));
@@ -157,66 +158,6 @@ unsafe extern "system" fn foreground(
 fn outside(rect: RECT, point: POINT) -> bool {
     point.x < rect.left || point.x >= rect.right || point.y < rect.top || point.y >= rect.bottom
 }
-unsafe extern "system" fn click(code: i32, message: usize, data: isize) -> isize {
-    if code == HC_ACTION as i32
-        && data != 0
-        && matches!(
-            message as u32,
-            WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN
-        )
-    {
-        let point = unsafe { (*(data as *const MSLLHOOKSTRUCT)).pt };
-        visit(|w| {
-            let id = w.watching.get();
-            if !w.accepts(OUTSIDE, id) {
-                return;
-            }
-            let mut rect = RECT::default();
-            if unsafe { GetWindowRect(w.hwnd, &mut rect) } != 0
-                && outside(rect, point)
-                && w.accepts(OUTSIDE, id)
-            {
-                unsafe {
-                    PostMessageW(w.hwnd, OUTSIDE, id, 0);
-                }
-            }
-        });
-    }
-    unsafe { CallNextHookEx(null_mut(), code, message, data) }
-}
-// The shared low-level mouse hook exists only while an island is expanded.
-// Never retain a registry borrow over a Win32 call or an owner callback.
-fn observer() -> Option<HINSTANCE> {
-    WINDOWS.with_borrow(|all| {
-        all.iter()
-            .find(|w| w.online.get() && w.watching.get() != 0)
-            .map(|w| w.binding.instance)
-    })
-}
-fn reconcile_mouse() {
-    match observer() {
-        Some(instance) if MOUSE.get().is_null() => unsafe {
-            let hook = SetWindowsHookExW(WH_MOUSE_LL, Some(click), instance, 0);
-            if !hook.is_null() {
-                if MOUSE.get().is_null() && observer().is_some() {
-                    MOUSE.set(hook);
-                } else {
-                    UnhookWindowsHookEx(hook);
-                }
-            }
-        },
-        None => {
-            let hook = MOUSE.replace(null_mut());
-            if !hook.is_null() {
-                unsafe {
-                    UnhookWindowsHookEx(hook);
-                }
-            }
-        }
-        _ => {}
-    }
-}
-
 unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> isize {
     let w = if msg == WM_NCCREATE {
         if lp == 0 || window(hwnd).is_some() {
@@ -251,6 +192,16 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
         }
         return dispatch(owner, hwnd, msg, wp, lp);
+    }
+    if msg == OUTSIDE && wp == 0 {
+        if w.accepts(OUTSIDE, w.watching.get()) {
+            w.sync_watch();
+        }
+        return 0;
+    }
+    if msg == WM_TIMER && wp & 0xff == pointer::TIMER_TAG {
+        w.button_tick(wp);
+        return 0;
     }
     if !w.accepts(msg, wp) {
         return unsafe { DefWindowProcW(hwnd, msg, wp, lp) };
@@ -303,7 +254,6 @@ extern "C" fn lens_island_host_create(
         let init = Binding {
             owner,
             dispatch,
-            instance,
             topmost,
         };
         let style = WS_EX_LAYERED
@@ -363,7 +313,7 @@ extern "C" fn lens_island_host_online(hwnd: HWND, owner: *mut c_void) -> bool {
     }
     w.online.set(true);
     if w.watching.get() != 0 {
-        reconcile_mouse();
+        w.sync_watch();
     }
     true
 }
@@ -371,13 +321,14 @@ extern "C" fn lens_island_host_online(hwnd: HWND, owner: *mut c_void) -> bool {
 extern "C" fn lens_island_host_watch(hwnd: HWND, owner: *mut c_void, watch: bool) {
     if let Some(w) = window(hwnd).filter(|w| w.valid(owner)) {
         w.watch(watch);
-        reconcile_mouse();
+        w.sync_watch();
     }
 }
 #[unsafe(no_mangle)]
 extern "C" fn lens_island_host_menu(hwnd: HWND, owner: *mut c_void, open: bool) {
     if let Some(w) = window(hwnd).filter(|w| w.valid(owner)) {
         w.set_menu(open);
+        w.sync_watch();
     }
 }
 #[unsafe(no_mangle)]
@@ -427,12 +378,11 @@ mod tests {
     extern "C" fn callback(_: *mut c_void, _: HWND, _: u32, wp: usize, _: isize) -> isize {
         wp as isize
     }
-    fn mock(id: usize) -> Rc<Window> {
+    pub(super) fn mock(id: usize) -> Rc<Window> {
         let w = Window::attach(
             id as HWND,
             Binding {
                 owner: (id + 10) as _,
-                instance: 1usize as _,
                 dispatch: callback,
                 topmost: false,
             },
@@ -440,7 +390,15 @@ mod tests {
         w.online.set(true);
         w
     }
-    fn detach(w: &Window) {
+    fn observer() -> Option<HWND> {
+        WINDOWS.with_borrow(|windows| {
+            windows
+                .iter()
+                .find(|w| w.accepts(OUTSIDE, w.watching.get()))
+                .map(|w| w.hwnd)
+        })
+    }
+    pub(super) fn detach(w: &Window) {
         w.retire();
         w.forget();
     }
@@ -486,7 +444,7 @@ mod tests {
         assert!(!first.accepts(OUTSIDE, previous));
         second.watch(true);
         detach(&first);
-        assert_eq!(observer(), Some(second.binding.instance));
+        assert_eq!(observer(), Some(second.hwnd));
         assert!(!first.valid(first.binding.owner));
         let rect = RECT {
             left: -1920,

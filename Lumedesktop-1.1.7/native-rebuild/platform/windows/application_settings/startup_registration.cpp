@@ -1,6 +1,7 @@
 #include "platform/windows/application_settings/application_settings_ports.h"
 #include "platform/windows/application_settings/startup_task.h"
 #include <windows.h>
+#include <atomic>
 #include <utility>
 
 namespace lume::platform::windows {
@@ -60,17 +61,28 @@ public:
     }
 private:
     // Best effort: the Run entry stays the setting; a task failure changes nothing.
-    void SyncTask(const StartupEntry& entry) const {
+    void SyncTask(const StartupEntry& entry) {
         if (verification_ || !task_.ensure || !task_.remove) return;
-        const bool current = ClassifyStartupEntry(entry, executable_) == StartupEntryKind::Current;
-        const bool disabled = task_.disabledByUser && task_.disabledByUser();
-        if (current && !disabled) task_.ensure(executable_, L"--tray-only");
-        else task_.remove();
+        const auto kind = ClassifyStartupEntry(entry, executable_);
+        if (!Owned(kind)) {
+            synced_ = Sync::Unknown;
+            return;
+        }
+        const bool enabled = kind == StartupEntryKind::Current &&
+                             !(task_.disabledByUser && task_.disabledByUser());
+        const auto desired = enabled ? Sync::Enabled : Sync::Disabled;
+        // A read immediately follows a committed change. Recheck the user's
+        // Startup tab switch, but do not repeat a successful scheduler call.
+        if (synced_ == desired) return;
+        const bool ok = enabled ? task_.ensure(executable_, L"--tray-only") : task_.remove();
+        synced_ = ok ? desired : Sync::Unknown;
+    }
+    bool Owned(StartupEntryKind kind) const {
+        return StartupCommand(executable_) && (kind == StartupEntryKind::Missing ||
+            kind == StartupEntryKind::Current || kind == StartupEntryKind::Legacy);
     }
     bool Owned(const StartupEntry& entry) const {
-        if (!StartupCommand(executable_)) return false;
-        const auto kind = ClassifyStartupEntry(entry, executable_);
-        return kind == StartupEntryKind::Missing || kind == StartupEntryKind::Current || kind == StartupEntryKind::Legacy;
+        return Owned(ClassifyStartupEntry(entry, executable_));
     }
     static bool ReadValue(HKEY key, StartupEntry& entry) {
         entry = {};
@@ -86,6 +98,8 @@ private:
         entry = std::move(result);
         return true;
     }
+    enum class Sync { Unknown, Enabled, Disabled };
+    std::atomic<Sync> synced_{Sync::Unknown};
     bool verification_ = false;
     std::wstring executable_;
     StartupTaskHooks task_;

@@ -465,6 +465,111 @@ fn summaries_require_a_verified_process_and_separate_consent() {
     assert!(!message("wechat", "示例联系人", "收到一条新消息").placeholder());
 }
 #[test]
+fn wechat_uses_one_key_from_flash_through_late_multiline_summary() {
+    let mut inbox = Inbox::default();
+    let mut flash = Notice::new("wechat", "wechat:attention:1".into());
+    flash.pid = 18;
+    assert!(inbox.enqueue(flash, Origin::Attention, 10));
+    let original = inbox.pending.pop_front().unwrap().id;
+    let mut toast = message("wechat", "微信提醒", "收到一条消息");
+    toast.id = "wechat:23:100".into();
+    inbox.enqueue(toast, Origin::System, 70);
+    assert!(inbox.pending.is_empty());
+    let row = |serial: &mut u64, pid, text: &str, revision| {
+        content::summaries(
+            &json!({"items":[
+                {"pid":pid,"title":"示例发送人","body":text,"revision":revision}
+            ]}),
+            &[18, 19],
+            serial,
+        )
+        .pop()
+        .unwrap()
+    };
+    let empty = row(&mut inbox.serial, 18, "", false);
+    inbox.enqueue(empty, Origin::Summary, 150);
+    assert_eq!(inbox.pending[0].id, original);
+    let other = row(&mut inbox.serial, 19, "其他进程", true);
+    inbox.enqueue(other, Origin::Summary, 200);
+    assert!(inbox.pending[0].body.is_empty());
+    let full = row(&mut inbox.serial, 18, "第一行\n第2行🙂", true);
+    inbox.enqueue(full, Origin::Summary, 2000);
+    assert_eq!(inbox.pending.len(), 1);
+    assert_eq!(inbox.pending[0].id, original);
+    assert_eq!(inbox.pending[0].body, wide("第一行\n第2行🙂"));
+    assert_eq!(inbox.pending[0].conversation, wide("18:示例发送人"));
+    inbox.dismiss(23);
+    assert_eq!(inbox.pending.len(), 1);
+    inbox.clear();
+    let revoked = row(&mut inbox.serial, 18, "过期", true);
+    inbox.enqueue(revoked, Origin::Summary, 2100);
+    assert!(inbox.pending.is_empty());
+}
+#[test]
+fn wechat_delayed_toast_replaces_placeholder_not_other_messages() {
+    for (title, text) in [("", ""), ("微信提醒", "收到一条消息")] {
+        let mut inbox = Inbox::default();
+        let mut initial = message("wechat", title, text);
+        initial.id = "wechat:82:10".into();
+        inbox.enqueue(initial, Origin::System, 10);
+        let original = inbox.pending[0].id.clone();
+        let mut another = message("wechat", "示例乙", "第二条");
+        another.id = "wechat:85:25".into();
+        inbox.enqueue(another, Origin::System, 25);
+        let mut complete = message("wechat", "示例甲", "第一条补全");
+        complete.id = "wechat:82:10".into();
+        inbox.enqueue(complete, Origin::System, 50);
+        assert_eq!(inbox.pending.len(), 2);
+        assert_eq!(inbox.pending[0].id, original);
+        assert_eq!(inbox.pending[0].body, wide("第一条补全"));
+        assert_eq!(inbox.pending[1].body, wide("第二条"));
+        inbox.dismiss(82);
+        assert_eq!(inbox.pending.len(), 1);
+        assert_eq!(inbox.pending[0].body, wide("第二条"));
+    }
+}
+#[test]
+fn late_banner_cannot_overwrite_a_different_summary_with_the_same_sender() {
+    let mut inbox = Inbox::default();
+    let mut generic = message("wechat", "", "收到一条消息");
+    generic.id = "wechat:visible:4".into();
+    inbox.enqueue(generic, Origin::Popup, 5);
+    let mut summary = message("wechat", "示例", "第一条");
+    summary.pid = 11;
+    summary.id = "wechat:summary:5".into();
+    inbox.enqueue(summary, Origin::Summary, 6);
+    let mut banner = message("wechat", "示例", "另一条");
+    banner.id = "wechat:visible:4".into();
+    inbox.enqueue(banner, Origin::Popup, 7);
+    assert_eq!(inbox.pending.len(), 2);
+    assert_eq!(inbox.pending[0].body, wide("第一条"));
+    assert_eq!(inbox.pending[1].body, wide("另一条"));
+    assert_ne!(inbox.pending[0].id, inbox.pending[1].id);
+}
+#[test]
+fn wechat_clipped_banners_upgrade_once_and_never_replace_named_short_text() {
+    let mut inbox = Inbox::default();
+    let msg = |pid, key: &str, body: &str| {
+        let mut item = message("wechat", "示例群", body);
+        item.id = key.into();
+        item.pid = pid;
+        item
+    };
+    inbox.enqueue(msg(18, "p1", "消息预览…"), Origin::Popup, 100);
+    inbox.enqueue(msg(19, "s1", "消息预览补全"), Origin::Summary, 110);
+    inbox.enqueue(msg(18, "s2", "消息预览补全"), Origin::Summary, 120);
+    inbox.enqueue(msg(18, "s3", "消息预览补全"), Origin::Summary, 125);
+    assert_eq!(inbox.pending.len(), 3);
+    assert_eq!(inbox.pending[0].id, "p1");
+    assert_eq!(inbox.pending[0].body, wide("消息预览补全"));
+    assert_eq!(inbox.pending[1].pid, 19);
+    assert_eq!(inbox.pending[2].id, "s3");
+    inbox.enqueue(msg(18, "p2", "微信"), Origin::Popup, 200);
+    inbox.enqueue(msg(18, "s4", "另一条"), Origin::Summary, 250);
+    assert_eq!(inbox.pending[3].body, wide("微信"));
+    assert_eq!(inbox.pending.len(), 5);
+}
+#[test]
 fn seen_baselines_reuse_and_overflow() {
     let mut seen = Seen::with_capacity(2048);
     let accept = |s: &mut Seen, id, t| events::seen_add(s, id, t, false, 0);
@@ -618,8 +723,16 @@ fn revocation_invalidates_detached_messages_and_stops_late_wakes() {
 fn stale_dialog_and_blocked_access_never_authorize_a_reader() {
     let mut s = State::disabled();
     assert!(!s.can_request());
-    s.configure(Options { qq: false, ..all() }, 0);
+    s.configure(
+        Options {
+            enabled: true,
+            ..Default::default()
+        },
+        0,
+    );
     assert!(!s.can_request());
+    s.configure(Options { qq: false, ..all() }, 0);
+    assert!(s.can_request());
     s.configure(all(), 1);
     assert!(s.can_request());
     s.requesting = true;

@@ -334,7 +334,7 @@ fn command(
     let mut next = match (action, m.len()) {
         ("snapshot", 3) => return reply(Snapshot),
         ("authorize" | "open-system-settings", 3) if runtime => {
-            if !enabled || !(old.v.flags[QQ] || old.v.flags[AI]) {
+            if !enabled || !(old.v.flags[QQ] || old.v.flags[WECHAT] || old.v.flags[AI]) {
                 return reply(Acknowledge);
             }
             return reply(if action == "authorize" {
@@ -424,10 +424,13 @@ mod tests {
             command(&raw, p, defaults(), true, enabled).0
         };
         assert_eq!(request(&p, "authorize", true).op, Op::Acknowledge);
-        p.v.flags[QQ] = true;
-        assert_eq!(request(&p, "authorize", false).op, Op::Acknowledge);
-        assert_eq!(request(&p, "authorize", true).op, Op::Authorize);
-        assert_eq!(request(&p, "open-system-settings", true).op, Op::Settings);
+        for source in [QQ, WECHAT, AI] {
+            p.v.flags[source] = true;
+            assert_eq!(request(&p, "authorize", false).op, Op::Acknowledge);
+            assert_eq!(request(&p, "authorize", true).op, Op::Authorize);
+            assert_eq!(request(&p, "open-system-settings", true).op, Op::Settings);
+            p.v.flags[source] = false;
+        }
         p.v.flags[WORK] = true;
         p.strings[2] = "countdown".into();
         p.v.numbers[6] = 12;

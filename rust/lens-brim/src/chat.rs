@@ -52,6 +52,9 @@ pub(super) struct Row {
     muted: bool,
     mentioned: bool,
     selected: bool,
+    // Only an alert actually emitted in this unlocked, opted-in session
+    // may receive a follow-up when the UIA preview catches up with its badge.
+    emitted: Option<i64>,
 }
 
 pub(super) fn parse(id: &str, text: &str, selected: bool) -> Option<Row> {
@@ -84,7 +87,20 @@ pub(super) fn parse(id: &str, text: &str, selected: bool) -> Option<Row> {
     } else {
         ""
     };
-    let text = lines[1..].join("\n");
+    // A compact row can start with the unread badge instead of repeating
+    // the conversation name carried in AutomationId.
+    let first = lines[0].trim();
+    let compact = first != name && (COUNT.is_match(first) || !mention(first).is_empty());
+    let text = if compact {
+        lines.join("\n")
+    } else if let Some(rest) = first.strip_prefix(name)
+        && let Some(body) = rest.trim_start().strip_prefix([':', '：'])
+    {
+        lines[0] = body.trim_start();
+        lines.join("\n")
+    } else {
+        lines[1..].join("\n")
+    };
     let mut rest = text.trim();
     let mut mark = mention(rest);
     rest = rest[mark.len()..].trim_start();
@@ -105,6 +121,7 @@ pub(super) fn parse(id: &str, text: &str, selected: bool) -> Option<Row> {
         muted,
         mentioned: !mark.is_empty(),
         selected,
+        emitted: None,
     })
 }
 
@@ -112,6 +129,7 @@ pub(super) fn parse(id: &str, text: &str, selected: bool) -> Option<Row> {
 pub(super) struct Incoming {
     pub name: String,
     pub summary: String,
+    pub revision: bool,
 }
 
 #[derive(Default)]
@@ -138,7 +156,7 @@ impl Watch {
         {
             self.waiting = None;
         }
-        for row in rows {
+        for mut row in rows {
             if is(
                 &row.name,
                 &[
@@ -161,6 +179,21 @@ impl Watch {
                 let last = self.seen.get(&row.name).map(|(last, _)| last);
                 let changed =
                     last.is_some_and(|old| row.summary != old.summary || row.time != old.time);
+                let follow_up = last.and_then(|old| {
+                    old.emitted.filter(|at| {
+                        old.unread == row.unread
+                            && (old.time == row.time || old.time.is_empty())
+                            && (old.summary.is_empty()
+                                || old
+                                    .summary
+                                    .strip_suffix('…')
+                                    .or_else(|| old.summary.strip_suffix("..."))
+                                    .is_some_and(|prefix| {
+                                        !prefix.is_empty() && row.summary.starts_with(prefix)
+                                    }))
+                            && (0..=CONFIRM).contains(&ticks.saturating_sub(*at))
+                    })
+                });
                 let grew = match last {
                     Some(old) => row.unread > old.unread || (row.unread >= CAP && changed),
                     None => row.unread > 0 && just_now(&row.time, ticks),
@@ -181,11 +214,24 @@ impl Watch {
                         self.waiting = Some((row.name.clone(), ticks));
                     }
                 }
-                if (grew || opened) && (!row.muted || row.mentioned) {
+                if (grew || opened) && follow_up.is_none() && (!row.muted || row.mentioned) {
+                    row.emitted = Some(ticks);
                     output.push(Incoming {
                         name: row.name.clone(),
                         summary: row.summary.clone(),
+                        revision: false,
                     });
+                } else if let Some(at) = follow_up
+                    && (!row.muted || row.mentioned)
+                {
+                    row.emitted = Some(at);
+                    if changed && !row.summary.is_empty() {
+                        output.push(Incoming {
+                            name: row.name.clone(),
+                            summary: row.summary.clone(),
+                            revision: true,
+                        });
+                    }
                 }
             }
             self.seen.insert(row.name.clone(), (row, self.order));
@@ -260,6 +306,7 @@ pub fn fixture() -> bool {
             == [Incoming {
                 name: "会话".into(),
                 summary: "新行".into(),
+                revision: false,
             }]
         && no_badge
             .observe(new_row(), true, false, now + 2 * SECOND)
@@ -283,6 +330,22 @@ mod tests {
         .unwrap()
     }
 
+    #[test]
+    fn compact_badges_and_delayed_preview_require_a_new_alert() {
+        let compact = |text| parse("session_item_示例", text, false).unwrap();
+        let mut watch = Watch::default();
+        let poll = |w: &mut Watch, text, at| w.observe([compact(text)], false, false, at);
+        assert!(poll(&mut watch, "[2条] 基线", 0).is_empty());
+        assert!(poll(&mut watch, "[2条] 基线补全", 1).is_empty());
+        let fresh = poll(&mut watch, "[3条]", 2);
+        assert_eq!(fresh[0].summary, "");
+        assert!(!fresh[0].revision);
+        assert!(poll(&mut watch, "[3条]", SECOND).is_empty());
+        let richer = poll(&mut watch, "示例：[3条] 完整\n正文", 2 * SECOND);
+        assert_eq!(richer[0].summary, "完整\n正文");
+        assert!(richer[0].revision);
+        assert!(poll(&mut watch, "[3条] 新的旧行", 4 * SECOND).is_empty());
+    }
     #[test]
     fn metadata_only_consumes_suffix_badges() {
         let item = parse(

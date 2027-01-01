@@ -636,6 +636,36 @@ fn windows_notification_access_requires_current_source_and_host_status() {
     );
 }
 #[test]
+fn wechat_alone_can_request_access_but_never_requests_automatically() {
+    let mut ui = ready();
+    let mut state = notifications(true, true, true, false);
+    state["preferences"]["messagesWeChat"] = json!(true);
+    ui.open("dynamicIsland", "notifications");
+    for (status, action) in [
+        ("attention", Some("authorize")),
+        ("denied", Some("open-system-settings")),
+        ("requesting", None),
+        ("listening", None),
+    ] {
+        state["runtime"]["wechat"] = json!(status);
+        ui.apply_snapshot(&state);
+        assert_eq!(ui.access_action(), action);
+        if let Some(action) = action {
+            let key = format!("cmd/island-notifications/{action}");
+            assert_eq!(
+                press(&mut ui, &key),
+                vec![Action::Post(
+                    json!({"version":1,"scope":"island-notifications","action":action})
+                )]
+            );
+        }
+    }
+    state["preferences"]["messagesWeChat"] = json!(false);
+    state["runtime"]["wechat"] = json!("attention");
+    ui.apply_snapshot(&state);
+    assert_eq!(ui.access_action(), None);
+}
+#[test]
 fn dock_and_island_controls_keep_distinct_scopes_and_stop_animating() {
     let mut ui = ready();
     ui.open("controlCenter", "");

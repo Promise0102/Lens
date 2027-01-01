@@ -416,6 +416,7 @@ pub(super) mod probe {
     pub struct Probe {
         pub ops: Vec<(Op, Rect, u32, f32)>,
         pub labels: Vec<String>,
+        pub wrapped: Vec<(String, Rect)>,
         pub depth: i32,
     }
     impl Probe {
@@ -425,10 +426,24 @@ pub(super) mod probe {
                 if cmd.op == Op::Measure {
                     return cmd.len as f32 * cmd.size * 0.53;
                 }
-                if matches!(cmd.op, Op::Text | Op::Fold) {
+                if matches!(cmd.op, Op::Text | Op::Fold | Op::Wrapped | Op::MeasureWrap) {
                     let units =
                         unsafe { std::slice::from_raw_parts(cmd.data.cast::<u16>(), cmd.len) };
-                    log.labels.push(String::from_utf16_lossy(units));
+                    let text = String::from_utf16_lossy(units);
+                    match cmd.op {
+                        Op::MeasureWrap => {
+                            // Synthetic fixed-width layout for scroll tests. Preserve
+                            // explicit newlines and fractional line heights.
+                            let cols = ((cmd.a / cmd.size) as usize).max(1);
+                            let lines = text
+                                .split('\n')
+                                .map(|line| line.chars().count().div_ceil(cols).max(1))
+                                .sum::<usize>();
+                            return lines as f32 * (cmd.size + 4.25);
+                        }
+                        Op::Wrapped => log.wrapped.push((text, cmd.area)),
+                        _ => log.labels.push(text),
+                    }
                 }
                 log.depth += match cmd.op {
                     Op::Push => 1,

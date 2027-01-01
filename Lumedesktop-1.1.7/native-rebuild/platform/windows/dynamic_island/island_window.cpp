@@ -136,6 +136,7 @@ struct IslandWindow::Impl : std::enable_shared_from_this<Impl>, island_motion::A
     std::uint32_t accent = NoCoverAccent;
     bool expanded = false, hoverExpanded = false, hovered = false, suppressed = false, visible = false;
     bool renderParked=false,userFrame=false;
+    bool trackingLeave=false, hoverPaintPending=false;
     // The policy owns visibility. A visible, softly paused surface remains
     // composited; an immersive app can suppress it without losing its DIB.
     bool Paused() const {
@@ -144,6 +145,7 @@ struct IslandWindow::Impl : std::enable_shared_from_this<Impl>, island_motion::A
     void ParkRendering() {
         if (!hwnd || renderParked) return;
         renderParked=true;
+        trackingLeave=hoverPaintPending=false;
         StopClock();
         StopClockFlip();
         KillTimer(hwnd,BarsTimer);pulseInterval=0;
@@ -534,7 +536,7 @@ struct IslandWindow::Impl : std::enable_shared_from_this<Impl>, island_motion::A
         return animate != FALSE;
     }
     // Starts or continues the spring animation toward the current targets.
-    void Animate() {
+    void Animate(bool deferFirstFrame=false) {
         if (!hwnd) return;
         if(Paused()){
             // A pause already active on startup has no previous frame. Allow
@@ -552,7 +554,9 @@ struct IslandWindow::Impl : std::enable_shared_from_this<Impl>, island_motion::A
         // Step once per composed display frame (DwmFlush) with a precise clock;
         // a 15 ms timer drifts against the 15.6 ms tick and visibly judders.
         if (!clock.Running() && !clock.Start(hwnd,FrameMessage)) { Settle(); return; }
-        Frame();
+        // Pointer movement only updates targets. The compositor already
+        // queues the next frame and will see the latest hit at that point.
+        if(!deferFirstFrame)Frame();
     }
     void Settle() {
         if (!hwnd) return;
@@ -1477,6 +1481,7 @@ struct IslandWindow::Impl : std::enable_shared_from_this<Impl>, island_motion::A
         if(!clock.Running())Place();
     }
     bool Draw(const POINT* screenOrigin=nullptr) {
+        hoverPaintPending=false;
         const auto frame=MeasureFrame(true);
         const float w=drawnWidth=frame.width,h=drawnHeight=frame.height;
         surfaceSize=frame.surface;
@@ -1699,6 +1704,7 @@ struct IslandWindow::Impl : std::enable_shared_from_this<Impl>, island_motion::A
         blink.start=0;pulseInterval=0;ClearLyric();
         pauseUntil=resumeAfter=0;resumeHit={};
         expanded = hoverExpanded = hovered = visible = renderParked = false;
+        trackingLeave=hoverPaintPending=false;
         pressed = hoverHit = -1;
         SettleFeedback();
         stopping=false;
@@ -2295,7 +2301,14 @@ struct IslandWindow::Impl : std::enable_shared_from_this<Impl>, island_motion::A
             if(const auto delay=HoverDelays().close)SetTimer(hwnd,CollapseTimer,delay,nullptr);
             Activity(LeaveDelay, false);
         }
-        Animate();
+        Animate(true);
+    }
+    void RequestHoverPaint() {
+        // Windows coalesces internal paints behind pending pointer input.
+        // Any intervening animation/content frame satisfies the same request.
+        if(clock.Running()||hoverPaintPending||!visible||suppressed||Paused())return;
+        hoverPaintPending=RedrawWindow(hwnd,nullptr,nullptr,RDW_INTERNALPAINT)!=FALSE;
+        if(!hoverPaintPending)Place();
     }
 
     void RefreshSecond(){
@@ -2430,6 +2443,7 @@ struct IslandWindow::Impl : std::enable_shared_from_this<Impl>, island_motion::A
         }
         case WM_KILLFOCUS:self->CancelResumePress();break;
         case WM_CANCELMODE:
+            self->trackingLeave=self->hoverPaintPending=false;
             self->CancelResumePress();
             self->CancelToolDrag();
             if(window_layer::Suppressed(hwnd)) {
@@ -2478,7 +2492,7 @@ struct IslandWindow::Impl : std::enable_shared_from_this<Impl>, island_motion::A
         case WM_MOUSEWHEEL: self->Wheel(GET_WHEEL_DELTA_WPARAM(w),false,l); return 0;
         // Tilting the wheel or swiping sideways on a touchpad: right moves to the next page.
         case WM_MOUSEHWHEEL: self->Wheel(-GET_WHEEL_DELTA_WPARAM(w),true,l); return 0;
-        case OutsideMessage: if (!self->menuOpen) self->Expand(false); return 0;
+        case OutsideMessage: if (!self->menuOpen && GetCapture()!=hwnd) self->Expand(false); return 0;
         case EndSearchMessage:
             if(self->noticeSearch==reinterpret_cast<HWND>(l)){self->EndHistorySearch(w!=0);self->Place();}
             return 0;
@@ -2490,6 +2504,7 @@ struct IslandWindow::Impl : std::enable_shared_from_this<Impl>, island_motion::A
             PAINTSTRUCT paint{};
             BeginPaint(hwnd, &paint);
             EndPaint(hwnd, &paint);
+            if(std::exchange(self->hoverPaintPending,false)&&!self->clock.Running())self->Place();
             return 0;
         }
         case WM_TIMER:self->Timer(w);return 0;
@@ -2541,13 +2556,15 @@ struct IslandWindow::Impl : std::enable_shared_from_this<Impl>, island_motion::A
                 const bool resume=self->hoverHit==island_input::Resume||hit==island_input::Resume;
                 self->hoverHit = hit;
                 if(resume)self->SyncHoverExpansion();
-                if (!self->clock.Running()) self->Place();
+                self->RequestHoverPaint();
             }
-            TRACKMOUSEEVENT tracking{sizeof(tracking), TME_LEAVE, hwnd, 0};
-            TrackMouseEvent(&tracking);
+            if(!self->trackingLeave){
+                TRACKMOUSEEVENT tracking{sizeof(tracking), TME_LEAVE, hwnd, 0};
+                self->trackingLeave=TrackMouseEvent(&tracking)!=FALSE;
+            }
             return 0;
         }
-        case WM_MOUSELEAVE: self->Hover(false); return 0;
+        case WM_MOUSELEAVE: self->trackingLeave=false;self->Hover(false);return 0;
         case WM_LBUTTONUP: {
             if(self->sizingColumns){self->sizingColumns=false;self->pressed=-1;if(GetCapture()==hwnd)ReleaseCapture();return 0;}
             if(self->toolPointer.has_value()){

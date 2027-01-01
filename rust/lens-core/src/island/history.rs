@@ -1,5 +1,6 @@
 //! Grouping and search follow the existing BrimDeck-inspired inbox. Borrowed
 //! UTF-16 fields expire at return. Only IDs and numeric layout state persist.
+use super::super::{notice::chat_body, notifications::content::missing_body};
 use super::*;
 use std::collections::BTreeMap;
 
@@ -95,20 +96,13 @@ fn previous(body: Text) -> bool {
         )
 }
 #[unsafe(no_mangle)]
-pub extern "C" fn lens_island_has_text(message: bool, body: Text) -> bool {
+pub extern "C" fn lens_island_has_text(message: bool, title: Text, body: Text) -> bool {
     body.size != 0
         && !previous(body)
         && (!message
-            || ![
-                "已关闭消息预览",
-                "Message preview is off",
-                "应用未提供消息正文",
-                "The app did not provide message text.",
-                "收到一条新消息",
-                "New message",
-            ]
-            .iter()
-            .any(|value| equals(body, value)))
+            || !missing_body(title.view(), body.view())
+                && !equals(body, "已关闭消息预览")
+                && !equals(body, "Message preview is off"))
 }
 type Key<'a> = (u32, &'a [u16], &'a [u16]);
 impl Entry {
@@ -119,7 +113,7 @@ impl Entry {
         self.id != 0 && self.message() && !self.read && !previous(self.body)
     }
     fn has_text(&self) -> bool {
-        lens_island_has_text(self.message(), self.body)
+        lens_island_has_text(self.message(), self.title, self.body)
     }
     fn key(&self) -> Option<Key<'_>> {
         if !self.message() || !self.has_text() {
@@ -185,7 +179,8 @@ impl Entry {
         }
     }
     fn preview(&self, feed: &Feed, terms: &[Text], en: bool) -> Vec<u16> {
-        let body = self.body.view();
+        let display = chat_body(self.channel, self.title, self.body, en);
+        let body = display.view();
         if body.is_empty() {
             if !self.message() {
                 return self.source.view().to_vec();
@@ -198,7 +193,7 @@ impl Entry {
         }
         let mut start = terms
             .iter()
-            .filter_map(|&t| feed.locate(self.body, t))
+            .filter_map(|&t| feed.locate(display, t))
             .min()
             .filter(|n| *n > 9 && *n < body.len())
             .map_or(0, |n| n - 6);
@@ -256,7 +251,7 @@ impl Feed {
     fn groups(&self, s: &State, rows: &[Entry], terms: &[Text]) -> Vec<Vec<usize>> {
         let cap = match s.filter {
             0 => rows.len(),
-            1..=3 => s.limits[s.filter as usize - 1].clamp(1, 15) as usize,
+            1..=3 => s.limits[s.filter as usize - 1].clamp(1, DETAIL_ROWS as i32) as usize,
             _ => return Vec::new(),
         };
         let mut groups: Vec<Vec<usize>> = Vec::new();
@@ -303,7 +298,7 @@ impl State {
         m.detail_limit = 0.;
     }
     fn update(&mut self, feed: &Feed, rows: &[Entry], terms: &[Text], m: &mut Metrics) {
-        m.measured_ids = [0; 3];
+        m.measured_ids.fill(0);
         m.measured_width = 0.;
         // Drop markers for evicted rows while retaining the shared marker set.
         feed.apply(Change::Clear, 0);
@@ -327,7 +322,13 @@ impl State {
                             a.title.view() != b.title.view() || a.body.view() != b.body.view()
                         }));
         if changed {
+            // Keep an open single-pane reader in place when the source
+            // replaces a shell alert with the actual text under the same ID.
+            let reading = self.selected == newest && self.latest == newest;
             self.reset(m);
+            if reading {
+                self.selected = newest;
+            }
             m.list_scroll = 0.;
         } else if self.selected != 0 && !present(self.selected) {
             self.reset(m);
@@ -529,7 +530,7 @@ extern "C" fn lens_island_history_draw(
             .count(),
         selected: s.selected,
         identity: Text::default(),
-        items: [Detail::default(); 3],
+        items: [Detail::default(); DETAIL_ROWS],
         copied: p.copied,
         w: p.w,
         h: p.h,
@@ -557,12 +558,13 @@ extern "C" fn lens_island_history_draw(
             data.items
                 .iter_mut()
                 .zip(group)
-                .take(if head.channel == 3 { 1 } else { 3 })
+                .take(if head.channel == 3 { 1 } else { DETAIL_ROWS })
         {
             let e = &rows[i];
+            let body = chat_body(e.channel, e.title, e.body, p.controls.en);
             *out = Detail {
                 id: e.id,
-                body: if e.body.size == 0 { e.title } else { e.body },
+                body: if body.size == 0 { e.title } else { body },
                 time: e.time,
                 message: e.message(),
                 has_text: e.has_text(),
@@ -756,8 +758,137 @@ mod tests {
         );
     }
     #[test]
+    fn same_id_body_upgrade_keeps_the_open_reader_and_remeasures_the_message() {
+        unsafe extern "C" fn old(ctx: *mut c_void, _: usize, _: bool) -> Entry {
+            unsafe { *ctx.cast::<Entry>() }
+        }
+        let shell = wide("收到一条新消息");
+        let full = wide("合成测试内容\n最后一句🙂");
+        let mut initial = Entry {
+            id: 9,
+            channel: 1,
+            body: text(&shell),
+            ..Default::default()
+        };
+        let mut src = feed(&[]);
+        src.read = old;
+        src.previous = 1;
+        src.ctx = (&mut initial as *mut Entry).cast();
+        let mut state = State {
+            latest: 9,
+            selected: 9,
+            ..Default::default()
+        };
+        let mut metrics = Metrics {
+            detail_scroll: 20.,
+            detail_limit: 40.,
+            measured_width: 300.,
+            ..Default::default()
+        };
+        let updated = Entry {
+            body: text(&full),
+            ..initial
+        };
+        state.update(&src, &[updated], &[], &mut metrics);
+        assert_eq!(state.selected, 9);
+        assert_eq!(
+            (
+                metrics.detail_scroll,
+                metrics.detail_limit,
+                metrics.measured_width
+            ),
+            (0., 0., 0.)
+        );
+        assert_eq!(
+            updated.preview(&src, &[], false),
+            wide("合成测试内容 最后一句🙂")
+        );
+        assert!(updated.has_text());
+    }
+    #[test]
+    fn chat_reader_reaches_the_last_retained_multiline_row_in_both_layouts() {
+        unsafe extern "C" fn entry(ctx: *mut c_void, i: usize, _: bool) -> Entry {
+            unsafe { *ctx.cast::<Entry>().add(i) }
+        }
+        unsafe extern "C" fn add(_: *mut c_void, _: Rect, _: Kind, _: u64) -> i32 {
+            0
+        }
+        unsafe extern "C" fn icon(_: *mut c_void, _: usize, _: Rect, _: f32) {}
+        unsafe extern "C" fn glow(_: u32) -> *const c_void {
+            std::ptr::null()
+        }
+
+        let title = wide(&"合成测试群名".repeat(12));
+        let short = wide("短消息");
+        let long = wide(&format!("{}\r\n尾行🙂", "最后一条中文".repeat(160)));
+        for channel in [1, 2] {
+            let mut entries: [Entry; DETAIL_ROWS] = std::array::from_fn(|i| Entry {
+                id: (DETAIL_ROWS - i) as u64,
+                channel,
+                title: text(&title),
+                body: text(if i == DETAIL_ROWS - 1 { &long } else { &short }),
+                ..Default::default()
+            });
+            let mut src = feed(&[]);
+            src.count = entries.len();
+            src.ctx = entries.as_mut_ptr().cast();
+            src.read = entry;
+            let mut state = State {
+                selected: DETAIL_ROWS as u64,
+                filter: channel,
+                limits: [DETAIL_ROWS as i32; 3],
+                share: 0.405,
+                ..Default::default()
+            };
+            for w in [440., 760.] {
+                let frame = Frame {
+                    controls: Controls {
+                        ctx: std::ptr::null_mut(),
+                        add,
+                        query: Text::default(),
+                        hover: Hover::default(),
+                        filter: channel,
+                        slide: 0.,
+                        alpha: 1.,
+                        en: false,
+                        searching: false,
+                    },
+                    ctx: std::ptr::null_mut(),
+                    icon,
+                    glow,
+                    now: 0,
+                    midnight: 0,
+                    copied: -1,
+                    w,
+                    h: 330.,
+                    allow_open: true,
+                    allow_delete: true,
+                };
+                let mut metrics = Metrics::default();
+                let mut probe = probe::Probe::default();
+                lens_island_history_draw(probe.canvas(), &src, &mut state, &mut metrics, &frame);
+                assert_eq!(probe.wrapped[0].0, String::from_utf16(&title).unwrap());
+                assert!(metrics.detail_limit > 500.);
+                lens_island_history_view(&mut state, &mut metrics, 3, 20., f32::MAX);
+                probe.wrapped.clear();
+                lens_island_history_draw(probe.canvas(), &src, &mut state, &mut metrics, &frame);
+                assert_eq!(probe.depth, 0);
+                assert_eq!(metrics.detail_scroll, metrics.detail_limit);
+                let (rendered, rect) = probe.wrapped.last().unwrap();
+                assert_eq!(rendered, &String::from_utf16(&long).unwrap());
+                let bottom = rect.y + rect.h;
+                assert!((frame.h - 73. ..=frame.h - 57.).contains(&bottom));
+            }
+        }
+    }
+    #[test]
     fn hidden_bodies_are_neither_groupable_nor_copyable() {
         let conversation = wide("same");
+        let stub = wide("收到一条消息");
+        let generic = wide("微信提醒");
+        let sender = wide("模拟联系人");
+        assert!(!lens_island_has_text(true, text(&generic), text(&stub)));
+        assert!(lens_island_has_text(true, text(&sender), text(&stub)));
         for label in [
             "",
             "Message preview is off",

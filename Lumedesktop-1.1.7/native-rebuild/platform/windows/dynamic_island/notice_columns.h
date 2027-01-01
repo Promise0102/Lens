@@ -22,8 +22,8 @@ constexpr float Width=760.f,Height=330.f,RowStep=50.f;
 constexpr int FirstHit=170;
 inline unsigned Channel(const Entry& e){return e.icon=="wechat"?1:e.icon=="qq"?2:e.icon=="ai"?3:0;}
 inline bool Message(const Entry& e){return Channel(e)!=0;}
-extern "C" bool lens_island_has_text(bool message,island_paint::Text body) noexcept;
-inline bool HasText(const Entry& e){return lens_island_has_text(Message(e),island_paint::View(e.body));}
+extern "C" bool lens_island_has_text(bool message,island_paint::Text title,island_paint::Text body) noexcept;
+inline bool HasText(const Entry& e){return lens_island_has_text(Message(e),island_paint::View(e.title),island_paint::View(e.body));}
 // Use a small cached premultiplied bitmap so the glow is one draw call,
 // including while scrolling or resizing the pane.
 extern "C" void lens_island_inbox_glow(unsigned color,std::uint32_t* pixels) noexcept;
@@ -52,8 +52,9 @@ struct Controls {
 struct Metrics {
     WidgetRect field{};
     float listScroll=0,detailScroll=0,listLimit=0,detailLimit=0,divider=0,measuredWidth=0;
-    std::array<Id,3> measuredIds{};
-    float heights[3]{};
+    static constexpr std::size_t DetailRows=15;
+    std::array<Id,DetailRows> measuredIds{};
+    float heights[DetailRows]{};
 };
 struct Model {
     Id latest=0,selected=0;
@@ -91,7 +92,7 @@ struct Frame {
     float width,height;
     bool allowOpen,allowDelete;
 };
-static_assert(sizeof(Controls)==72&&sizeof(Metrics)==80&&sizeof(Model)==40);
+static_assert(sizeof(Controls)==72&&sizeof(Metrics)==224&&sizeof(Model)==40);
 static_assert(sizeof(Raw)==120&&sizeof(Feed)==64&&sizeof(Frame)==128);
 extern "C" {
 WidgetRect lens_island_filters(island_paint::Canvas,const Controls*,float width,float y,Text clock) noexcept;

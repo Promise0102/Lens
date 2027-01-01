@@ -1,6 +1,6 @@
 //! Newest-first session inbox. Only the persisted reminder projection crosses
 //! the file boundary. Message text, conversation keys and battery notices do not.
-use super::content::{hidden, wide};
+use super::content::{BODY, TITLE, hidden, missing_body, wide};
 use super::{Bytes, Forget, Sources, Text, Value, Writer, borrow, c_void, clipped, json, message};
 use std::collections::VecDeque;
 const LIMIT: usize = 20;
@@ -203,14 +203,24 @@ impl History {
                     .position(|old| old.kind == row.kind && !old.hidden && old.key == row.key)
             {
                 let old = &mut self.rows[i];
-                if old.title == row.title && old.body == row.body {
+                // A late shell-only duplicate must not undo a preview. Explicit
+                // revocation uses redact() and increments the generation above.
+                if old.title == row.title && old.body == row.body
+                    || matches!(row.kind.as_str(), "wechat" | "qq")
+                        && missing_body(&row.title, &row.body)
+                        && !missing_body(&old.title, &old.body)
+                {
                     return Change::default();
                 }
                 let id = old.id;
                 old.title = row.title;
                 old.body = row.body;
-                old.thread = row.thread;
-                old.app = row.app;
+                if !row.thread.is_empty() {
+                    old.thread = row.thread;
+                }
+                if !row.app.is_empty() {
+                    old.app = row.app;
+                }
                 self.rows.make_contiguous()[..=i].rotate_right(1);
                 return Change { id, save: false };
             }
@@ -358,14 +368,14 @@ pub struct Input {
 pub extern "C" fn lens_inbox_prepare(h: &History, input: &Input) -> *mut Prepared {
     let kind = input.kind.string();
     let chat = message(kind);
-    let title = clipped(input.title.view(), if chat { 256 } else { 128 });
+    let title = clipped(input.title.view(), if chat { TITLE } else { 128 });
     if title.is_empty() || source(kind, false).0.is_empty() {
         return std::ptr::null_mut();
     }
     let row = Entry {
         kind: kind.into(),
         title: title.into(),
-        body: clipped(input.body.view(), if chat { 8192 } else { 512 }).into(),
+        body: clipped(input.body.view(), if chat { BODY } else { 512 }).into(),
         task: if chat {
             String::new()
         } else {
@@ -455,6 +465,41 @@ mod tests {
         assert!(h.delete(2, |_| panic!()));
         assert!(h.delete(1, |_| true));
         assert_eq!(h.saved()["entries"], json!([]));
+    }
+    #[test]
+    fn wechat_revisions_keep_text_and_never_persist_the_conversation() {
+        let mut h = History::default();
+        let s = Sources {
+            wechat: true,
+            preview: true,
+            ..Sources::default()
+        };
+        let hint = || {
+            let mut hint = row("wechat", "收到一条消息");
+            hint.row.as_mut().unwrap().title = wide("微信提醒");
+            hint
+        };
+        assert_eq!(h.shown(&mut hint(), s, 1).id, 1);
+        let mut full = row("wechat", "one\ntwo");
+        full.row.as_mut().unwrap().thread.clear();
+        assert_eq!(h.shown(&mut full, s, 2).id, 1);
+        assert_eq!(h.shown(&mut hint(), s, 3).id, 0);
+        assert_eq!(h.rows.len(), 1);
+        assert_eq!(h.rows[0].body, wide("one\ntwo"));
+        assert_eq!(h.rows[0].thread, wide("y"));
+        assert_eq!(h.saved()["entries"], json!([]));
+        let mut other = hint();
+        other.row.as_mut().unwrap().key = vec![8];
+        assert_eq!(h.shown(&mut other, s, 4).id, 2);
+        assert!(lens_inbox_forget(
+            &mut h,
+            Forget {
+                wechat: true,
+                ..Forget::default()
+            }
+        ));
+        assert!(h.rows.iter().all(|row| row.hidden && row.body.is_empty()));
+        assert_eq!(h.shown(&mut row("wechat", "late"), s, 5).id, 0);
     }
     #[test]
     fn mirrors_revisions_and_privacy_epoch() {

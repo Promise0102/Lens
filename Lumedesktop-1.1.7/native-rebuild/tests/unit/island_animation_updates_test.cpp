@@ -152,7 +152,7 @@ void ApplyDuringOpening(IslandWindow& subject, IslandWindow& reference, Inputs& 
           "read reference target height before sending synthetic hover");
     subject.Expand(true);
     ReadyForHover(subject, reference.Handle(), finalClient.bottom);
-    // Hover first: its enter animation is allowed to draw the old snapshot.
+    // Hover first: the next compositor frame must use the latest model.
     SendMessageW(subject.Handle(), WM_MOUSEMOVE, 0, RowPoint(subject.Handle()));
     inputs.Change(revision);
     const auto readsBefore = inputs.reads;
@@ -171,6 +171,30 @@ void ApplyDuringOpening(IslandWindow& subject, IslandWindow& reference, Inputs& 
     Compare(subject, reference, "natural final frame matches latest todo/weather state and hover pixels");
     ClickLatest(subject, inputs);
 }
+void CheckHoverBurst(IslandWindow& subject, HWND reference) {
+    // Only target our own HWND on the fixture desktop. The pointer never
+    // moves and no Windows input or real desktop contents enter this test.
+    const auto hwnd = subject.Handle();
+    const auto row = RowPoint(hwnd);
+    SendMessageW(hwnd, WM_MOUSEMOVE, 0, row);
+    subject.Settle();
+    UpdateWindow(hwnd);
+    const auto before = subject.Frame();
+    const auto blank = MAKELPARAM(Px(hwnd, 4), Px(hwnd, 4));
+    for (int i = 0; i < 255; ++i)
+        SendMessageW(hwnd, WM_MOUSEMOVE, 0, (i & 1) ? row : blank);
+    Check(Equal(before, subject.Frame()), "hover burst does not compose inside WM_MOUSEMOVE");
+    MSG paint{};
+    Check(PeekMessageW(&paint, hwnd, WM_PAINT, WM_PAINT, PM_REMOVE) != FALSE,
+          "latest changed hover target schedules a paint");
+    DispatchMessageW(&paint);
+    Check(!PeekMessageW(&paint, hwnd, WM_PAINT, WM_PAINT, PM_NOREMOVE),
+          "hover burst coalesces to a single paint");
+    Pump(350, hwnd, reference);
+    SendMessageW(hwnd, WM_MOUSEMOVE, 0, row);
+    Pump(350, hwnd, reference);
+    Check(Equal(before, subject.Frame()), "hover returns to the requested row without a periodic refresh");
+}
 void Scenario(IslandShape shape, bool animations) {
     Inputs inputs;
     IslandWindow subject(GetModuleHandleW(nullptr), {}), reference(GetModuleHandleW(nullptr), {});
@@ -178,6 +202,9 @@ void Scenario(IslandShape shape, bool animations) {
     inputs.Bind(reference);
     IslandDisplay display;
     display.autoHide = false;
+    // Expand(false) samples the wall clock even with the tick timer killed.
+    // The animated and settled windows may collapse in different seconds.
+    display.timeFont = IslandTimeFont::None;
     display.hideFullscreen = false;
     display.topmost = true;
     display.shape = shape;
@@ -202,6 +229,7 @@ void Scenario(IslandShape shape, bool animations) {
     reference.Settle();
     Compare(subject, reference, "updates after animation immediately paint the latest content");
     ClickLatest(subject, inputs);
+    CheckHoverBurst(subject, reference.Handle());
 
     subject.Expand(false);
     FinishNaturally(subject.Handle(), reference.Handle());
@@ -220,6 +248,16 @@ void Scenario(IslandShape shape, bool animations) {
     subject.Settle();
     reference.Settle();
     ApplyDuringOpening(subject, reference, inputs, animations, 4);
+    const auto topmost = [&] {
+        return (GetWindowLongPtrW(subject.Handle(), GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+    };
+    Check(topmost(), "hover and reopen preserve the above-applications layer");
+    subject.Expand(false);
+    subject.Settle();
+    display.topmost = false;
+    Check(subject.SetDisplay(display) && !topmost(), "desktop-only mode leaves the topmost band");
+    display.topmost = true;
+    Check(subject.SetDisplay(display) && topmost(), "reenabling above-applications mode restores the band");
     subject.Stop();
     reference.Stop();
 }

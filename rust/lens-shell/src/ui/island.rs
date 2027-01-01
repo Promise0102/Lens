@@ -489,6 +489,18 @@ impl Scene<'_> {
                 }
                 _ if source == "codex" => self.t("已连接", "Connected"),
                 Some("connected" | "listening") => self.t("接收中", "Listening"),
+                Some("attention" | "denied")
+                    if source == "wechat" && p["summaryAvailable"] == true =>
+                {
+                    self.t(
+                        "未读摘要接收中 · 系统通知未授权",
+                        "Unread summaries active · No notification access",
+                    )
+                }
+                Some("attention") if source == "wechat" => self.t(
+                    "等待微信横幅 · 系统通知未授权",
+                    "Waiting for banners · No notification access",
+                ),
                 Some("attention" | "access-required" | "package-required") => {
                     self.t("需要 Windows 通知权限", "Notification access required")
                 }
@@ -512,7 +524,11 @@ impl Scene<'_> {
                 },
             );
         }
-        if p["wechatSummaries"] == true && p["summaryAvailable"] != true {
+        if p["messagesWeChat"] == true
+            && p["messagePreview"] == true
+            && p["wechatSummaries"] == true
+            && p["summaryAvailable"] != true
+        {
             self.note(
                 self.t(
                     "等待微信会话列表，请打开聊天列表后保留或最小化窗口。",

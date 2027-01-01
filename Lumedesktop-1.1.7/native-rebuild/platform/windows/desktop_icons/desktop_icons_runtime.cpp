@@ -44,6 +44,10 @@ extern "C" {
 bool lens_icons_commit(Commit*,const VisibilityHost*,Change,bool);
 bool lens_icons_command(Preferences*,const Preferences*,bool);
 bool lens_icons_raw(const Preferences*,bool,bool,bool,bool);
+// Feed the optional island observer from this existing raw-input sink.
+// Movement, key events and releases never enter the island dispatcher.
+void lens_island_raw_source(HWND,bool) noexcept;
+void lens_island_raw_press(HWND,DWORD) noexcept;
 ULONGLONG lens_icons_wake(ULONGLONG,ULONGLONG,bool,DWORD);
 DWORD lens_icons_wait(ULONGLONG,ULONGLONG,ULONGLONG);
 TargetDiff lens_icons_diff(const Targets*,const Targets*,bool);
@@ -249,6 +253,9 @@ struct DesktopIconsRuntime::Impl {
         Input input;
         input.keyboard=raw.header.dwType==RIM_TYPEKEYBOARD;
         const bool mouse=raw.header.dwType==RIM_TYPEMOUSE;
+        if(mouse && (raw.data.mouse.usButtonFlags &
+             (RI_MOUSE_LEFT_BUTTON_DOWN | RI_MOUSE_RIGHT_BUTTON_DOWN | RI_MOUSE_MIDDLE_BUTTON_DOWN)))
+            lens_island_raw_press(window,static_cast<DWORD>(GetMessageTime()));
         input.leftDown=mouse&&(raw.data.mouse.usButtonFlags&RI_MOUSE_LEFT_BUTTON_DOWN)!=0;
         input.action=mouse&&raw.data.mouse.usButtonFlags!=0;
         if(!lens_icons_raw(&preferences,anyAutoHidden,input.keyboard,mouse,input.leftDown))return;
@@ -356,6 +363,7 @@ struct DesktopIconsRuntime::Impl {
             if (!AcquireInput() || !Rescan()) throw error;
             if (persistEnable && !Save(preferences)) throw DesktopIconsError::Save;
             running = true; Refresh();
+            lens_island_raw_source(window,true);
             ready.set_value(true); signalled = true;
             const HANDLE waits[]{cancel, wake};
             while (!Cancelled()) {
@@ -393,6 +401,8 @@ struct DesktopIconsRuntime::Impl {
             }
         } catch (DesktopIconsError failure) { error = failure; }
         catch (...) { error = DesktopIconsError::Startup; }
+        // Switch observers back before the potentially slow icon restore.
+        if(inputDevices)lens_island_raw_source(window,false);
         ReleaseHooks();
         bool restored = true;
         for (auto& desktop : desktops) if (!Restore(desktop)) {

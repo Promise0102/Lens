@@ -40,7 +40,7 @@ extern "C" {
     Style lens_notice_reminder(unsigned,Bytes);
     bool lens_notice_is_message(Bytes);
     bool lens_notice_active(Sources,Bytes);
-    Transition lens_notice_sync(Sources,const Options*,bool,bool,bool,bool);
+    Transition lens_notice_sync(Sources,const Options*,bool,bool,bool);
     Forget lens_notice_privacy(Sources,const Status*,const Status*,bool);
     void lens_notice_runtime(const Runtime*,Text,island_settings::Writer);
     History* lens_inbox_create();

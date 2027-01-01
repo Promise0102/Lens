@@ -106,7 +106,11 @@ impl Ui {
             return None;
         }
         let mut action = None;
-        for (key, channel) in [("messagesQQ", "qq"), ("messagesAI", "ai")] {
+        for (key, channel) in [
+            ("messagesQQ", "qq"),
+            ("messagesWeChat", "wechat"),
+            ("messagesAI", "ai"),
+        ] {
             if p[key] != true {
                 continue;
             }

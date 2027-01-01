@@ -120,10 +120,9 @@ impl Shared {
         let slot = &mut s.inbox.attention[usize::from(!qq)];
         if events::flash(&mut slot.timer, &mut slot.last, at, &o, qq, allowed, denied) {
             let source = if qq { "qq" } else { "wechat" };
-            s.push(
-                Notice::new(source, format!("{source}:attention:{at}")),
-                Origin::Attention,
-            );
+            let mut item = Notice::new(source, format!("{source}:attention:{at}"));
+            item.pid = pid;
+            s.push(item, Origin::Attention);
         }
     }
     fn flush_attention(&self, generation: u64) {
@@ -152,10 +151,11 @@ impl Shared {
             }
             *due = 0;
             if s.options.selected(app) && unlocked {
-                s.push(
-                    Notice::new(app, format!("{app}:attention:{at}")),
-                    Origin::Attention,
-                )
+                let mut item = Notice::new(app, format!("{app}:attention:{at}"));
+                if app == "wechat" {
+                    item.pid = s.flash_pid;
+                }
+                s.push(item, Origin::Attention)
             }
         }
     }
@@ -165,6 +165,7 @@ struct Summaries {
     windows: desktop::SignedWindows,
     next: u64,
     active: bool,
+    epoch: u64,
 }
 impl Summaries {
     fn clear(&mut self, host: &Shared) {
@@ -187,6 +188,11 @@ impl Summaries {
             self.clear(host);
             return;
         }
+        let epoch = host.lock().epoch;
+        if self.active && self.epoch != epoch {
+            self.clear(host);
+        }
+        self.epoch = epoch;
         {
             let s = host.lock();
             if !s.current(generation) || !s.options.summary() || at < self.next && !s.flash_pending
@@ -201,7 +207,7 @@ impl Summaries {
         }
         let (flash, pid) = {
             let mut s = host.lock();
-            if !s.current(generation) || !s.options.summary() {
+            if !s.current(generation) || !s.options.summary() || s.epoch != epoch {
                 return;
             }
             let flashed = std::mem::take(&mut s.flash_pending);
@@ -218,7 +224,7 @@ impl Summaries {
         let reading = result["reading"] == true;
         let changed = {
             let mut s = host.lock();
-            if !s.current(generation) || !s.options.summary() {
+            if !s.current(generation) || !s.options.summary() || s.epoch != epoch {
                 return;
             }
             let changed = s.summary != reading;

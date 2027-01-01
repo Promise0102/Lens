@@ -9,6 +9,14 @@ namespace lume::platform::windows {
 // fallback and as the setting's source of truth; a second launch from it
 // exits quietly. Every call is best effort and never fails the setting.
 std::wstring StartupTaskName();
+namespace startup_detail {
+// Used only after validating a single interactive logon trigger and executable
+// for the current user. The name of a scheduled task alone conveys no ownership.
+enum class Intent { Refuse, Keep, UpdateLegacy, Remove };
+Intent ExistingTaskIntent(const std::wstring& executable, const std::wstring& path,
+                          const std::wstring& arguments, const std::wstring& directory,
+                          bool enabled, bool requested);
+}
 // Creates or updates the task to run `command` (executable path plus
 // arguments) at this user's sign-in, at normal priority, without a time limit.
 bool EnsureStartupTask(const std::wstring& executable, const std::wstring& arguments);

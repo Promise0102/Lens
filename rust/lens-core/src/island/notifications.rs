@@ -165,7 +165,6 @@ pub extern "C" fn lens_notice_sync(
     o: &Options,
     tasks: bool,
     countdown: bool,
-    remote: bool,
     clear: bool,
 ) -> Transition {
     let s = Sources {
@@ -186,7 +185,7 @@ pub extern "C" fn lens_notice_sync(
         },
         drain: s != old && o.enabled && s.preview == old.preview,
         stop_tasks: !s.tasks || off,
-        wake: o.enabled && (o.listening() || tasks || countdown || remote),
+        wake: o.enabled && (o.listening() || tasks || countdown),
         clear_reminders: o.enabled && clear && s == old,
     }
 }
@@ -221,8 +220,11 @@ pub extern "C" fn lens_notice_privacy(
     Forget {
         qq: s.qq && old.qq_available() && lost(new.qq.string()),
         wechat: s.wechat
-            && old.wechat.string() == "listening"
-            && matches!(new.wechat.string(), "disabled" | "error"),
+            && matches!(
+                old.wechat.string(),
+                "listening" | "attention" | "requesting"
+            )
+            && (lost(new.wechat.string()) || new.wechat.string() == "access-required"),
         ai: s.ai && old.ai.string() == "connected" && lost(new.ai.string()),
     }
 }
@@ -263,7 +265,9 @@ pub extern "C" fn lens_notice_runtime(r: &Runtime, base: Text, out: Writer) {
     };
     let receiving = o.enabled
         && (o.qq && r.status.qq_available()
-            || o.wechat && r.status.wechat.string() == "listening"
+            || o.wechat
+                && (matches!(r.status.wechat.string(), "listening" | "attention")
+                    || o.summary() && r.summary)
             || o.ai && r.status.ai.string() == "connected"
             || ready);
     ui.insert("runtime".into(), runtime);
@@ -322,8 +326,16 @@ pub fn connection(
     };
     let wechat = if !o.wechat {
         ""
-    } else if window || system {
+    } else if requesting {
+        "requesting"
+    } else if denied {
+        "denied"
+    } else if system {
         "listening"
+    } else if window {
+        "attention"
+    } else if apartment {
+        "access-required"
     } else {
         "error"
     };
@@ -382,6 +394,56 @@ mod tests {
         }
     }
     #[test]
+    fn wechat_revocation_forgets_preview_even_before_access_epoch_changes() {
+        let s = Sources {
+            wechat: true,
+            preview: true,
+            summaries: true,
+            ..Default::default()
+        };
+        let status = |state: &'static str| Status {
+            qq: Bytes::new("disabled"),
+            wechat: Bytes::new(state),
+            ai: Bytes::new("disabled"),
+            epoch: 3,
+        };
+        for old in ["listening", "attention", "requesting"] {
+            for next in ["denied", "disabled", "error", "access-required"] {
+                assert!(lens_notice_privacy(s, &status(old), &status(next), false).wechat);
+            }
+        }
+        assert!(!lens_notice_privacy(s, &status("attention"), &status("listening"), false).wechat);
+        assert!(!lens_notice_privacy(s, &status("denied"), &status("denied"), false).wechat);
+        assert!(lens_notice_privacy(s, &status("denied"), &status("denied"), true).wechat);
+    }
+    #[test]
+    fn wechat_only_distinguishes_banner_fallback_and_winrt_permission() {
+        let o = Options {
+            enabled: true,
+            wechat: true,
+            preview: true,
+            ..Default::default()
+        };
+        let status = |allowed: bool, denied, window, requesting| {
+            connection(
+                &o,
+                if allowed { 1 } else { 2 },
+                allowed,
+                denied,
+                false,
+                true,
+                window,
+                requesting,
+            )
+            .wechat
+        };
+        assert_eq!(status(false, false, true, false), "attention");
+        assert_eq!(status(false, false, false, false), "access-required");
+        assert_eq!(status(false, false, true, true), "requesting");
+        assert_eq!(status(false, true, true, false), "denied");
+        assert_eq!(status(true, false, true, false), "listening");
+    }
+    #[test]
     fn task_loss_and_preview_loss_revoke_cached_rows() {
         let o = Options {
             enabled: true,
@@ -391,8 +453,8 @@ mod tests {
             summaries: true,
             ai: true,
         };
-        let old = lens_notice_sync(Sources::default(), &o, true, false, false, false).sources;
-        let change = lens_notice_sync(old, &o, false, false, false, false);
+        let old = lens_notice_sync(Sources::default(), &o, true, false, false).sources;
+        let change = lens_notice_sync(old, &o, false, false, false);
         assert!(change.stop_tasks && change.forget.ai && change.drain);
         let change = lens_notice_sync(
             old,
@@ -401,7 +463,6 @@ mod tests {
                 ..o
             },
             true,
-            false,
             false,
             true,
         );

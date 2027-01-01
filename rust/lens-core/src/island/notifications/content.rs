@@ -168,6 +168,37 @@ pub fn label(app: &[u16], title: &mut Vec<u16>, body: &mut Vec<u16>, space: Spac
         *title = app.to_vec();
     }
 }
+// Match whole UI labels only. Never strip a prefix from user-authored text.
+pub fn wechat_hint(text: &[u16]) -> bool {
+    text.is_empty()
+        || (text.len() <= 32
+            && any(
+                text,
+                &[
+                    "微信",
+                    "微信通知",
+                    "微信提醒",
+                    "微信消息",
+                    "WeChat",
+                    "Weixin",
+                    "WeChat alert",
+                    "收到一条消息",
+                    "收到一条新消息",
+                    "收到了一条消息",
+                    "收到了一条新消息",
+                    "你收到一条消息",
+                    "你收到了一条消息",
+                    "你收到一条新消息",
+                    "你收到了一条新消息",
+                    "你有一条消息",
+                    "你有一条新消息",
+                    "有新消息",
+                    "收到新消息",
+                    "New message",
+                    "You have a new message",
+                ],
+            ))
+}
 pub fn normalize(
     source: &str,
     mut title: Vec<u16>,
@@ -177,8 +208,25 @@ pub fn normalize(
     if source == "ai" {
         return (title, body);
     }
-    if visible(&title) == source || any(&title, &["QQ 通知", "微信通知"]) {
+    if visible(&title) == source
+        || any(&title, &["QQ 通知", "微信通知"])
+        || (source == "wechat" && wechat_hint(&title))
+    {
         title.clear()
+    }
+    if source == "wechat" && title.is_empty() {
+        // Some toasts put the app name, a generic alert and the actual
+        // sender/body in separate text elements.
+        let mut start = 0;
+        while let Some(end) = body[start..].iter().position(|&u| u == 10) {
+            if !wechat_hint(&body[start..start + end]) {
+                break;
+            }
+            start += end + 1;
+        }
+        if start != 0 {
+            body = clean(&body[start..], BODY, space);
+        }
     }
     let colon = |u: &u16| matches!(*u, 58 | 0xff1a);
     if title.is_empty() && !body.is_empty() {
@@ -218,6 +266,9 @@ pub fn normalize(
     (title, body)
 }
 pub fn placeholder(title: &[u16], body: &[u16]) -> bool {
+    if wechat_hint(title) && wechat_hint(body) {
+        return true;
+    }
     (title.is_empty() || !visible(title).is_empty())
         && any(
             body,
@@ -231,6 +282,17 @@ pub fn placeholder(title: &[u16], body: &[u16]) -> bool {
             ],
         )
 }
+pub(crate) fn missing_body(title: &[u16], body: &[u16]) -> bool {
+    body.is_empty()
+        || placeholder(title, body)
+        || [
+            "应用未提供消息正文",
+            "The app did not provide message text.",
+        ]
+        .iter()
+        .any(|s| body.iter().copied().eq(s.encode_utf16()))
+}
+
 pub(super) fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().collect()
 }
@@ -271,7 +333,6 @@ pub extern "C" fn lens_notice_format(
             t = wide("Codex · Input needed")
         }
     }
-    let available = !b.is_empty();
     if t == b
         || any(
             &t,
@@ -301,7 +362,7 @@ pub extern "C" fn lens_notice_format(
         })
     }
     out.put(&t, &b);
-    available
+    !missing_body(&t, &b)
 }
 #[cfg(test)]
 mod tests {
@@ -322,6 +383,20 @@ mod tests {
         assert_eq!(
             normalize("qq", vec![], wide("12: 34"), space),
             (vec![], wide("12: 34"))
+        );
+    }
+    #[test]
+    fn wechat_alert_rows_do_not_hide_the_sender_or_the_payload() {
+        assert!(placeholder(&wide("微信提醒"), &wide("收到一条消息")));
+        assert!(!placeholder(&wide("微信提醒"), &wide("收到一条消息后回复")));
+        assert_eq!(
+            normalize(
+                "wechat",
+                wide("微信提醒"),
+                wide("收到一条消息\n示例群\n第一行\n第二行"),
+                space
+            ),
+            (wide("示例群"), wide("第一行\n第二行"))
         );
     }
     #[test]
