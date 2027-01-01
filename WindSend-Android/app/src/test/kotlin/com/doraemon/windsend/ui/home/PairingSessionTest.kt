@@ -50,6 +50,23 @@ class PairingSessionTest {
     }
 
     @Test
+    fun dismissedDialogRejectsLateResultsAndFurtherRequests() {
+        val session = PairingSession(Dispatchers.Unconfined)
+        val deferred = CompletableDeferred<MatchOutcome>()
+        session.start(null, "late", emptyList()) {
+            try {
+                deferred.await()
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                match
+            }
+        }
+        session.close()
+        session.start(null, "after-close", emptyList()) { error("closed session") }
+        assertEquals(PairingAttempt.Idle, session.attempt)
+        assertEquals("", session.pairedDeviceName)
+    }
+
+    @Test
     fun retryReplacesFailureAndDismissCancelsDiscovery() {
         val session = PairingSession(Dispatchers.Unconfined)
         val failure = IOException("offline")

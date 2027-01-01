@@ -35,6 +35,17 @@ public:
     virtual Error StopCore(bool recoverPreviousProcess) = 0;
     virtual std::uintptr_t ExitSignal() const { return 0; }
 };
+enum class ControllerRequest { Apply, Tick, Maintain, Repair, Shutdown, ShutdownPending };
+struct ControllerState {
+    LoadState loaded = LoadState::Fresh;
+    Mode mode = Mode::Unknown;
+    Error error = Error::None;
+    bool acquired = false, transparencyAcquired = false;
+    bool running = false, initialRecovery = false, startedCore = false;
+    bool initialCoreRecovery = false, hideApplied = false;
+    bool observingAutoHide = false, yieldedAutoHide = false;
+    bool autoHideDemand = false, trayReveal = false, orphansRepaired = false;
+};
 class Controller final {
 public:
     Controller(RecordStore&, std::string path, ITaskbarPort&);
@@ -42,9 +53,9 @@ public:
     // Another Lume surface may require the taskbar to stay
     // hidden. The demand is not persisted; the journal still restores the
     // user's original auto-hide state once neither owner needs it.
-    void SetAutoHideDemand(bool value) { autoHideDemand_ = value; }
-    bool AutoHideDemand() const { return autoHideDemand_; }
-    void SetTrayReveal(bool value) { trayReveal_ = value; }
+    void SetAutoHideDemand(bool value) { state_.autoHideDemand = value; }
+    bool AutoHideDemand() const { return state_.autoHideDemand; }
+    void SetTrayReveal(bool value) { state_.trayReveal = value; }
     bool Tick();
     // Read back/maintain hiding while a transparency failure is paused. Never
     // launches, stops or resets a core, and preserves the transparency error.
@@ -55,30 +66,13 @@ public:
     void RepairOrphans();
     Status Snapshot() const;
     const Record& Journal() const { return record_; }
-    LoadState Loaded() const { return loaded_; }
+    LoadState Loaded() const { return state_.loaded; }
 private:
-    bool Save(Record);
-    bool Acquire(bool transparency);
-    bool RestoreOwned();
-    bool RestoreHiding();
-    bool ApplyHiding(const Preferences&);
-    bool ApplyVisibility(bool fullyHidden);
-    bool Fail(Error);
-    Preferences Effective() const;
+    bool Step(ControllerRequest, Preferences = {});
     RecordStore& store_;
     std::string path_;
     ITaskbarPort& port_;
     Record record_;
-    LoadState loaded_;
-    Mode mode_ = Mode::Unknown;
-    Error error_ = Error::None;
-    bool acquired_ = false, transparencyAcquired_ = false;
-    bool running_ = false, initialRecovery_ = false, startedCore_ = false;
-    bool initialCoreRecovery_ = false;
-    bool hideApplied_ = false;
-    bool observingAutoHide_ = false, yieldedAutoHide_ = false;
-    bool autoHideDemand_ = false;
-    bool trayReveal_ = false;
-    bool orphansRepaired_ = false;
+    ControllerState state_;
 };
 }  // namespace lume::taskbar

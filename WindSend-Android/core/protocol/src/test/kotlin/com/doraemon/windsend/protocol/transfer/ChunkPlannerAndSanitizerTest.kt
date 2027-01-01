@@ -10,6 +10,19 @@ import java.util.concurrent.TimeUnit
 
 class ChunkPlannerAndSanitizerTest {
     @Test
+    fun progressWindowGrowsAndWrapsWhilePreservingTheAnchor() {
+        val throttle = ProgressThrottler(minIntervalMs = 0L, speedWindowMs = 500L)
+        var elapsed = 0L
+        repeat(4_000) { i ->
+            elapsed += if (i < 600) 10L else 1L
+            val snapshot = throttle.recordAndMaybeEmit(
+                msToNanos(elapsed), 3 * elapsed, 40_000L, 0, 1, "test", 1,
+            )
+            if (i >= 2) assertEquals(3_000L, snapshot!!.bytesPerSecond)
+        }
+    }
+
+    @Test
     fun `empty file produces single zero-length chunk`() {
         val chunks = ChunkPlanner.plan(
             fileSize = 0L,

@@ -12,6 +12,7 @@
 #include <utility>
 
 namespace lume::platform::windows {
+namespace notice_policy {struct Seen;}
 struct NotificationReceiverOptions {
     bool enabled = false, qq = false, wechat = false, preview = false;
     // Additional, separately consented source. Never enables accessibility
@@ -59,16 +60,17 @@ QQNotificationChannel SelectQQNotificationChannel(bool enabled, bool packaged,
 class QQNotificationDeduplicator final {
 public:
     static constexpr std::size_t Capacity = 2048;
+    QQNotificationDeduplicator();
+    ~QQNotificationDeduplicator();
+    QQNotificationDeduplicator(const QQNotificationDeduplicator&) = delete;
+    QQNotificationDeduplicator& operator=(const QQNotificationDeduplicator&) = delete;
     void Reset(std::int64_t listeningSince);
     bool CanAccept(std::uint32_t id, std::int64_t creationTime) const;
     bool Accept(std::uint32_t id, std::int64_t creationTime);
     bool CanRefresh(std::uint32_t id,std::int64_t creationTime) const;
     bool AcceptVersion(std::uint32_t id,std::int64_t creationTime,std::size_t fingerprint);
 private:
-    std::int64_t since_ = 0, discardedThrough_ = 0;
-    std::deque<std::pair<std::string, std::int64_t>> order_;
-    std::unordered_set<std::string> seen_;
-    std::unordered_map<std::string,std::size_t> versions_;
+    notice_policy::Seen* seen_;
 };
 
 class IslandNotificationReceiver final {

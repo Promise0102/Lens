@@ -1,15 +1,19 @@
 package com.doraemon.windsend.ui.history
 
+import com.doraemon.windsend.ui.rust.RustUi
+import com.doraemon.windsend.ui.rust.bit
+import com.doraemon.windsend.ui.rust.RustActions
+import com.doraemon.windsend.ui.rust.RustSurface
+import com.doraemon.windsend.ui.rust.RustBox
+import com.doraemon.windsend.ui.rust.RustColumn
+import com.doraemon.windsend.ui.rust.RustRow
+import com.doraemon.windsend.ui.rust.UiAction
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
+import com.doraemon.windsend.ui.rust.Chrome
+import com.doraemon.windsend.ui.rust.rustChrome
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.IntrinsicSize
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -18,6 +22,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import com.doraemon.windsend.ui.rust.RustFling
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -26,26 +31,16 @@ import androidx.compose.foundation.text.contextmenu.data.TextContextMenuKeys
 import androidx.compose.foundation.text.contextmenu.modifier.appendTextContextMenuComponents
 import androidx.compose.foundation.text.contextmenu.modifier.filterTextContextMenuComponents
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material.icons.outlined.Share
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
+import com.doraemon.windsend.ui.rust.rustScroll
+import com.doraemon.windsend.ui.rust.RustAssistChip
+import com.doraemon.windsend.ui.rust.RustRing
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import com.doraemon.windsend.ui.rust.RustDivider
+import com.doraemon.windsend.ui.rust.RustIcon
+import com.doraemon.windsend.ui.rust.RustIconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
+import com.doraemon.windsend.ui.rust.RustModalBottomSheet
+import com.doraemon.windsend.ui.rust.RustText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -60,7 +55,6 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -99,7 +93,6 @@ internal fun HistoryDetailSheet(
     onDismiss: () -> Unit,
 ) {
     val resources = LocalResources.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     // Null means loading only. Reset synchronously when a notification replaces the open entry.
     var textContent by remember(entry.id) { mutableStateOf<HistoryTextContent?>(entry.cachedFullText) }
     LaunchedEffect(entry.id) {
@@ -109,33 +102,33 @@ internal fun HistoryDetailSheet(
     }
     val actionPlan = HistoryActionPolicy.detailActionPlan(entry, textContent)
 
-    ModalBottomSheet(
+    RustModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
+        skipPartiallyExpanded = true,
     ) {
-        Column(
+        RustColumn(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding(),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Column(
+            RustColumn(
                 modifier = Modifier
                     .centeredMaxContentWidth()
-                    .verticalScroll(rememberScrollState())
+                    .rustScroll(rememberScrollState())
                     .padding(horizontal = 20.dp)
                     .padding(bottom = 20.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Row(
+                RustRow(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    val typeIconRes = when (entry.contentType) {
-                        HistoryContentType.TEXT -> R.drawable.ic_description
-                        HistoryContentType.FILE -> R.drawable.ic_file_present
-                        HistoryContentType.IMAGE -> R.drawable.ic_image
-                        HistoryContentType.BATCH -> R.drawable.ic_folder
+                    val typeGlyph = when (entry.contentType) {
+                        HistoryContentType.TEXT -> "description"
+                        HistoryContentType.FILE -> "file_present"
+                        HistoryContentType.IMAGE -> "image"
+                        HistoryContentType.BATCH -> "folder"
                     }
                     val typeLabelRes = when (entry.contentType) {
                         HistoryContentType.TEXT -> R.string.history_type_text
@@ -143,38 +136,36 @@ internal fun HistoryDetailSheet(
                         HistoryContentType.IMAGE -> R.string.history_type_image
                         HistoryContentType.BATCH -> R.string.history_type_batch
                     }
-                    Box(
+                    RustBox(
                         modifier = Modifier
                             .size(44.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(MaterialTheme.colorScheme.primaryContainer),
+                            .rustChrome(Chrome.Page, fill = MaterialTheme.colorScheme.primaryContainer),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
-                            painter = painterResource(typeIconRes),
+                        RustIcon(
+                            glyph = typeGlyph,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.onPrimaryContainer,
                             modifier = Modifier.size(22.dp),
                         )
                     }
                     Spacer(modifier = Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
+                    RustColumn(modifier = Modifier.weight(1f)) {
+                        RustText(
                             text = stringResource(typeLabelRes),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
                         )
-                        Text(
+                        RustText(
                             text = formatHistoryFullTimestamp(resources, entry.createdAtEpochMs),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    IconButton(onClick = onTogglePin) {
-                        Icon(
-                            painter = painterResource(
-                                if (entry.isPinned) R.drawable.ic_push_pin else R.drawable.ic_push_pin_outlined,
-                            ),
+                    RustIconButton(onClick = onTogglePin) {
+                        RustIcon(
+                            glyph = if (entry.isPinned) "push_pin" else "push_pin_outlined",
                             contentDescription = stringResource(
                                 if (entry.isPinned) R.string.history_action_unpin else R.string.history_action_pin,
                             ),
@@ -185,77 +176,63 @@ internal fun HistoryDetailSheet(
                             },
                         )
                     }
-                    IconButton(onClick = onDismiss) {
-                        Icon(
-                            imageVector = Icons.Outlined.Close,
+                    RustIconButton(onClick = onDismiss) {
+                        RustIcon(
+                            glyph = "close",
                             contentDescription = stringResource(R.string.common_close),
                         )
                     }
                 }
 
-                Surface(
+                RustSurface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
+                    radius = 12.dp,
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                     border = BorderStroke(
                         width = 1.dp,
                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
                     ),
                 ) {
-                    Column(
+                    RustColumn(
                         modifier = Modifier.padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        val isOutgoing = entry.direction == HistoryDirection.OUTGOING
-                        DetailMetaLine(
-                            iconRes = if (isOutgoing) R.drawable.ic_arrow_upward else R.drawable.ic_arrow_downward,
-                            label = stringResource(
-                                if (isOutgoing) R.string.history_detail_sent_to else R.string.history_detail_received_from,
-                            ),
-                            value = peerDisplayName,
-                        )
-                        val sizeDisplay = if (entry.contentType == HistoryContentType.TEXT && entry.textCharCount != null) {
-                            val formattedChars = remember(entry.textCharCount) {
-                                NumberFormat.getIntegerInstance().format(entry.textCharCount)
-                            }
-                            "${TransferFormatting.formatBytes(entry.dataSizeBytes)} · ${
-                                pluralStringResource(R.plurals.history_char_count, entry.textCharCount, formattedChars)
-                            }"
-                        } else {
-                            TransferFormatting.formatBytes(entry.dataSizeBytes)
-                        }
-                        DetailMetaLine(
-                            iconRes = R.drawable.ic_storage,
-                            label = stringResource(R.string.history_detail_size),
-                            value = sizeDisplay,
-                        )
+                        val count = entry.textCharCount
                         val opId = entry.diagnosticOpId
-                        if (!opId.isNullOrBlank() && onOpenDiagnostics != null) {
-                            AssistChip(
-                                onClick = { onOpenDiagnostics(opId) },
-                                leadingIcon = {
-                                    Icon(
-                                        painter = painterResource(R.drawable.ic_bug_report),
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                },
-                                label = { Text(stringResource(R.string.history_detail_trace_op, opId)) },
+                        val metadata = RustUi.page(33, intArrayOf(
+                            (entry.direction == HistoryDirection.OUTGOING).bit(), (entry.contentType == HistoryContentType.TEXT).bit(),
+                            (count != null).bit(), (!opId.isNullOrBlank() && onOpenDiagnostics != null).bit(),
+                        ))
+                        for (row in metadata) when (row) {
+                            0 -> DetailMetaLine("arrow_upward", stringResource(R.string.history_detail_sent_to), peerDisplayName)
+                            1 -> DetailMetaLine("arrow_downward", stringResource(R.string.history_detail_received_from), peerDisplayName)
+                            2, 3 -> {
+                                val size = TransferFormatting.formatBytes(entry.dataSizeBytes)
+                                val value = if (row == 2 && count != null) {
+                                    val chars = remember(count) { NumberFormat.getIntegerInstance().format(count) }
+                                    size + " · " + pluralStringResource(R.plurals.history_char_count, count, chars)
+                                } else size
+                                DetailMetaLine("storage", stringResource(R.string.history_detail_size), value)
+                            }
+                            4 -> RustAssistChip(
+                                onClick = { onOpenDiagnostics?.invoke(checkNotNull(opId)) },
+                                leadingIcon = { RustIcon("bug_report", null, Modifier.size(16.dp)) },
+                                label = { RustText(stringResource(R.string.history_detail_trace_op, checkNotNull(opId))) },
                             )
                         }
                     }
                 }
 
-                Surface(
+                RustSurface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
+                    radius = 14.dp,
                     color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.55f),
                 ) {
-                    Column(
+                    RustColumn(
                         modifier = Modifier.padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Text(
+                        RustText(
                             text = stringResource(R.string.history_detail_content),
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -288,173 +265,68 @@ internal fun HistoryDetailSheet(
                     modifier = Modifier.align(Alignment.CenterHorizontally),
                 )
 
-                actionPlan.primaryAction?.let { primary ->
-                    DetailContentActions(
-                        primary = primary,
-                        supportsShare = actionPlan.supportsShare,
-                        onPrimary = {
-                            when (primary) {
-                                is HistoryDetailPrimaryAction.CopyText -> onCopyDisplayedText(primary.content)
-                                HistoryDetailPrimaryAction.ResendToDevice -> onResend()
-                                else -> onPrimaryAction()
-                            }
-                        },
-                        onShare = onShare,
-                    )
-                }
-
                 val downloadCopy = actionPlan.downloadCopy
-                if (downloadCopy != null && actionPlan.showSeparateResendButton) {
-                    // Let Copy size to its short label so Send to device fits on 360dp screens,
-                    // while still wrapping cleanly under large accessibility font scales.
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        OutlinedButton(
-                            onClick = { onCopyDownload(downloadCopy) },
-                            contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
-                        ) {
-                            Icon(painterResource(R.drawable.ic_content_copy), null, Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(stringResource(R.string.history_action_copy))
-                        }
-                        OutlinedButton(
-                            onClick = onResend,
-                            modifier = Modifier.weight(1f).width(IntrinsicSize.Max),
-                            contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
-                        ) {
-                            Icon(painterResource(R.drawable.ic_send), null, Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(stringResource(R.string.history_action_resend))
-                        }
-                    }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        DetailDeleteButton(onDelete)
-                    }
-                } else {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (downloadCopy != null) {
-                            OutlinedButton(
-                                onClick = { onCopyDownload(downloadCopy) },
-                                modifier = Modifier.weight(1f),
-                                contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
-                            ) {
-                                Icon(painterResource(R.drawable.ic_content_copy), null, Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(stringResource(R.string.history_action_copy), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val primary = actionPlan.primaryAction
+                key(entry.id) {
+                    RustActions(actionPlan.buttons.map { button ->
+                        when (button) {
+                            DetailButton.Primary -> UiAction("filled", stringResource(detailLabel(checkNotNull(primary)))) {
+                                when (primary) {
+                                    is HistoryDetailPrimaryAction.CopyText -> onCopyDisplayedText(primary.content)
+                                    HistoryDetailPrimaryAction.ResendToDevice -> onResend()
+                                    else -> onPrimaryAction()
+                                }
                             }
-                        } else if (actionPlan.showSeparateResendButton) {
-                            OutlinedButton(
-                                onClick = onResend,
-                                modifier = Modifier.weight(1f),
-                                contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
-                            ) {
-                                Icon(painterResource(R.drawable.ic_send), null, Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(stringResource(R.string.history_action_resend), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            DetailButton.Share -> UiAction("outline", stringResource(R.string.history_action_share), tap = onShare)
+                            DetailButton.Copy -> UiAction("outline", stringResource(R.string.history_action_copy)) {
+                                onCopyDownload(checkNotNull(downloadCopy))
                             }
+                            DetailButton.Resend -> UiAction("outline", stringResource(R.string.history_action_resend), tap = onResend)
+                            DetailButton.Delete -> UiAction("delete", stringResource(R.string.history_action_delete), tap = onDelete)
                         }
-                        DetailDeleteButton(onDelete)
-                    }
+                    })
                 }
             }
         }
     }
 }
 
-@Composable
-private fun DetailDeleteButton(onDelete: () -> Unit) {
-    TextButton(onClick = onDelete) {
-        Icon(
-            imageVector = Icons.Outlined.Delete,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.error,
-            modifier = Modifier.size(18.dp),
-        )
-        Spacer(modifier = Modifier.width(4.dp))
-        Text(
-            text = stringResource(R.string.history_action_delete),
-            color = MaterialTheme.colorScheme.error,
-        )
-    }
-}
-
-@Composable
-private fun DetailContentActions(
-    primary: HistoryDetailPrimaryAction,
-    supportsShare: Boolean,
-    onPrimary: () -> Unit,
-    onShare: () -> Unit,
-) {
-    val (label, icon) = when (primary) {
-        is HistoryDetailPrimaryAction.CopyText -> {
-            val copyLabel = when (primary.content) {
-                is HistoryTextContent.Complete -> R.string.history_action_copy
-                is HistoryTextContent.Partial -> R.string.history_action_copy_partial
-            }
-            copyLabel to R.drawable.ic_content_copy
-        }
-        HistoryDetailPrimaryAction.PreviewImage -> R.string.history_action_preview to R.drawable.ic_image
-        HistoryDetailPrimaryAction.OpenFile -> R.string.history_action_open to R.drawable.ic_open_in_new
-        HistoryDetailPrimaryAction.OpenSavedFolder -> R.string.history_action_open_folder to R.drawable.ic_folder
-        HistoryDetailPrimaryAction.ResendToDevice -> R.string.history_action_resend to R.drawable.ic_send
-    }
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Button(
-            onClick = onPrimary,
-            modifier = Modifier.weight(1f),
-            contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
-        ) {
-            Icon(painter = painterResource(icon), contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(stringResource(label), maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        if (supportsShare) {
-            OutlinedButton(
-                onClick = onShare,
-                modifier = Modifier.weight(1f),
-                contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
-            ) {
-                Icon(imageVector = Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(stringResource(R.string.history_action_share), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
+private fun detailLabel(primary: HistoryDetailPrimaryAction) = when (primary) {
+    is HistoryDetailPrimaryAction.CopyText -> {
+        when (primary.content) {
+            is HistoryTextContent.Complete -> R.string.history_action_copy
+            is HistoryTextContent.Partial -> R.string.history_action_copy_partial
         }
     }
+    HistoryDetailPrimaryAction.PreviewImage -> R.string.history_action_preview
+    HistoryDetailPrimaryAction.OpenFile -> R.string.history_action_open
+    HistoryDetailPrimaryAction.OpenSavedFolder -> R.string.history_action_open_folder
+    HistoryDetailPrimaryAction.ResendToDevice -> R.string.history_action_resend
 }
 
 @Composable
 private fun DetailMetaLine(
-    iconRes: Int,
+    glyph: String,
     label: String,
     value: String,
 ) {
-    Row(
+    RustRow(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(
-            painter = painterResource(iconRes),
+        RustIcon(
+            glyph = glyph,
             contentDescription = null,
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.size(16.dp),
         )
         Spacer(modifier = Modifier.width(8.dp))
-        Text(
+        RustText(
             text = "$label: ",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Text(
+        RustText(
             text = value,
             style = MaterialTheme.typography.bodySmall,
             fontWeight = FontWeight.Medium,
@@ -472,12 +344,12 @@ private fun DetailTextBody(
 ) {
     val viewport = Modifier.fillMaxWidth().heightIn(max = 260.dp)
     if (content == null) {
-        Row(
+        RustRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-            Text(
+            RustRing(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+            RustText(
                 text = stringResource(R.string.history_detail_loading),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -485,16 +357,16 @@ private fun DetailTextBody(
         }
         // While loading, a selectable preview would make Select all silently copy a prefix.
         if (preview != null) {
-            Box(modifier = viewport.verticalScroll(rememberScrollState())) { TextBlock(preview) }
+            RustBox(modifier = viewport.rustScroll(rememberScrollState())) { TextBlock(preview) }
         }
         return
     }
     if (content !is HistoryTextContent.Readable) {
-        Text(stringResource(R.string.history_text_unavailable), color = MaterialTheme.colorScheme.error)
+        RustText(stringResource(R.string.history_text_unavailable), color = MaterialTheme.colorScheme.error)
         return
     }
     if (content is HistoryTextContent.Partial) {
-        Text(
+        RustText(
             text = stringResource(R.string.history_text_partial_detail),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.error,
@@ -502,14 +374,14 @@ private fun DetailTextBody(
     }
     val blocks = remember(content.text) { HistoryTextBlocks(content.text) }
     if (blocks.count == 1) {
-        Box(modifier = viewport.verticalScroll(rememberScrollState())) {
+        RustBox(modifier = viewport.rustScroll(rememberScrollState())) {
             SelectionContainer { TextBlock(content.text) }
         }
         return
     }
 
     SelectionContainer(modifier = Modifier.withHistoryCopyAction(content, onCopyDisplayedText)) {
-        LazyColumn(modifier = viewport) {
+        LazyColumn(flingBehavior = RustFling, modifier = viewport) {
             items(blocks.count) { index ->
                 TextBlock(remember(blocks, index) { blocks[index] })
             }
@@ -544,7 +416,8 @@ private object CopyDisplayedTextKey
 
 @Composable
 private fun TextBlock(text: String) {
-    Text(
+    RustText(
+        selectable = true,
         text = text,
         style = MaterialTheme.typography.bodySmall,
         fontFamily = FontFamily.Monospace,
@@ -578,13 +451,13 @@ private fun DetailImageBody(
         }
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Box(
+    RustColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        RustBox(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(180.dp)
                 .clip(RoundedCornerShape(10.dp))
-                .background(MaterialTheme.colorScheme.surface)
+                .rustChrome(Chrome.Page, fill = MaterialTheme.colorScheme.surface)
                 .clickable(enabled = uriString != null, onClick = onPreview),
             contentAlignment = Alignment.Center,
         ) {
@@ -597,8 +470,8 @@ private fun DetailImageBody(
                     modifier = Modifier.fillMaxWidth(),
                 )
             } else {
-                Icon(
-                    painter = painterResource(R.drawable.ic_image),
+                RustIcon(
+                    glyph = "image",
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(40.dp),
@@ -606,12 +479,12 @@ private fun DetailImageBody(
             }
         }
         if (file != null) {
-            Row(
+            RustRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
+                RustText(
                     text = file.name,
                     style = MaterialTheme.typography.bodyMedium,
                     maxLines = 2,
@@ -619,14 +492,14 @@ private fun DetailImageBody(
                     modifier = Modifier.weight(1f),
                 )
                 Spacer(modifier = Modifier.width(8.dp))
-                Text(
+                RustText(
                     text = TransferFormatting.formatBytes(file.sizeBytes),
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             if (file.uriAccess != HistoryUriAccess.PERSISTENT) {
-                Text(
+                RustText(
                     text = stringResource(R.string.history_source_expired_badge),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -642,18 +515,18 @@ private fun DetailFilesBody(
     onOpenFileItem: (HistoryFileItem) -> Unit,
 ) {
     val payload = entry.filesPayload
-    Column(
+    RustColumn(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(max = 260.dp)
-            .verticalScroll(rememberScrollState()),
+            .rustScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         payload.items.forEachIndexed { index, fileItem ->
             if (index > 0) {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                RustDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
             }
-            Row(
+            RustRow(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(8.dp))
@@ -661,15 +534,15 @@ private fun DetailFilesBody(
                     .padding(vertical = 6.dp, horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(
-                    painter = painterResource(fileIconRes(fileItem)),
+                RustIcon(
+                    glyph = fileGlyph(fileItem),
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(20.dp),
                 )
                 Spacer(modifier = Modifier.width(10.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
+                RustColumn(modifier = Modifier.weight(1f)) {
+                    RustText(
                         text = fileItem.relativePath,
                         style = MaterialTheme.typography.bodySmall,
                         maxLines = 2,
@@ -688,7 +561,7 @@ private fun DetailFilesBody(
                             append(stringResource(R.string.history_source_expired_badge))
                         }
                     }
-                    Text(
+                    RustText(
                         text = metaText,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -697,7 +570,7 @@ private fun DetailFilesBody(
             }
         }
         if (payload.omittedItemCount > 0) {
-            Text(
+            RustText(
                 text = pluralStringResource(
                     R.plurals.history_omitted_items_notice,
                     payload.omittedItemCount,

@@ -1,8 +1,8 @@
 #pragma once
 #include "platform/windows/organizer/organizer_view.h"
 #include <string_view>
-#include <unordered_map>
-#include <unordered_set>
+#include <memory>
+#include "core/organizer/organizer_ffi.h"
 
 namespace lume::platform::windows {
 struct OrganizerPoint { float x=0,y=0; };
@@ -22,29 +22,25 @@ struct OrganizerMotionFrame {
     float feedback=0;
     std::optional<WidgetRect> marquee;
 };
+namespace organizer_native {
+struct Motion;
+extern "C" void lens_organizer_motion_free(Motion*) noexcept;
+}
 class OrganizerMotion {
 public:
     // 所有坐标均为 DIP；pointer/offset 直接决定主拖动项左上角，不经过弹簧。
     const OrganizerMotionFrame& Update(const organizer::Collection&,const OrganizerLayout&,
         const std::optional<OrganizerPoint>& pointer,const std::vector<std::string>& dragged,
         std::string_view primary,OrganizerPoint offset,float dt,bool reducedMotion,
-        bool external=false,std::size_t externalCount=0);
+        bool external=false,std::size_t externalCount=0,std::optional<WidgetRect> marquee={});
     // 仅未收敛的弹簧需要定时器；静止悬停、拖动和外部提示均会停止。
     bool Active()const;
     void Reset();
 private:
-    struct Spring { float value=0,velocity=0; };
-    struct ItemMotion {
-        Spring x,y,width,height,scale{1,0},lift;
-        bool dragging=false,floating=false;
-    };
-    static bool Step(Spring&,float target,float dt,bool reducedMotion,float epsilon);
-    std::unordered_map<std::string,ItemMotion> items_;
-    std::unordered_set<std::string> knownIds_;
-    std::string collectionId_;
-    std::optional<OrganizerPoint> externalPointer_;
+    std::unique_ptr<organizer_native::Motion,decltype(&organizer_native::lens_organizer_motion_free)>
+        motion_{nullptr,organizer_native::lens_organizer_motion_free};
+    std::vector<organizer::ffi::Text> ids_,held_;
     OrganizerMotionFrame frame_;
-    Spring feedback_;
     bool active_=false;
 };
 }

@@ -23,6 +23,7 @@
 /LumaDrop/config.yaml
 
 # Build, packaging and test outputs. Keep verified vendor payloads.
+/rust/target/
 /toolchain/
 /export-*/
 /release*/

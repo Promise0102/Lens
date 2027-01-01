@@ -9,7 +9,7 @@
 #include "platform/windows/widget_ui/LumeWidgetMenu.h"
 #include "platform/windows/widget_ui/LumeWidgetColorPicker.h"
 #include "platform/windows/widget_ui/resource.h"
-#include "vendor/nlohmann/json.hpp"
+#include "core/widget/widget_bridge.h"
 #include <atomic>
 #include <utility>
 namespace lume::shell {
@@ -18,37 +18,24 @@ namespace {
 // The strip every rectangular widget starts with (weather, almanac, music).
 // The minimum stays small enough for saved square and strip layouts.
 constexpr widget::Limits Limits{400,190,kPerformanceMinimumSquare,152,720,720};
-// Give a new shape enough room without changing restored or edited bounds.
+using namespace widget::bridge;
+extern "C" void lens_performance_unify(widget::Preferences*);
+extern "C" void lens_performance_load(const Files*,Str,PerformanceLook*);
+extern "C" bool lens_performance_save(const Files*,Str,const PerformanceLook*);
+extern "C" void lens_performance_extra(const PerformanceLook*,widget_paint::Writer);
+extern "C" int lens_performance_style(ui::PageCommand);
 widget::Preferences Fitted(widget::Preferences value,int style){
-    if(PerformanceIsSquare(style)){value.width=kPerformanceSquare;value.height=kPerformanceSquare;}
-    else if(value.width<Limits.defaultWidth){value.width=Limits.defaultWidth;value.height=Limits.defaultHeight;}
-    return value;
+    return widget_session::Fit(value,Limits,PerformanceIsSquare(style));
 }
-// Preserve the result of the 1.1.5 migration for the older default size.
 widget::LoadedPreferences Unified(widget::LoadedPreferences loaded){
-    if(loaded.value.width==340&&loaded.value.height==216){loaded.value.width=320;loaded.value.height=152;}
-    return loaded;
+    lens_performance_unify(&loaded.value);return loaded;
 }
-// The style and its colour live beside the window preferences, in their own
-// small file: the shared widget format has no room for them.
 PerformanceLook LoadLook(settings::IFileStore& files,const std::string& path){
-    PerformanceLook look;std::string text;
-    if(path.empty()||!files.ReadBounded(path,4096,text))return look;
-    const auto json=nlohmann::json::parse(text,nullptr,false);
-    if(!json.is_object())return look;
-    const auto number=[&](const char* key,int low,int high,int& out){
-        const auto found=json.find(key);
-        if(found!=json.end()&&found->is_number_integer()&&*found>=low&&*found<=high)out=found->get<int>();
-    };
-    number("style",1,kPerformanceStyles,look.style);number("color",0,0xffffff,look.color);number("alpha",0,255,look.alpha);
-    return look;
+    PerformanceLook look;const auto io=Port(files);
+    lens_performance_load(&io,Text(path),&look);return look;
 }
 bool SaveLook(settings::IFileStore& files,const std::string& path,const PerformanceLook& look){
-    if(path.empty())return true;
-    const nlohmann::json json{{"version",1},{"style",look.style},{"color",look.color},{"alpha",look.alpha}};
-    const auto pending=path+".tmp";
-    if(files.Write(pending,json.dump())&&files.Rename(pending,path))return true;
-    files.Remove(pending);return false;
+    const auto io=Port(files);return lens_performance_save(&io,Text(path),&look);
 }
 }
 struct PerformanceSession::Impl{
@@ -77,9 +64,9 @@ struct PerformanceSession::Impl{
     }
     ~Impl(){Shutdown();}
     std::wstring State(bool applied=false,bool saved=false)const{
-        auto json=widget_session::StateJson({"performance",prefs.enabled,Running(),prefs.locked,prefs.transparent?"none":prefs.acrylic?"acrylic":prefs.frosted?"frosted-glass":"liquid-glass",window.MaterialState(),loaded.state,error,prefs.width,prefs.height,applied,saved});
-        json.pop_back();
-        return json+L",\"style\":\""+std::to_wstring(look.style)+L"\",\"color\":\""+widget_session::ColorText(look.color)+L"\"}";
+        std::wstring extra;lens_performance_extra(&look,widget_paint::To(&extra));
+        return widget_session::StateJson({"performance",prefs.enabled,Running(),prefs.locked,widget_session::Material(prefs),
+            window.MaterialState(),loaded.state,error,prefs.width,prefs.height,applied,saved},extra);
     }
     // A look that cannot be saved is not shown either, so what is on screen
     // is what the next start brings.
@@ -118,38 +105,15 @@ struct PerformanceSession::Impl{
     }
     bool Apply(widget::Preferences next){
         if(stopped||applying)return false;
-        applying=true;const auto previous=prefs;
-        if(!Runtime(next)){const bool layer=window.PlacementFailed();Runtime(previous);error=layer?L"layer":L"runtime";applying=false;return false;}
-        if(next.enabled){const auto bounds=widget::Clamped(window.PreferredBounds(),Limits);next.x=bounds.x;next.y=bounds.y;next.placed=bounds.placed;next.width=bounds.width;next.height=bounds.height;}
-        if(!store.Save(path,next)){
-            const bool rollback=Runtime(previous);error=rollback?L"save":L"rollback";applying=false;return false;
-        }
-        prefs=next;loaded.state=widget::LoadState::Loaded;error.clear();applying=false;return true;
+        return widget_session::Apply(window,prefs,next,Limits,loaded.state,applying,error,false,
+            [this](const auto& p,bool){return Runtime(p);},[this](const auto& p){return store.Save(path,p);});
     }
     std::optional<std::wstring> HandlePage(ui::PageCommand command){
         if(stopped||applying)return {};
         if(command==ui::PageCommand::Ready)return State();
-        if(command==ui::PageCommand::PerformanceStyle1||command==ui::PageCommand::PerformanceStyle2||command==ui::PageCommand::PerformanceStyle3){
-            const bool saved=ApplyStyle(command==ui::PageCommand::PerformanceStyle1?1:command==ui::PageCommand::PerformanceStyle2?2:3);
-            return State(true,saved);
-        }
-        if(command>=ui::PageCommand::PerformanceScaleFirst&&command<=ui::PageCommand::PerformanceScaleLast){
-            const int percent=widget::MinScalePercent+static_cast<int>(command)-static_cast<int>(ui::PageCommand::PerformanceScaleFirst);
-            const int defaultWidth=PerformanceIsSquare(look.style)?190:Limits.defaultWidth;
-            const auto next=widget::Scaled(prefs,percent,defaultWidth,Limits);
-            const bool saved=Apply(next);return State(true,saved);
-        }
+        if(const auto style=lens_performance_style(command))return State(true,ApplyStyle(style));
         auto next=prefs;
-        switch(command){
-            case ui::PageCommand::PerformanceEnable:next.enabled=true;break;
-            case ui::PageCommand::PerformanceDisable:next.enabled=false;break;
-            case ui::PageCommand::PerformanceLiquidGlass:next.acrylic=false;next.frosted=false;next.transparent=false;break;
-            case ui::PageCommand::PerformanceFrostedGlass:next.acrylic=false;next.frosted=true;next.transparent=false;break;
-            case ui::PageCommand::PerformanceAcrylic:next.acrylic=true;next.frosted=false;next.transparent=false;break;
-            case ui::PageCommand::PerformanceMaterialNone:next.acrylic=false;next.frosted=false;next.transparent=true;break;
-            case ui::PageCommand::PerformanceReset:next=Fitted(widget::Defaults(Limits),look.style);next.enabled=prefs.enabled;break;
-            default:return {};
-        }
+        if(!widget_session::Page("performance",command,next,Limits,PerformanceIsSquare(look.style)))return {};
         // Restore defaults keeps the style in use and puts its colour back.
         bool saved=Apply(next);
         if(command==ui::PageCommand::PerformanceReset){auto plain=PerformanceLook{};plain.style=look.style;saved=ApplyLook(plain)&&saved;}
@@ -159,10 +123,8 @@ struct PerformanceSession::Impl{
         if(stopped||applying)return;
         if(action==WidgetAction::Create){if(const auto another=create)another();return;}
         const auto request=materialSelection;
-        if(request&&(action==WidgetAction::Liquid||action==WidgetAction::Frosted||action==WidgetAction::Transparent||action==WidgetAction::Acrylic)){
-            request(action==WidgetAction::Transparent?ui::PageCommand::PerformanceMaterialNone:
-                action==WidgetAction::Liquid?ui::PageCommand::PerformanceLiquidGlass:action==WidgetAction::Acrylic?ui::PageCommand::PerformanceAcrylic:ui::PageCommand::PerformanceFrostedGlass,window.Handle());return;
-        }
+        const auto material=widget_session::Selection("performance",action);
+        if(request&&material!=ui::PageCommand::Invalid){request(material,window.Handle());return;}
         if(action==WidgetAction::Settings){if(openSettings)openSettings();return;}
         const auto next=widget_session::ActionPreferences(action,prefs,bounds,Limits,false);
         if(!next)return;

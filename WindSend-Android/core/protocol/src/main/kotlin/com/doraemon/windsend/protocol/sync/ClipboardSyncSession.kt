@@ -8,6 +8,7 @@ import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.diagnostics.SystemDiagnosticClock
 import com.doraemon.windsend.protocol.ProtocolException
+import com.doraemon.windsend.protocol.RustProtocol
 import com.doraemon.windsend.protocol.transfer.ConnectionMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -28,7 +29,6 @@ import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
-import kotlin.math.roundToLong
 import kotlin.random.Random
 
 enum class ClipboardSyncStatus {
@@ -88,7 +88,7 @@ data class InboundSyncEvent(
 )
 
 /**
- * Pure-JVM `subscribeClipboard` v1 session coordinator managing handshake negotiation, bounded
+ * JVM/Rust `subscribeClipboard` v1 session coordinator managing handshake negotiation, bounded
  * outbound replay, `start`/`resume` token rotation, reconnect backoff, and correlated
  * `sessionId`/`opId` diagnostics. Delegates steady-state frame I/O to [SyncAttachLoop].
  */
@@ -120,7 +120,22 @@ class ClipboardSyncSession(
     @Volatile private var resumeToken: String? = null
     @Volatile private var negotiatedCapabilities: SyncCapabilities? = null
     private val maxInboundEventId = AtomicLong(0L)
-    private val attachEpoch = AtomicLong(0L)
+    private val transitionLock = Any()
+
+    private enum class Event { DIAL, CONNECTED, ACCEPTED, RETRY, FATAL, STOP, JOINED }
+
+    // Serialize only the status change and its JVM publication. Never hold this
+    // monitor across transport I/O, a coroutine suspension or a user callback.
+    private inline fun transition(
+        event: Event,
+        resume: Boolean = false,
+        publish: (ClipboardSyncStatus, Boolean) -> Unit,
+    ): Boolean = synchronized(transitionLock) {
+        val decision = RustProtocol.sessionStep(_state.value.status.ordinal, event.ordinal, resume)
+        if (decision < 0) return@synchronized false
+        publish(ClipboardSyncStatus.entries[decision and 7], decision and 8 != 0)
+        true
+    }
 
     private val attachLoop = SyncAttachLoop(
         sessionId = sessionId,
@@ -207,11 +222,14 @@ class ClipboardSyncSession(
         closeCode: SyncCloseCode = SyncCloseCode.USER_STOPPED,
         closeReason: String = "session closed locally",
     ) {
-        if (!closed.compareAndSet(false, true)) {
+        val stopping = transition(Event.STOP) { status, _ ->
+            closed.set(true)
+            _state.update { it.copy(status = status, closeCode = closeCode) }
+        }
+        if (!stopping) {
             runnerJob?.join()
             return
         }
-        _state.update { it.copy(status = ClipboardSyncStatus.CLOSING, closeCode = closeCode) }
         val transport = activeTransportRef.getAndSet(null)
         if (transport != null) {
             withContext(NonCancellable + ioDispatcher) {
@@ -221,23 +239,24 @@ class ClipboardSyncSession(
         }
         runnerJob?.cancel()
         runnerJob?.join()
-        finalizeClosed(closeCode = closeCode, errorKind = null, errorMessage = null, opId = null)
+        finalizeClosed(Event.JOINED, closeCode = closeCode, errorKind = null, errorMessage = null, opId = null)
     }
 
     private suspend fun runSessionLoop() {
-        var reconnectAttempt = 0
+        val schedule = LongArray(2) // attempt number and base delay
+        val steps = config.reconnectBackoffMs.toLongArray()
+        var woken = false
         try {
             while (!closed.get() && scope.isActive) {
-                val epoch = attachEpoch.incrementAndGet().toInt()
+                val epoch = _state.value.attachEpoch + 1
                 val opId = diagnostics.nextOperationId()
                 val outcome = withContext(DiagnosticOperationContext(opId)) {
                     runAttachAttempt(epoch = epoch, opId = opId)
                 }
-                if (closed.get()) break
-
                 when (outcome) {
                     is SyncAttachOutcome.FatalClose -> {
                         finalizeClosed(
+                            Event.FATAL,
                             closeCode = outcome.closeCode,
                             errorKind = outcome.errorKind,
                             errorMessage = outcome.errorMessage,
@@ -247,19 +266,22 @@ class ClipboardSyncSession(
                     }
 
                     is SyncAttachOutcome.Retryable -> {
-                        if (outcome.wasActive) reconnectAttempt = 0
-                        val delayMs = computeBackoffMs(reconnectAttempt)
-                        reconnectAttempt += 1
-                        _state.update {
-                            it.copy(
-                                status = ClipboardSyncStatus.RECONNECTING,
-                                reconnectAttempt = reconnectAttempt,
-                                closeCode = outcome.closeCode,
-                                lastErrorKind = outcome.errorKind,
-                                lastErrorMessage = outcome.errorMessage,
-                                lastDiagnosticOpId = opId,
-                            )
+                        val retrying = transition(Event.RETRY) { status, _ ->
+                            check(RustProtocol.retrySchedule(schedule, outcome.wasActive, woken, steps))
+                            _state.update {
+                                it.copy(
+                                    status = status,
+                                    reconnectAttempt = schedule[0].toInt(),
+                                    closeCode = outcome.closeCode,
+                                    lastErrorKind = outcome.errorKind,
+                                    lastErrorMessage = outcome.errorMessage,
+                                    lastDiagnosticOpId = opId,
+                                )
+                            }
                         }
+                        if (!retrying) return
+                        val reconnectAttempt = schedule[0].toInt()
+                        val delayMs = computeBackoffMs(schedule[1])
                         diagnostics.record(
                             level = DiagnosticLevel.INFO,
                             stage = DiagnosticStage.CLIPBOARD,
@@ -274,9 +296,7 @@ class ClipboardSyncSession(
                                 "closeCode" to (outcome.closeCode?.wireName ?: "none"),
                             ),
                         )
-                        if (awaitBackoffOrReconnectNow(delayMs)) {
-                            reconnectAttempt = 0
-                        }
+                        woken = awaitBackoffOrReconnectNow(delayMs)
                     }
                 }
             }
@@ -290,17 +310,20 @@ class ClipboardSyncSession(
     }
 
     private suspend fun runAttachAttempt(epoch: Int, opId: String): SyncAttachOutcome {
-        _state.update {
-            it.copy(
-                status = ClipboardSyncStatus.CONNECTING,
-                attachEpoch = epoch,
-                transportMode = null,
-                closeCode = null,
-                lastErrorKind = null,
-                lastErrorMessage = null,
-                lastDiagnosticOpId = opId,
-            )
+        val dialing = transition(Event.DIAL) { status, _ ->
+            _state.update {
+                it.copy(
+                    status = status,
+                    attachEpoch = epoch,
+                    transportMode = null,
+                    closeCode = null,
+                    lastErrorKind = null,
+                    lastErrorMessage = null,
+                    lastDiagnosticOpId = opId,
+                )
+            }
         }
+        if (!dialing) return SyncAttachOutcome.FatalClose(SyncCloseCode.USER_STOPPED, null, null)
         diagnostics.record(
             level = DiagnosticLevel.INFO,
             stage = DiagnosticStage.CLIPBOARD,
@@ -330,7 +353,10 @@ class ClipboardSyncSession(
                     "errorMessage" to (err.message ?: "no message"),
                 ),
             )
-            return if (isFatalConnectFailure(err)) {
+            val fatal = RustProtocol.fatalConnect(
+                errorKind.name, err is ProtocolException.RequestRejected, err is ProtocolException.UnconfirmedClipboardWrite,
+            )
+            return if (fatal) {
                 SyncAttachOutcome.FatalClose(null, errorKind, err.message)
             } else {
                 SyncAttachOutcome.Retryable(false, null, errorKind, err.message)
@@ -338,15 +364,24 @@ class ClipboardSyncSession(
         }
 
         activeTransportRef.set(transport)
-        if (closed.get()) {
-            activeTransportRef.compareAndSet(transport, null)
-            withContext(NonCancellable + ioDispatcher) { runCatching { transport.close() } }
-            return SyncAttachOutcome.FatalClose(SyncCloseCode.USER_STOPPED, null, null)
-        }
-
         try {
-            _state.update { it.copy(status = ClipboardSyncStatus.SUBSCRIBING, transportMode = transport.mode) }
-            transport.writeFrame(SyncFrame.headOnly(buildSubscribeHead()))
+            val token = resumeToken
+            var request: SubscribeRequest? = null
+            val subscribed = transition(Event.CONNECTED, token != null) { status, resume ->
+                request = if (resume) {
+                    SubscribeRequest.Resume(sessionId, checkNotNull(token), maxInboundEventId.get(), queue.replayRequirements())
+                } else {
+                    SubscribeRequest.Start(sessionId)
+                }
+                _state.update { it.copy(status = status, transportMode = transport.mode) }
+            }
+            if (!subscribed) return SyncAttachOutcome.FatalClose(SyncCloseCode.USER_STOPPED, null, null)
+            val subscribe = SyncFrameHead.Subscribe(
+                version = SyncProtocolConstants.FRAME_VERSION,
+                request = checkNotNull(request),
+                capabilities = localCapabilities,
+            )
+            transport.writeFrame(SyncFrame.headOnly(subscribe))
 
             val ackFrame = withTimeoutOrNull(config.subscribeAckTimeoutMs) {
                 transport.readFrame(maxBodyBytes = 0)
@@ -395,8 +430,9 @@ class ClipboardSyncSession(
                 )
             }
         } finally {
-            activeTransportRef.compareAndSet(transport, null)
-            withContext(NonCancellable + ioDispatcher) { runCatching { transport.close() } }
+            if (activeTransportRef.compareAndSet(transport, null)) {
+                withContext(NonCancellable + ioDispatcher) { runCatching { transport.close() } }
+            }
         }
     }
 
@@ -408,52 +444,45 @@ class ClipboardSyncSession(
     ): SyncAttachOutcome? {
         return when (val head = frame.head) {
             is SyncFrameHead.SubscribeAck -> {
-                if (head.version != SyncProtocolConstants.FRAME_VERSION) {
-                    val reason = "expected ${SyncProtocolConstants.FRAME_VERSION}, got ${head.version}"
-                    SyncAttachLoop.bestEffortSendClose(transport, config.closeFlushTimeoutMs, SyncCloseCode.UNSUPPORTED_VERSION, reason)
-                    return SyncAttachOutcome.FatalClose(SyncCloseCode.UNSUPPORTED_VERSION, DiagnosticErrorKind.PROTOCOL_FRAMING, reason)
+                val accepted = head.accepted
+                val failure = when (RustProtocol.handshake(
+                    head.version, SyncProtocolConstants.FRAME_VERSION, head.sessionId == sessionId,
+                    head.capabilities.meetsMinimumRequirements(), accepted is SubscribeAccepted.Resume,
+                    head.capabilities.coversReplayRequirements(queue.replayRequirements()),
+                )) {
+                    0 -> null
+                    1 -> SyncCloseCode.UNSUPPORTED_VERSION to
+                        "expected ${SyncProtocolConstants.FRAME_VERSION}, got ${head.version}"
+                    2 -> SyncCloseCode.PROTOCOL_ERROR to "subscribeAck carried unexpected sessionId"
+                    3 -> SyncCloseCode.UNSUPPORTED_CAPABILITIES to "negotiated capabilities missing textBundle"
+                    else -> SyncCloseCode.UNSUPPORTED_CAPABILITIES to
+                        "negotiated capabilities cannot cover queued pre-handshake events"
                 }
-                if (head.sessionId != sessionId) {
-                    val reason = "subscribeAck carried unexpected sessionId"
-                    SyncAttachLoop.bestEffortSendClose(transport, config.closeFlushTimeoutMs, SyncCloseCode.PROTOCOL_ERROR, reason)
-                    return SyncAttachOutcome.FatalClose(SyncCloseCode.PROTOCOL_ERROR, DiagnosticErrorKind.PROTOCOL_FRAMING, reason)
+                if (failure != null) {
+                    val (code, reason) = failure
+                    SyncAttachLoop.bestEffortSendClose(transport, config.closeFlushTimeoutMs, code, reason)
+                    return SyncAttachOutcome.FatalClose(code, DiagnosticErrorKind.PROTOCOL_FRAMING, reason)
                 }
-                if (!head.capabilities.meetsMinimumRequirements()) {
-                    val reason = "negotiated capabilities missing textBundle"
-                    SyncAttachLoop.bestEffortSendClose(transport, config.closeFlushTimeoutMs, SyncCloseCode.UNSUPPORTED_CAPABILITIES, reason)
-                    return SyncAttachOutcome.FatalClose(SyncCloseCode.UNSUPPORTED_CAPABILITIES, DiagnosticErrorKind.PROTOCOL_FRAMING, reason)
-                }
-
-                negotiatedCapabilities = head.capabilities
-                when (val accepted = head.accepted) {
-                    is SubscribeAccepted.Start -> {
-                        if (!head.capabilities.coversReplayRequirements(queue.replayRequirements())) {
-                            val reason = "negotiated capabilities cannot cover queued pre-handshake events"
-                            SyncAttachLoop.bestEffortSendClose(transport, config.closeFlushTimeoutMs, SyncCloseCode.UNSUPPORTED_CAPABILITIES, reason)
-                            return SyncAttachOutcome.FatalClose(SyncCloseCode.UNSUPPORTED_CAPABILITIES, DiagnosticErrorKind.PROTOCOL_FRAMING, reason)
-                        }
-                        resumeToken = accepted.resumeToken
+                val activated = transition(Event.ACCEPTED, accepted is SubscribeAccepted.Resume) { status, prune ->
+                    negotiatedCapabilities = head.capabilities
+                    if (prune) queue.pruneAckedUpTo((accepted as SubscribeAccepted.Resume).resumeAckUpTo)
+                    resumeToken = accepted.resumeToken
+                    refreshQueueState()
+                    _state.update {
+                        it.copy(
+                            status = status,
+                            attachEpoch = epoch,
+                            transportMode = transport.mode,
+                            reconnectAttempt = 0,
+                            negotiatedCapabilities = head.capabilities,
+                            closeCode = null,
+                            lastErrorKind = null,
+                            lastErrorMessage = null,
+                            lastDiagnosticOpId = opId,
+                        )
                     }
-
-                    is SubscribeAccepted.Resume -> {
-                        resumeToken = accepted.resumeToken
-                        queue.pruneAckedUpTo(accepted.resumeAckUpTo)
-                    }
                 }
-                refreshQueueState()
-                _state.update {
-                    it.copy(
-                        status = ClipboardSyncStatus.ACTIVE,
-                        attachEpoch = epoch,
-                        transportMode = transport.mode,
-                        reconnectAttempt = 0,
-                        negotiatedCapabilities = head.capabilities,
-                        closeCode = null,
-                        lastErrorKind = null,
-                        lastErrorMessage = null,
-                        lastDiagnosticOpId = opId,
-                    )
-                }
+                if (!activated) return SyncAttachOutcome.FatalClose(SyncCloseCode.USER_STOPPED, null, null)
                 diagnostics.record(
                     level = DiagnosticLevel.INFO,
                     stage = DiagnosticStage.CLIPBOARD,
@@ -489,43 +518,10 @@ class ClipboardSyncSession(
         }
     }
 
-    private fun buildSubscribeHead(): SyncFrameHead.Subscribe {
-        val token = resumeToken
-        val request = if (token == null) {
-            SubscribeRequest.Start(sessionId = sessionId)
-        } else {
-            SubscribeRequest.Resume(
-                sessionId = sessionId,
-                resumeToken = token,
-                resumeAckUpTo = maxInboundEventId.get(),
-                replayRequirements = queue.replayRequirements(),
-            )
-        }
-        return SyncFrameHead.Subscribe(
-            version = SyncProtocolConstants.FRAME_VERSION,
-            request = request,
-            capabilities = localCapabilities,
-        )
-    }
-
-    private fun isFatalConnectFailure(err: Throwable): Boolean = when (err) {
-        is ProtocolException.Unauthorized,
-        is ProtocolException.TlsHandshake,
-        is ProtocolException.RelayAuthFailed,
-        is ProtocolException.PairingRejected,
-        is ProtocolException.Crypto,
-        is ProtocolException.RequestRejected,
-        -> true
-
-        else -> false
-    }
-
-    private fun computeBackoffMs(attempt: Int): Long {
-        if (config.reconnectBackoffMs.isEmpty()) return 0L
-        val base = config.reconnectBackoffMs[attempt.coerceIn(0, config.reconnectBackoffMs.lastIndex)]
-        if (base <= 0L || config.reconnectJitterRatio <= 0.0) return base
-        val jitterFactor = 1.0 + ((nextRandomDouble() * 2.0) - 1.0) * config.reconnectJitterRatio
-        return (base.toDouble() * jitterFactor).roundToLong().coerceAtLeast(0L)
+    private fun computeBackoffMs(base: Long): Long {
+        val ratio = config.reconnectJitterRatio
+        val sample = if (base > 0 && ratio > 0) nextRandomDouble() else 0.0
+        return RustProtocol.backoff(base, ratio, sample)
     }
 
     private suspend fun awaitBackoffOrReconnectNow(delayMs: Long): Boolean {
@@ -550,21 +546,25 @@ class ClipboardSyncSession(
     }
 
     private fun finalizeClosed(
+        event: Event,
         closeCode: SyncCloseCode?,
         errorKind: DiagnosticErrorKind?,
         errorMessage: String?,
         opId: String?,
     ) {
-        closed.set(true)
-        _state.update {
-            it.copy(
-                status = ClipboardSyncStatus.CLOSED,
-                closeCode = closeCode ?: it.closeCode,
-                lastErrorKind = errorKind,
-                lastErrorMessage = errorMessage,
-                lastDiagnosticOpId = opId ?: it.lastDiagnosticOpId,
-            )
+        val finalized = transition(event) { status, _ ->
+            closed.set(true)
+            _state.update {
+                it.copy(
+                    status = status,
+                    closeCode = closeCode ?: it.closeCode,
+                    lastErrorKind = errorKind,
+                    lastErrorMessage = errorMessage,
+                    lastDiagnosticOpId = opId ?: it.lastDiagnosticOpId,
+                )
+            }
         }
+        if (!finalized) return
         diagnostics.record(
             level = DiagnosticLevel.INFO,
             stage = DiagnosticStage.CLIPBOARD,

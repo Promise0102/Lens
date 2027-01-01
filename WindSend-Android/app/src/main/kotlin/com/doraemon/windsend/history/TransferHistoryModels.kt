@@ -4,6 +4,7 @@ import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.protocol.transfer.DownloadTargetBucket
 import com.doraemon.windsend.protocol.transfer.SavedDownloadItem
 import com.doraemon.windsend.protocol.transfer.TransferPathSanitizer
+import com.doraemon.windsend.runtime.RustRuntime
 
 enum class HistoryDirection(val dbValue: Int) {
     INCOMING(0),
@@ -92,7 +93,8 @@ data class HistoryFilesPayload(
         get() = items.firstOrNull()
 
     val imagesOnly: Boolean
-        get() = items.isNotEmpty() && totalDirectoryCount == 0 && items.all { it.isImage }
+        get() = totalDirectoryCount == 0 && items.isNotEmpty() &&
+            (if (items is PackedHistoryItems) items.imagesOnly else items.all { it.isImage })
 
     val omittedItemCount: Int
         get() = ((totalFileCount + totalDirectoryCount) - items.size).coerceAtLeast(0)
@@ -135,10 +137,13 @@ data class TransferHistoryEntry(
         get() {
             if (direction != HistoryDirection.INCOMING) return null
             if (contentType != HistoryContentType.FILE && contentType != HistoryContentType.IMAGE) return null
-            if (filesPayload.totalFileCount != 1 || filesPayload.totalDirectoryCount != 0) return null
             val item = filesPayload.items.singleOrNull() ?: return null
             val origin = item.origin as? HistoryFileOrigin.StandaloneDownload ?: return null
-            if (item.isDirectory || item.uriAccess != HistoryUriAccess.PERSISTENT) return null
+            val available = !item.isDirectory && item.uriAccess == HistoryUriAccess.PERSISTENT
+            val single = RustRuntime.standalone(
+                filesPayload.totalDirectoryCount, filesPayload.totalFileCount, available, filesPayload.items.size,
+            )
+            if (!single) return null
             return SavedDownloadItem(
                 item.name, item.relativePath, item.sizeBytes, origin.bucket,
                 item.locationUri?.takeIf(String::isNotBlank) ?: return null,
@@ -151,9 +156,13 @@ data class TransferHistoryEntry(
         get() = verifyFullText(inlineText ?: textPreview?.takeIf { payloadFileName == null })
 
     internal fun verifyFullText(candidate: String?): HistoryTextContent.Complete? {
-        if (contentType != HistoryContentType.TEXT || candidate.isNullOrEmpty()) return null
-        // The writer records the original UTF-16 length before applying the UTF-8 storage cap.
-        return if (candidate.length == textCharCount) HistoryTextContent.Complete(candidate) else null
+        return if (readable(candidate) == 1) HistoryTextContent.Complete(checkNotNull(candidate)) else null
+    }
+
+    internal fun readable(body: String?): Int {
+        return RustRuntime.historyReadable(
+            contentType.dbValue, body.orEmpty().length, textPreview.orEmpty().length, textCharCount ?: -1,
+        )
     }
 }
 
@@ -245,11 +254,7 @@ data class HistoryRetentionPolicy(
      * returns false so Settings never wakes SQLite unnecessarily.
      */
     fun isStricterThan(previous: HistoryRetentionPolicy): Boolean {
-        val tighterDays = sanitizedMaxDays > 0 &&
-            (previous.sanitizedMaxDays == 0 || sanitizedMaxDays < previous.sanitizedMaxDays)
-        val tighterCount = sanitizedMaxCount > 0 &&
-            (previous.sanitizedMaxCount == 0 || sanitizedMaxCount < previous.sanitizedMaxCount)
-        return tighterDays || tighterCount
+        return RustRuntime.tighter(maxDays, maxCount, previous.maxDays, previous.maxCount)
     }
 
     companion object {

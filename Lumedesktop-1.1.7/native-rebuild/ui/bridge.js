@@ -10,7 +10,8 @@ import {
 import {validMusicDesktopCommand,validMusicDesktopMessage} from './music-desktop.js';
 import {validNotesCommand,validNotesMessage} from './notes-protocol.js';
 import {validRadialShortcut,validRadialState} from './radial.js';
-import {validDockState,validDockSummonMode,validDockSummonShortcut} from './dock.js';
+import {validDockState,validDockCommand} from './dock.js';
+import {validTimeValue} from './island-time.js';
 import {validIslandState,validIslandPreview} from './dynamic-island.js';
 import {validIslandNotificationCommand,validIslandNotificationState} from './island-notifications-protocol.js';
 import {validLyricCommand,validLyricState} from './lyric-overlay-protocol.js';
@@ -308,6 +309,7 @@ export function validHostMessage(m) {
   if(m?.type==='glass-settings-state')return validGlassSettingsState(m);
   if(m?.type==='island-notifications-state')return validIslandNotificationState(m);
   if (!m || m.version !== 1) return false;
+  if(m.type==='manager-change')return exactKeys(m,['version','type','saved'])&&typeof m.saved==='boolean';
   if (m.type==='clipboard-count')return exactKeys(m,['type','version','count'])&&integerIn(m.count,0,50);
   if (m.type==='link-state') return validLinkPeers(m) &&
     validLinkProgress(m) &&
@@ -370,7 +372,7 @@ export function validHostMessage(m) {
     : m.page==='radial'?exactKeys(m,['version','type','page'],['section'])&&
       (!Object.hasOwn(m,'section')||m.section==='shortcut')
     : m.page==="music"&&m.section==="desktop"?exactKeys(m,["version","type","page","section"])
-    : exactKeys(m,["version","type","page"]) && ["clock","calendar","performance","pomodoro","countdown","moments","spectrum","almanac","todayTodo","weather","organizer","icons","taskbar","minimize","music","dock","mifi"].includes(m.page);
+    : exactKeys(m,["version","type","page"]) && ["clock","calendar","performance","pomodoro","countdown","moments","spectrum","almanac","todayTodo","weather","organizer","icons","taskbar","minimize","music","dock","mifi","widgets","systemGlass","link","clipboard"].includes(m.page);
   if(m.type==='taskbar-state') {
     return exactKeys(m,['version','type','enabled','running','transparentTaskbar','autoHideTaskbar','hideBehavior',
       'applying','pendingRecovery','taskbars','mode','error','loadStatus','revision'],
@@ -531,6 +533,26 @@ export function validHostMessage(m) {
     typeof m.saved === "boolean"
   );
 }
+// The native host only bookmarks stateless lists. Keep the editor marker on
+// reload while dropping the temporary scroll position once consumed.
+export function managerNavigation(view,bridge) {
+  const hash=view?.location?.hash??'';
+  const resume=/^#resume-(widgets|home)-([0-9]{1,6})(-lens-details)?$/.exec(hash);
+  const native=hash==='#lens-details'||Boolean(resume?.[3]);
+  return {
+    list:resume?.[1],
+    restore(grid) {
+      if(!resume)return;
+      if(grid)grid.scrollTop=Number(resume[2]);
+      view.history?.replaceState(null,'',view.location.pathname+(native?'#lens-details':''));
+    },
+    changed(previous,current,event) {
+      if(native&&previous!=='desktopBeauty'&&current==='desktopBeauty'&&
+         (event==='back'||event==='navigate'))bridge.send('manager-home');
+    },
+  };
+}
+
 export function createBridge(webview = globalThis.window?.chrome?.webview) {
   const postScoped = (scope, action, fields, validate) => {
     if (!validate(action, fields) || typeof webview?.postMessage !== "function") return false;
@@ -658,7 +680,7 @@ export function createBridge(webview = globalThis.window?.chrome?.webview) {
       }
       const allowed =
         (kind === 'dynamicIsland' && ((parts.length===2 && ['reset','resetAppearance','expand','collapse','focus','stopFocus'].includes(action)) ||
-          (parts.length===3 && ((['enabled','locked','hideFullscreen','topmost','hover','autoHide','autoPopupEnabled','compactTimeEnabled'].includes(action) && typeof value==='boolean') ||
+          (parts.length===3 && ((['enabled','locked','hideFullscreen','topmost','hover','autoHide','autoPopupEnabled'].includes(action) && typeof value==='boolean') ||
             (action==='size' && ['small','standard','large'].includes(value)) ||
             (action==='shape' && ['standard','capsule'].includes(value)) ||
             (action==='preview' && ['compact','expanded','stop'].includes(value)) ||
@@ -667,7 +689,7 @@ export function createBridge(webview = globalThis.window?.chrome?.webview) {
             (action==='hoverDelayMs' && integerIn(value,100,1000)) ||
             (action==='expandedLayout' && validExpandedLayout(value)) ||
             (action==='countdownDate' && integerIn(value,0,2932896)) ||
-            (['compactFace','compactTimeFont'].includes(action) && integerIn(value,0,6)) ||
+            validTimeValue(action,value) ||
             (action==='clockStyle' && ['simple','progress','digital','date','flip','pixel'].includes(value)) ||
             (action==='calendarStyle' && ['default','chinese-almanac'].includes(value)) ||
             (action==='countdownStyle' && ['standard','violet'].includes(value)) ||
@@ -675,27 +697,13 @@ export function createBridge(webview = globalThis.window?.chrome?.webview) {
             (action==='bounce' && ['subtle','normal','bouncy'].includes(value)) ||
             (action==='material' && ['none','liquid-glass','frosted-glass','acrylic'].includes(value)))))) ||
         (kind === "ready" && parts.length === 1) ||
+        (kind === "manager-home" && parts.length === 1) ||
         (kind === 'radial' && ((parts.length===2 && action==='reset') ||
           (parts.length===3 && ((['enabled','capture'].includes(action) && typeof value==='boolean') ||
             (action==='material' && materials.includes(value)) ||
             (action==='shortcut' && validRadialShortcut(value)))))) ||
         (kind === 'dock' && ((parts.length===2 && action==='reset') ||
-          (parts.length===3 && ((['enabled','reflection','showRunning','runningPreview','animation','animateRestore','animateLaunch','animateClose','showStartMenu','launchpadEnabled','systemTray','showNotificationArea','summonEnabled','summonCapture'].includes(action) && typeof value==='boolean') ||
-            (action==='screen' && integerIn(value,0,64)) ||
-            (action==='summonMode' && validDockSummonMode(value)) ||
-            (action==='summonShortcut' && validDockSummonShortcut(value)) ||
-            (['reflectionRatio','reflectionTransparency'].includes(action) && integerIn(value,0,100)) ||
-            (action==='iconScale' && integerIn(value,50,120)) ||
-            (action==='animationDuration' && integerIn(value,50,2000)) ||
-            (action==='launchpadScale' && integerIn(value,60,140)) ||
-            (action==='launchpadIconScale' && integerIn(value,50,120)) ||
-            (action==='position' && integerIn(value,0,100)) ||
-            (action==='positionMode' && ['center','left','right'].includes(value)) ||
-            (action==='edge' && ['bottom','top','left','right'].includes(value)) ||
-            (action==='positionOffset' && integerIn(value,0,50)) ||
-            (action==='bottomOffset' && integerIn(value,0,160)) ||
-            (action==='iconSpacing' && integerIn(value,4,24)) ||
-            (action==='material' && [...materials,'none'].includes(value)))))) ||
+          (parts.length===3 && validDockCommand(action,value)))) ||
         (kind === 'taskbar' && ((parts.length===2 && action==='reset') ||
           (parts.length===3 && ((['enabled','transparent','autoHide'].includes(action) && typeof value==='boolean') ||
             (action==='hideBehavior' && ['auto-hide','fully-hidden'].includes(value)))))) ||

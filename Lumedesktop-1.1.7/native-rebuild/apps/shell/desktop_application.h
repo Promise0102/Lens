@@ -1,5 +1,6 @@
 #pragma once
 #include "core/ui/page_bridge.h"
+#include "apps/shell/desktop_ffi.h"
 #include "apps/shell/application_settings_session.h"
 #include "apps/shell/music_session.h"
 #include "apps/shell/music_background_session.h"
@@ -23,7 +24,7 @@
 namespace lume::shell {
 enum class ManagerPage { Home,Clock,Calendar,Performance,Almanac,Weather,Organizer,Icons,Taskbar,MinimizeAnimation,ApplicationSettings,Music,MusicDesktop,Radial,Dock,TodayTodo,DynamicIsland,Spectrum,Pomodoro,Countdown,Moments };
 struct DesktopApplicationOptions {
-    // Explicit paths are required. Production resolves them in RunDesktopApplication;
+    // Explicit paths are required. Production resolves them in lens_native_create_desktop;
     // same-process verification supplies paths below its own build-artifacts folder.
     std::string clockPreferencesPath;
     std::string calendarPreferencesPath;
@@ -89,8 +90,8 @@ public:
     HWND ManagerHandle() const;
     bool ManagerReady() const;
 private:
+    friend auto ::lens_native_create_desktop(HINSTANCE,LensStartup) noexcept -> LensOwnedDesktop;
     struct State;
     std::unique_ptr<State> state_;
 };
 }
-int RunDesktopApplication(HINSTANCE instance);

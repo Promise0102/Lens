@@ -6,27 +6,33 @@
 #include <cstdint>
 
 namespace lume::shell {
-// Kept on the desktop UI thread. Only settings are persisted, never text,
-// playback identifiers or a history of the user's songs.
+struct Overlay;
+struct OverlayChange {
+    bool handled,folder,clearOnline,inactive,missingIsland,dropSources,clearReaders,refresh;
+};
+// One Rust session on the desktop UI thread. Windows owns only file I/O,
+// the clock and the immutable display model.
 class IslandLyrics final {
 public:
     explicit IslandLyrics(std::string path);
+    ~IslandLyrics();
+    IslandLyrics(const IslandLyrics&) = delete;
+    IslandLyrics& operator=(const IslandLyrics&) = delete;
     void Restore();
     void Shutdown();
-    bool Online() const { return Enabled() && online_; }
-    bool Fullscreen() const { return Enabled() && fullscreen_; }
-    bool Enabled() const { return enabled_ && !stopped_; }
-    bool LocalPlayer() const { return localPlayer_ && !stopped_; }
+    bool Online() const;
+    bool Fullscreen() const;
+    bool Enabled() const;
+    bool LocalPlayer() const;
     void Style(dynamic_island::Media& media) const;
     bool SetSource(std::string_view source);
     std::wstring State(std::string_view error={}) const;
-    bool HandleMessage(std::wstring_view message);
+    OverlayChange HandleMessage(std::wstring_view message, bool running);
     std::optional<dynamic_island::Media> Preview(std::uint64_t now) const;
-    void StopPreview() { previewUntil_=0; }
+    dynamic_island::Media Live(std::wstring line) const;
+    void StopPreview();
 private:
-    std::string path_,source_="waiting";
-    bool enabled_=true,fullscreen_=true,online_=false,localPlayer_=true,stopped_=false,saveError_=false;
-    int size_=13,offset_=0;
-    std::uint64_t previewUntil_=0;
+    std::string path_;
+    Overlay* session_;
 };
 }

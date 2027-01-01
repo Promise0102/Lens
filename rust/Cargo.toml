@@ -1,0 +1,12 @@
+[workspace]
+members = ["lens-core", "lens-shell", "lens-widget-ui", "lens-icon-host", "lens-installer", "lumadrop", "lumalink-android", "lens-mifi", "lens-brim"]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.88"
+license = "AGPL-3.0-only"
+publish = false
+
+[profile.release]
+panic = "abort"

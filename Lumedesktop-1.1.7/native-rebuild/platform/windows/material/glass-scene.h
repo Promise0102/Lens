@@ -61,17 +61,6 @@ class GlassScene {
     return true;
   }
 
-  static std::vector<RECT> Subtract(RECT source, const RECT& cut) {
-    RECT overlap{};
-    if (!IntersectRect(&overlap, &source, &cut)) return {source};
-    std::vector<RECT> result;
-    if (source.top < overlap.top) result.push_back({source.left, source.top, source.right, overlap.top});
-    if (overlap.bottom < source.bottom) result.push_back({source.left, overlap.bottom, source.right, source.bottom});
-    if (source.left < overlap.left) result.push_back({source.left, overlap.top, overlap.left, overlap.bottom});
-    if (overlap.right < source.right) result.push_back({overlap.right, overlap.top, source.right, overlap.bottom});
-    return result;
-  }
-
   std::vector<Source> SourcesBelow(HWND owner, HWND surface, const RECT& lens) {
     std::vector<Source> sources;
     std::vector<HWND> lowerGlassOwners;
@@ -111,34 +100,25 @@ class GlassScene {
       // Native surfaces are composited from their shared output, not captured
       // through WGC. Until published, use the transparent owner temporarily.
       if (nativeSurface && (!surface || !surface->view)) continue;
-      RECT bounds{}, overlap{};
+      RECT bounds{};
       if (nativeSurface) bounds = surface->bounds;
       else if (!Bounds(hwnd, &bounds) || IsRectEmpty(&bounds)) continue;
       if (IsRectEmpty(&bounds)) continue;
       RECT coverage = bounds;
-      if (surfaceOwner) {
-        if (!Bounds(surfaceOwner, &coverage)) continue;
-        InflateRect(&coverage, 34, 34);
-      }
-      bool visible = false;
-      for (const auto& region : uncovered) {
-        if (IntersectRect(&overlap, &region, &coverage)) { visible = true; break; }
-      }
-      if (!visible) continue;
-      sources.push_back({hwnd, bounds, IntersectRect(&overlap, &coverage, &lens) != FALSE,
-          false, false, nativeSurface, surface, surface ? surface->revision.load() : 0});
-      // Preserve a border for rounded corners and shadows over lower windows.
-      if (!glassOwner && !surfaceOwner && !(extended & WS_EX_LAYERED)) {
-        RECT interior = bounds;
-        InflateRect(&interior, -16, -16);
-        if (!IsRectEmpty(&interior)) {
-          std::vector<RECT> remaining;
-          for (const auto& region : uncovered) {
-            auto pieces = Subtract(region, interior);
-            remaining.insert(remaining.end(), pieces.begin(), pieces.end());
-          }
-          uncovered = std::move(remaining);
+      if (surfaceOwner && !Bounds(surfaceOwner, &coverage)) continue;
+      const auto plan = lume_glass::glass_coverage(lens, coverage, nativeSurface, glassOwner,
+          extended & WS_EX_LAYERED, uncovered.data(), uncovered.size());
+      if (!plan.visible) continue;
+      sources.push_back({hwnd, bounds, plan.needed != 0, false, false, nativeSurface, surface,
+          surface ? surface->revision.load() : 0});
+      if (plan.subtract) {
+        std::vector<RECT> remaining;
+        remaining.reserve(uncovered.size());
+        for (const auto& region : uncovered) {
+          const auto pieces = lume_glass::glass_subtract(region, plan.interior);
+          remaining.insert(remaining.end(), pieces.rects, pieces.rects + pieces.count);
         }
+        uncovered = std::move(remaining);
       }
       if (uncovered.empty()) break;
     }
@@ -174,7 +154,7 @@ class GlassScene {
     if (retryAfter[hwnd] > GetTickCount64() || !graphics) return nullptr;
     auto capture = g_glassCaptureRegistry.AcquireCapture(hwnd, graphics);
     if (!capture) {
-      retryAfter[hwnd] = GetTickCount64() + 1000;
+      retryAfter[hwnd] = lume_glass::glass_capture_retry(GetTickCount64());
       return nullptr;
     }
     auto layer = std::make_unique<Layer>();
@@ -269,28 +249,29 @@ public:
     }catch(...){contextLock.lock();bindPipeline();throw;}
     contextLock.lock();bindPipeline();
     const unsigned beforeReady = readyCount;
-    bool waitingForFirstFrame = false;
-    sourceCount = readyCount = desktopIconSources = desktopIconReady = 0;
+    lume_glass::Counts counts{};
     for (const auto& source : visible) {
-      if (source.needed) ++sourceCount;
-      if (source.desktopIconView) ++desktopIconSources;
       if (source.nativeSurface) {
-        if (source.needed && source.surface && source.surface->view) {
-          ++readyCount;
-        }
+        lume_glass::glass_feed(&counts, source.needed, source.desktopIconView,
+            source.surface && source.surface->view, false, 0);
         continue;
       }
-      const auto found=layers.find(source.window);
-      auto* layer=found==layers.end()?nullptr:found->second.get();
-      if (!layer) continue;
-      layer->lastUsed = GetTickCount64();
-      if (!UpdateLayer(layer)) { layers.erase(source.window); continue; }
-      if (source.needed && layer->capture && layer->capture->view) {
-        ++readyCount;
-        if (source.desktopIconView) ++desktopIconReady;
+      const auto found = layers.find(source.window);
+      auto* layer = found == layers.end() ? nullptr : found->second.get();
+      if (layer) {
+        layer->lastUsed = GetTickCount64();
+        if (!UpdateLayer(layer)) {
+          layers.erase(found);
+          layer = nullptr;
+        }
       }
-      else if (source.needed && GetTickCount64() - layer->openedAt < 250) waitingForFirstFrame = true;
+      lume_glass::glass_feed(&counts, source.needed, source.desktopIconView,
+          layer && layer->capture->view, layer != nullptr, layer ? GetTickCount64() - layer->openedAt : 0);
     }
+    sourceCount = counts.sources;
+    readyCount = counts.ready;
+    desktopIconSources = counts.icons;
+    desktopIconReady = counts.readyIcons;
     for (auto it = layers.begin(); it != layers.end();) {
       if (!IsWindow(it->first) || GetTickCount64() - it->second->lastUsed > 500) it = layers.erase(it);
       else ++it;
@@ -306,18 +287,15 @@ public:
     // Keep the committed scene intact during that handoff; clearing it or
     // hiding the surface makes the entire material flash at contact. A broken
     // source must not indefinitely freeze otherwise healthy background feeds.
-    if (waitingForFirstFrame) {
-      pendingScene = true;
-      ++deferredScenes;
-      return false;
-    }
-    pendingScene = false;
-    if (!changed && captureFrames == beforeFrames && readyCount == beforeReady) return false;
+    const auto step = lume_glass::glass_scene_step(&counts, changed, captureFrames, beforeFrames, beforeReady);
+    pendingScene = step == lume_glass::SceneStep::Defer;
+    if (pendingScene) ++deferredScenes;
+    if (step != lume_glass::SceneStep::Redraw) return false;
     previousSources = visible;
     previousLens = lens;
     left = lens.left; top = lens.top;
-    const int nextWidth = ((lens.right - lens.left + 63) / 64) * 64;
-    const int nextHeight = ((lens.bottom - lens.top + 63) / 64) * 64;
+    const auto plan = lume_glass::glass_texture(lens);
+    const int nextWidth = plan.size.cx, nextHeight = plan.size.cy;
     if (!texture || nextWidth != width || nextHeight != height) {
       view.Reset(); target.Reset(); texture.Reset();
       backdrop.Reset(); backdropView.Reset(); backdropTarget.Reset();
@@ -339,9 +317,7 @@ public:
     // allocation for every widget. Source viewports retain screen coordinates.
     context->OMSetRenderTargets(1, target.GetAddressOf(), nullptr);
     context->OMSetBlendState(nullptr, nullptr, 0xffffffff);
-    RECT scissor = {(std::max)(0L, lens.left - left), (std::max)(0L, lens.top - top),
-        (std::min)(static_cast<LONG>(width), lens.right - left), (std::min)(static_cast<LONG>(height), lens.bottom - top)};
-    context->RSSetScissorRects(1, &scissor);
+    context->RSSetScissorRects(1, &plan.scissor);
     D3D11_VIEWPORT full = {0, 0, static_cast<float>(width), static_cast<float>(height), 0, 1};
     context->RSSetViewports(1, &full);
     context->PSSetShader(clear.Get(), nullptr, 0);
@@ -349,40 +325,30 @@ public:
     context->OMSetBlendState(blend.Get(), nullptr, 0xffffffff);
     context->PSSetShader(blit.Get(), nullptr, 0);
     for (auto it = visible.rbegin(); it != visible.rend(); ++it) {
-      auto found = layers.find(it->window);
       if (!it->needed) continue;
+      ID3D11ShaderResourceView* sourceView = nullptr;
       if (it->nativeSurface) {
-        if (!it->surface || !it->surface->view) continue;
-        D3D11_VIEWPORT viewport = {
-          static_cast<float>(it->bounds.left - left), static_cast<float>(it->bounds.top - top),
-          static_cast<float>(it->bounds.right - it->bounds.left),
-          static_cast<float>(it->bounds.bottom - it->bounds.top), 0, 1};
-        context->RSSetViewports(1, &viewport);
-        context->PSSetShaderResources(0, 1, it->surface->view.GetAddressOf());
-        context->Draw(3, 0);
-        ID3D11ShaderResourceView* empty = nullptr;
-        context->PSSetShaderResources(0, 1, &empty);
-        continue;
+        if (it->surface) sourceView = it->surface->view.Get();
+      } else {
+        const auto found = layers.find(it->window);
+        if (found != layers.end() && found->second->capture) sourceView = found->second->capture->view.Get();
       }
-      if (found == layers.end() || !found->second->capture || !found->second->capture->view) continue;
-      const auto& rect = it->bounds;
-      D3D11_VIEWPORT viewport = {static_cast<float>(rect.left - left), static_cast<float>(rect.top - top),
-          static_cast<float>(rect.right - rect.left), static_cast<float>(rect.bottom - rect.top), 0, 1};
+      if (!sourceView) continue;
+      const auto v = lume_glass::glass_viewport(it->bounds, {left, top});
+      D3D11_VIEWPORT viewport = {v.x, v.y, v.width, v.height, 0, 1};
       context->RSSetViewports(1, &viewport);
-      context->PSSetShaderResources(0, 1, found->second->capture->view.GetAddressOf());
+      context->PSSetShaderResources(0, 1, &sourceView);
       context->Draw(3, 0);
       ID3D11ShaderResourceView* empty = nullptr;
       context->PSSetShaderResources(0, 1, &empty);
     }
-    // A launchpad-sized lens covers several desktop icons at once. The material
-    // kernel is only 9 taps wide, so sampling the full-resolution scene leaves a
-    // faint icon/window grid in the frost. Downsampling the backdrop first
-    // widens the effective blur by the same factor (and costs less memory).
-    if (backdropScale > 1 && view && (backdropWidth != width / backdropScale ||
-        backdropHeight != height / backdropScale || !backdropView)) {
+    // A reduced-resolution backdrop widens the blur for large frosted panels.
+    const auto background = lume_glass::glass_backdrop(width, height, backdropScale,
+        backdropWidth, backdropHeight, backdropView.Get() != nullptr);
+    if (view && background.allocate) {
       backdrop.Reset(); backdropView.Reset(); backdropTarget.Reset();
-      backdropWidth = (std::max)(1, width / backdropScale);
-      backdropHeight = (std::max)(1, height / backdropScale);
+      backdropWidth = background.width;
+      backdropHeight = background.height;
       D3D11_TEXTURE2D_DESC desc{};
       desc.Width = backdropWidth; desc.Height = backdropHeight;
       desc.ArraySize = desc.MipLevels = 1;
@@ -461,13 +427,7 @@ public:
 
   RECT Bounds() const { return {left, top, left + width, top + height}; }
   RECT PresentationBounds(const RECT& lens) const {
-    if (!pendingScene || !texture || IsRectEmpty(&previousLens)) return Bounds();
-    // The retained scene follows the lens until capture catches up. Its old
-    // screen-space clip would otherwise cut holes during a fast move/resize.
-    const double scaleX = static_cast<double>(lens.right - lens.left) / (previousLens.right - previousLens.left);
-    const double scaleY = static_cast<double>(lens.bottom - lens.top) / (previousLens.bottom - previousLens.top);
-    return {lens.left, lens.top, lens.left + static_cast<LONG>(std::ceil(width * scaleX)),
-        lens.top + static_cast<LONG>(std::ceil(height * scaleY))};
+    return lume_glass::glass_presentation({left, top, width, height}, lens, previousLens, pendingScene && texture);
   }
   bool Presentable() const { return presentable; }
   unsigned Pixels() const { return texture ? width * height : 0; }

@@ -9,6 +9,7 @@ import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.history.IncomingRecord
+import com.doraemon.windsend.runtime.RustRuntime
 import com.doraemon.windsend.transfer.TransferCompletionEvent
 import com.doraemon.windsend.transfer.TransferOutcome
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -57,16 +58,18 @@ internal class CompletionRouter(
     val pendingForegroundEvents = pending.asStateFlow()
 
     fun route(completion: AppCompletion) {
-        if (isMainActivityResumed()) return enqueue(completion, "main_resumed")
-        if (completion.textHistory?.revokedByUser == true) {
-            return completion.recordRoute("suppressed", "text_revoked")
+        when (RustRuntime.completion(
+            isMainActivityResumed(), completion.textHistory?.revokedByUser == true,
+            completion is AppCompletion.Files && completion.event.outcome is TransferOutcome.Cancelled,
+            completion.copySource != null,
+        )) {
+            0 -> return completion.recordRoute("suppressed", "text_revoked")
+            1 -> return enqueue(completion, "main_resumed")
+            2 -> return completion.recordRoute("suppressed", "background_cancelled")
+            3 -> onBackgroundCopy(completion)
+            4 -> Unit
+            else -> return
         }
-        // Cancellation already has immediate feedback from the progress UI.
-        if (completion is AppCompletion.Files && completion.event.outcome is TransferOutcome.Cancelled) {
-            return completion.recordRoute("suppressed", "background_cancelled")
-        }
-        // Announcing a result never consumes the user's opportunity to copy it.
-        if (completion.copySource != null) onBackgroundCopy(completion)
         val result = postBackgroundNotification(completion)
         val reason = result.name.lowercase()
         if (result == NotificationPostResult.POSTED) {
@@ -90,11 +93,9 @@ internal class CompletionRouter(
             }
             val next = ArrayList<AppCompletion>(queued.size + 1)
             next.addAll(queued)
-            val evicted = if (next.size == maxPendingEvents) {
-                // Keep the newest result and evict a passive hint before a pending copy.
-                val oldestHint = next.indexOfFirst { it.copySource == null }
-                next.removeAt(oldestHint.coerceAtLeast(0))
-            } else null
+            val copies = ByteArray(queued.size) { if (queued[it].copySource == null) 0 else 1 }
+            val index = RustRuntime.evict(copies, maxPendingEvents)
+            val evicted = if (index >= 0) next.removeAt(index) else null
             next.add(deferred)
             // A concurrent drain can invalidate an eviction. Only report the committed decision.
             if (!pending.compareAndSet(queued, next)) continue

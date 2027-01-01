@@ -15,7 +15,7 @@ add_test(NAME lume-diagnostic-job-session-test COMMAND lume-diagnostic-job-sessi
 set_tests_properties(lume-diagnostic-job-session-test PROPERTIES TIMEOUT 20 LABELS "isolated;diagnostics")
 
 add_executable(lume-desktop-service-lifecycle-test desktop_service_lifecycle_test.cpp)
-target_link_libraries(lume-desktop-service-lifecycle-test PRIVATE lume-desktop-service-lifecycle)
+target_link_libraries(lume-desktop-service-lifecycle-test PRIVATE lume-desktop-application)
 set_target_properties(lume-desktop-service-lifecycle-test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 lume_enable_native_warnings(lume-desktop-service-lifecycle-test)
 add_test(NAME lume-desktop-service-lifecycle-test COMMAND lume-desktop-service-lifecycle-test)

@@ -7,6 +7,7 @@ import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.diagnostics.SystemDiagnosticClock
 import com.doraemon.windsend.diagnostics.currentDiagnosticOpId
 import com.doraemon.windsend.protocol.ProtocolException
+import com.doraemon.windsend.protocol.RustProtocol
 import com.doraemon.windsend.protocol.crypto.AesGcmCipher
 import com.doraemon.windsend.protocol.crypto.AuthHeaderGenerator
 import com.doraemon.windsend.protocol.device.DeviceEndpoint
@@ -26,7 +27,6 @@ import com.doraemon.windsend.protocol.transfer.SessionRequest
 import com.doraemon.windsend.protocol.transport.NetworkResult
 import com.doraemon.windsend.protocol.transport.RouteHint
 import com.doraemon.windsend.protocol.transport.map
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import java.time.Clock
@@ -84,25 +84,7 @@ class TransportRouter(
         timeouts: ClientTimeouts = ClientTimeouts(),
         onDirectFallbackToRelay: (DeviceProfile) -> Unit = {},
     ): OpenedSession {
-        return when (preference) {
-            ConnectionPreference.ONLY_DIRECT -> {
-                openDirectWithTracking(profile, localDeviceName, timeouts.connectMs)
-            }
-
-            ConnectionPreference.ONLY_RELAY -> {
-                openRelayWithTracking(profile, localDeviceName, timeouts.relayConnectMs)
-            }
-
-            ConnectionPreference.AUTO -> {
-                openAuto(
-                    profile = profile,
-                    localDeviceName = localDeviceName,
-                    preferDirectFirst = preferDirectFirst,
-                    timeouts = timeouts,
-                    onDirectFallbackToRelay = onDirectFallbackToRelay,
-                )
-            }
-        }
+        return openRoute(profile, localDeviceName, preference.ordinal, preferDirectFirst, timeouts, onDirectFallbackToRelay)
     }
 
     fun sessionConnector(
@@ -112,45 +94,35 @@ class TransportRouter(
         timeouts: ClientTimeouts = ClientTimeouts(),
         onDirectFallbackToRelay: (DeviceProfile) -> Unit = {},
     ): SessionConnector = SessionConnector { request ->
-        when (request) {
-            is SessionRequest.Required -> openSession(
-                profile = profile,
-                localDeviceName = localDeviceName,
-                preference = request.preference,
-                preferDirectFirst = preferDirectFirst,
-                timeouts = timeouts,
-                onDirectFallbackToRelay = onDirectFallbackToRelay,
-            )
-            SessionRequest.ExpandRelay -> openRelayWithTracking(
-                profile, localDeviceName, timeouts.relayConnectMs, RelayTunnelPurpose.EXPANSION,
-            )
-        }
+        openRoute(
+            profile, localDeviceName, (request as? SessionRequest.Required)?.preference?.ordinal ?: EXPAND_RELAY,
+            preferDirectFirst, timeouts, onDirectFallbackToRelay,
+        )
     }
 
-    private suspend fun openAuto(
+    private suspend fun openRoute(
         profile: DeviceProfile,
         localDeviceName: String,
+        preference: Int,
         preferDirectFirst: Boolean,
         timeouts: ClientTimeouts,
         onDirectFallbackToRelay: (DeviceProfile) -> Unit,
     ): OpenedSession {
-        // Fast path: Relay disabled or unconfigured -> pure direct TLS with zero extra branching.
-        if (!profile.canUseRelay || relayConnector == null) {
-            return openDirectWithTracking(profile, localDeviceName, timeouts.connectMs)
-        }
-
-        // Relay-only device (explicit flag or blank direct IP).
-        if (profile.isRelayOnly) {
-            return openRelayWithTracking(profile, localDeviceName, timeouts.relayConnectMs)
-        }
-
-        val network = networkEnvironment.snapshot()
-        val runtimeState = runtimeRegistry.stateFor(profile.id)
-
-        val opId = currentDiagnosticOpId()
-
-        // Cellular-only optimization: skip guaranteed-to-fail 2s direct TCP timeout to RFC 1918 LAN IPs.
-        if (!network.hasLanTransport && LanAddressClassifier.isPrivateLanHost(profile.ip)) {
+        val canRelay = profile.canUseRelay && relayConnector != null
+        val initial = RustProtocol.initialRoute(preference, canRelay, profile.isRelayOnly)
+        // A fixed route never samples network state. Only AUTO with two candidates
+        // needs the network snapshot and the direct-failure cache.
+        val network = if (initial == NEED_NETWORK) networkEnvironment.snapshot() else null
+        val route = if (network == null) initial else RustProtocol.route(
+            canRelay, profile.isRelayOnly, network.hasLanTransport,
+            !network.hasLanTransport && LanAddressClassifier.isPrivateLanHost(profile.ip),
+            preferDirectFirst,
+            !preferDirectFirst && runtimeRegistry.stateFor(profile.id).shouldPreferRelayFirst(
+                diagnosticClock.epochMillis(), network.generation, directFailureTtlMs,
+            ),
+        )
+        val opId = if (network != null) currentDiagnosticOpId() else null
+        if (route == 2) {
             diagnostics.record(
                 level = DiagnosticLevel.DEBUG,
                 stage = DiagnosticStage.CONNECTION,
@@ -159,74 +131,57 @@ class TransportRouter(
                 deviceId = profile.id,
                 fields = mapOf("targetHost" to profile.ip),
             )
-            return openRelayWithTracking(profile, localDeviceName, timeouts.relayConnectMs)
         }
-
-        val nowMs = diagnosticClock.epochMillis()
-        val useRelayFirst = !preferDirectFirst && runtimeState.shouldPreferRelayFirst(
-            nowEpochMs = nowMs,
-            currentNetworkGeneration = network.generation,
-            directFailureTtlMs = directFailureTtlMs,
-        )
-
-        if (useRelayFirst) {
-            return try {
-                openRelayWithTracking(profile, localDeviceName, timeouts.relayConnectMs)
-            } catch (err: CancellationException) {
-                throw err
-            } catch (relayErr: ProtocolException) {
-                if (relayErr is ProtocolException.RelayAuthFailed) throw relayErr
-                diagnostics.record(
-                    level = DiagnosticLevel.DEBUG,
-                    stage = DiagnosticStage.CONNECTION,
-                    event = "router.relay_first_fallback_direct",
-                    opId = opId,
-                    deviceId = profile.id,
-                    errorKind = relayErr.errorKind,
+        // Only completed connector failures enter the Rust fallback policy.
+        // Coroutine cancellation bypasses it and cannot trigger another dial.
+        var direct: ProtocolException? = null
+        var relay: ProtocolException? = null
+        while (true) {
+            val step = RustProtocol.nextRoute(
+                route, direct != null, relay != null, relay is ProtocolException.RelayAuthFailed,
+                network?.hasLanTransport == true, profile.autoSelect, direct?.errorKind?.triggersLanRediscovery == true,
+            )
+            when (step) {
+                -1 -> throw checkNotNull(direct)
+                -2 -> throw checkNotNull(relay)
+                1 -> {
+                    if (relay != null) diagnostics.record(
+                        level = DiagnosticLevel.DEBUG,
+                        stage = DiagnosticStage.CONNECTION,
+                        event = "router.relay_first_fallback_direct",
+                        opId = opId,
+                        deviceId = profile.id,
+                        errorKind = relay.errorKind,
+                    )
+                    try {
+                        return openDirectWithTracking(profile, localDeviceName, timeouts.connectMs)
+                    } catch (err: ProtocolException) {
+                        direct = err
+                    }
+                }
+                4 -> return openRelayWithTracking(
+                    profile, localDeviceName, timeouts.relayConnectMs, RelayTunnelPurpose.EXPANSION,
                 )
-                openDirectWithTracking(profile, localDeviceName, timeouts.connectMs)
+                2, 3 -> {
+                    val session = try {
+                        openRelayWithTracking(profile, localDeviceName, timeouts.relayConnectMs)
+                    } catch (err: ProtocolException) {
+                        relay = err
+                        continue
+                    }
+                    if (direct != null) diagnostics.record(
+                        level = DiagnosticLevel.INFO,
+                        stage = DiagnosticStage.CONNECTION,
+                        event = "router.direct_fallback_relay",
+                        opId = opId,
+                        deviceId = profile.id,
+                        fields = mapOf("directErrorKind" to direct.errorKind.name),
+                    )
+                    if (step == 3) onDirectFallbackToRelay(profile)
+                    return session
+                }
+                else -> error("Invalid transport route")
             }
-        }
-
-        // Default LAN-first path: try direct first, fall back to relay on connectivity/TLS mismatch.
-        val directErr: ProtocolException = try {
-            return openDirectWithTracking(profile, localDeviceName, timeouts.connectMs)
-        } catch (err: CancellationException) {
-            throw err
-        } catch (err: ProtocolException) {
-            err
-        }
-
-        return try {
-            val relaySession = openRelayWithTracking(
-                profile = profile,
-                localDeviceName = localDeviceName,
-                timeoutMs = timeouts.relayConnectMs,
-            )
-            diagnostics.record(
-                level = DiagnosticLevel.INFO,
-                stage = DiagnosticStage.CONNECTION,
-                event = "router.direct_fallback_relay",
-                opId = opId,
-                deviceId = profile.id,
-                fields = mapOf("directErrorKind" to directErr.errorKind.name),
-            )
-            if (network.hasLanTransport && profile.autoSelect && directErr.errorKind.triggersLanRediscovery) {
-                onDirectFallbackToRelay(profile)
-            }
-            relaySession
-        } catch (err: CancellationException) {
-            throw err
-        } catch (relayErr: ProtocolException) {
-            // Preserve auth failures so the user knows their relay secret key is wrong; otherwise
-            // prefer directErr when LAN rediscovery can still locate a changed DHCP IP.
-            if (relayErr is ProtocolException.RelayAuthFailed) {
-                throw relayErr
-            }
-            if (network.hasLanTransport && profile.autoSelect && directErr.errorKind.triggersLanRediscovery) {
-                throw directErr
-            }
-            throw relayErr
         }
     }
 
@@ -294,6 +249,8 @@ class TransportRouter(
     }
 
     companion object {
+        private const val EXPAND_RELAY = -1
+        private const val NEED_NETWORK = -1
         const val LARGE_TRANSFER_DIRECT_FIRST_BYTES: Long = 10L * 1024L * 1024L
     }
 }

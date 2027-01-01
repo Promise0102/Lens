@@ -324,9 +324,16 @@ void CheckRadarRefresh(){
         radar::Snapshot state;
         radar::SetTestSnapshot(&state);
         Check(radar::Hit(x,43,w)==radar::RefreshHit&&radar::Interactive(radar::RefreshHit),"manual refresh target");
-        Check(radar::Hit(x,65,w)==radar::FirstRow&&radar::Hit(x,140,w)==radar::FirstRow+1,"refresh leaves source links intact");
+        Check(radar::Hit(x,57,w)==299&&radar::Hit(w-16,43,w)==299,"manual refresh stops at the button edges");
+        Check(radar::Hit(x,65,w)==radar::FirstRow&&radar::Hit(x,140,w)==radar::FirstRow&&
+              radar::Hit(x,183,w)==radar::FirstRow+1&&radar::Hit(x,219,w)==radar::FirstRow+1,
+              "both 115 DIP source cards retain their independent links");
+        Check(radar::Hit(x,175,w)==299&&radar::Hit(x,298,w)==299&&radar::Hit(15,219,w)==299,
+              "card margins and gutters stay inactive");
+        Check(radar::Hit(radar::IntervalLeft(w)-1,320,w)==299&&radar::Hit(w-18,320,w)==299&&
+              radar::Hit(x,305,w)==299&&radar::Hit(x,334,w)==299,"interval row excludes exterior edges");
         for(int i=0;i<static_cast<int>(radar::Intervals.size());++i)
-            Check(radar::Hit(radar::IntervalLeft(w)+(i+.5f)*radar::IntervalStep(w),219,w)==radar::FirstChoice+i,
+            Check(radar::Hit(radar::IntervalLeft(w)+(i+.5f)*radar::IntervalStep(w),320,w)==radar::FirstChoice+i,
                   "interval controls stay separate from refresh");
         state.loading=true;
         radar::SetTestSnapshot(&state);

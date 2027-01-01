@@ -6,6 +6,7 @@
 #include <limits>
 namespace fixture {bool original=false,startup=false,busy=false,folder=false;std::atomic<int> progress{510},ticks{0};}
 #include "mock-ports.h"
+#include "vendor/nlohmann/json.hpp"
 #include "isolated.inl"
 #include "isolated-progress.inl"
 namespace fs=std::filesystem;
@@ -229,6 +230,22 @@ static void PickerBeforeStart(){
     std::cout<<"PASS offline folder save, mock first-run creation, no real Explorer or user paths\n";
 }
 
+// Exercise the same owned frame and session projection as the pipe reader.
+static bool Phones(const std::string& raw,std::vector<lume::platform::windows::LinkPhone>& rows){
+    using namespace lume::shell::link;
+    auto* frame=lens_link_frame(Text(raw));
+    if(!frame)return false;
+    const Host host{nullptr,
+        [](void*,Op op,Text,int,const Look*)noexcept{return op==Op::ExitStatus?-1:0;},
+        [](void*,Query)noexcept{return Text("");}};
+    std::unique_ptr<Session,decltype(&lens_link_free)> session(lens_link_new(false),lens_link_free);
+    if(!lens_link_drain(session.get(),&host,false,frame))return false;
+    return lens_link_devices(session.get(),&rows,[](void* out,Text id,Text name,bool online)noexcept{
+        static_cast<std::vector<lume::platform::windows::LinkPhone>*>(out)->push_back(
+            {id.Copy(),lume::text::Wide(name.Copy()),online});
+        return true;
+    });
+}
 static void DeviceParser(){
     using namespace lume::shell;
     std::vector<lume::platform::windows::LinkPhone> rows;

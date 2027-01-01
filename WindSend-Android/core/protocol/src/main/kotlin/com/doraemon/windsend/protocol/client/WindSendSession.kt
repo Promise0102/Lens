@@ -2,17 +2,14 @@ package com.doraemon.windsend.protocol.client
 
 import com.doraemon.windsend.protocol.ProtocolException
 import com.doraemon.windsend.protocol.ProtocolException.UnconfirmedClipboardWrite
-import com.doraemon.windsend.protocol.RouteAction
-import com.doraemon.windsend.protocol.RouteDataType
-import com.doraemon.windsend.protocol.RouteRequestHead
-import com.doraemon.windsend.protocol.RouteResponseHead
 import com.doraemon.windsend.protocol.RouteTransferInfo
+import com.doraemon.windsend.protocol.RustProtocol
 import com.doraemon.windsend.protocol.SetRelayServerRequest
 import com.doraemon.windsend.protocol.UploadOperationInfo
-import com.doraemon.windsend.protocol.UploadType
 import com.doraemon.windsend.protocol.WireFrameCodec
 import com.doraemon.windsend.protocol.WireResponseFrame
 import com.doraemon.windsend.protocol.crypto.AesGcmCipher
+import com.doraemon.windsend.protocol.crypto.AuthHeader
 import com.doraemon.windsend.protocol.crypto.AuthHeaderGenerator
 import com.doraemon.windsend.protocol.io.PositionedByteSink
 import com.doraemon.windsend.protocol.io.PositionedByteSource
@@ -21,7 +18,6 @@ import com.doraemon.windsend.protocol.sync.StreamClipboardSyncTransport
 import com.doraemon.windsend.protocol.tls.TransportConnection
 import com.doraemon.windsend.protocol.transfer.ConnectionMode
 import com.doraemon.windsend.protocol.transfer.DownloadPlan
-import kotlinx.serialization.encodeToString
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
@@ -33,6 +29,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.encodeToString
 import java.io.Closeable
 import java.io.IOException
 import java.net.SocketTimeoutException
@@ -67,19 +64,7 @@ class WindSendSession(
 
     suspend fun ping(readTimeoutMs: Int = ClientTimeouts.DEFAULT_PROBE_TIMEOUT_MS) {
         val auth = authGenerator.generate(targetIp)
-        val request = RouteRequestHead(
-            action = RouteAction.PING,
-            deviceName = localDeviceName,
-            timeIp = auth.encryptedTimeIpHex,
-            aad = auth.aad,
-        )
-        val response = exchange(
-            request = request,
-            body = EMPTY_BYTES,
-            readTimeoutMs = readTimeoutMs,
-            maxResponseBodyBytes = WireFrameCodec.MAX_CONTROL_BODY_BYTES,
-        )
-        ensureOk(response.head)
+        val response = exchange(Rpc.PING, readTimeoutMs, auth = auth)
         val decrypted = cipher.decrypt(
             packet = response.body,
             aad = auth.aad.toByteArray(StandardCharsets.UTF_8),
@@ -95,33 +80,11 @@ class WindSendSession(
     suspend fun copy(
         readTimeoutMs: Int = ClientTimeouts.DEFAULT_READ_TIMEOUT_MS,
     ): CopyPayload = withContext(ioDispatcher) {
-        val auth = authGenerator.generate(targetIp)
-        val request = RouteRequestHead(
-            action = RouteAction.COPY,
-            deviceName = localDeviceName,
-            timeIp = auth.encryptedTimeIpHex,
-            aad = auth.aad,
-        )
-        val response = exchange(
-            request = request,
-            body = EMPTY_BYTES,
-            readTimeoutMs = readTimeoutMs,
-            maxResponseBodyBytes = WireFrameCodec.DEFAULT_MAX_BODY_BYTES,
-        )
-        ensureOk(response.head)
-        when (response.head.dataType) {
-            RouteDataType.TEXT, RouteDataType.UNKNOWN -> {
-                CopyPayload.Text(String(response.body, StandardCharsets.UTF_8))
-            }
-
-            RouteDataType.CLIP_IMAGE -> {
-                CopyPayload.Image(
-                    fileName = response.head.msg,
-                    pngBytes = response.body,
-                )
-            }
-
-            RouteDataType.FILES -> {
+        val response = exchange(Rpc.COPY, readTimeoutMs)
+        when (response.payload) {
+            Payload.TEXT -> CopyPayload.Text(String(response.body, StandardCharsets.UTF_8))
+            Payload.IMAGE -> CopyPayload.Image(response.head.msg, response.body)
+            Payload.FILES -> {
                 val jsonText = String(response.body, StandardCharsets.UTF_8)
                 val items = try {
                     WireFrameCodec.wireJson.decodeFromString<List<RouteTransferInfo>>(jsonText)
@@ -135,9 +98,7 @@ class WindSendSession(
                 )
             }
 
-            RouteDataType.BINARY -> {
-                throw ProtocolException.Framing("Unexpected binary dataType in copy response")
-            }
+            Payload.ACK -> throw ProtocolException.Framing("Missing copy response type")
         }
     }
 
@@ -145,68 +106,21 @@ class WindSendSession(
         text: String,
         readTimeoutMs: Int = ClientTimeouts.DEFAULT_READ_TIMEOUT_MS,
     ) {
-        val payloadBytes = text.toByteArray(StandardCharsets.UTF_8)
-        val auth = authGenerator.generate(targetIp)
-        val request = RouteRequestHead(
-            action = RouteAction.PASTE_TEXT,
-            deviceName = localDeviceName,
-            timeIp = auth.encryptedTimeIpHex,
-            aad = auth.aad,
-            dataLen = payloadBytes.size.toLong(),
-        )
-        val response = exchange(
-            request = request,
-            body = payloadBytes,
-            readTimeoutMs = readTimeoutMs,
-            maxResponseBodyBytes = WireFrameCodec.MAX_CONTROL_BODY_BYTES,
-        )
-        ensureOk(response.head)
+        exchange(Rpc.PASTE, readTimeoutMs, text.toByteArray(StandardCharsets.UTF_8))
     }
 
     suspend fun syncClipboard(
         input: SyncClipboardInput,
         readTimeoutMs: Int = ClientTimeouts.DEFAULT_READ_TIMEOUT_MS,
     ): SyncClipboardPayload {
-        val (syncDataType, payloadBytes) = when (input) {
-            is SyncClipboardInput.Text -> {
-                RouteDataType.TEXT to input.text.toByteArray(StandardCharsets.UTF_8)
-            }
-
-            is SyncClipboardInput.Image -> {
-                RouteDataType.CLIP_IMAGE to input.imageBytes
-            }
+        val response = when (input) {
+            is SyncClipboardInput.Text -> exchange(Rpc.SYNC_TEXT, readTimeoutMs, input.text.encodeToByteArray())
+            is SyncClipboardInput.Image -> exchange(Rpc.SYNC_IMAGE, readTimeoutMs, input.imageBytes)
         }
-        val auth = authGenerator.generate(targetIp)
-        val request = RouteRequestHead(
-            action = RouteAction.SYNC_TEXT,
-            deviceName = localDeviceName,
-            timeIp = auth.encryptedTimeIpHex,
-            aad = auth.aad,
-            dataLen = payloadBytes.size.toLong(),
-            syncDataType = syncDataType,
-        )
-        val response = exchange(
-            request = request,
-            body = payloadBytes,
-            readTimeoutMs = readTimeoutMs,
-            maxResponseBodyBytes = WireFrameCodec.DEFAULT_MAX_BODY_BYTES,
-        )
-        ensureOk(response.head)
-        return when (response.head.dataType) {
-            RouteDataType.CLIP_IMAGE -> SyncClipboardPayload.Image(
-                fileName = response.head.msg,
-                pngBytes = response.body,
-            )
-
-            RouteDataType.TEXT, RouteDataType.UNKNOWN -> SyncClipboardPayload.Text(
-                String(response.body, StandardCharsets.UTF_8),
-            )
-
-            RouteDataType.FILES, RouteDataType.BINARY -> {
-                throw ProtocolException.Framing(
-                    "Unexpected dataType '${response.head.dataType.wireName}' in syncClipboard response",
-                )
-            }
+        return when (response.payload) {
+            Payload.IMAGE -> SyncClipboardPayload.Image(response.head.msg, response.body)
+            Payload.TEXT -> SyncClipboardPayload.Text(String(response.body, StandardCharsets.UTF_8))
+            else -> throw ProtocolException.Framing("Missing sync response type")
         }
     }
 
@@ -219,26 +133,21 @@ class WindSendSession(
         info: UploadOperationInfo,
         readTimeoutMs: Int = ClientTimeouts.DEFAULT_READ_TIMEOUT_MS,
     ) {
-        validateUnsigned32("opId", opId)
-        val payloadBytes = WireFrameCodec.wireJson.encodeToString(info)
-            .toByteArray(StandardCharsets.UTF_8)
-        val auth = authGenerator.generate(targetIp)
-        val request = RouteRequestHead(
-            action = RouteAction.PASTE_FILE,
-            deviceName = localDeviceName,
-            timeIp = auth.encryptedTimeIpHex,
-            aad = auth.aad,
-            uploadType = UploadType.UPLOAD_INFO,
-            dataLen = payloadBytes.size.toLong(),
-            opID = opId,
-        )
-        val response = exchange(
-            request = request,
-            body = payloadBytes,
-            readTimeoutMs = readTimeoutMs,
-            maxResponseBodyBytes = WireFrameCodec.MAX_CONTROL_BODY_BYTES,
-        )
-        ensureOk(response.head)
+        val paths = info.uploadPaths?.let { map ->
+            val fields = Array(map.size * 4) { "" }
+            var i = 0
+            for ((key, entry) in map) {
+                fields[i++] = key
+                fields[i++] = entry.path
+                fields[i++] = entry.type.wireName
+                fields[i++] = entry.size?.toString().orEmpty()
+            }
+            fields
+        }
+        val payload = RustProtocol.uploadInfo(
+            info.filesSizeInThisOp, info.filesCountInThisOp, paths, info.emptyDirs?.toTypedArray(),
+        ) ?: throw ProtocolException.Framing("Unable to encode upload operation")
+        exchange(Rpc.UPLOAD_INFO, readTimeoutMs, payload, opId = opId)
     }
 
     /**
@@ -258,52 +167,20 @@ class WindSendSession(
         readTimeoutMs: Int = ClientTimeouts.DEFAULT_TRANSFER_READ_TIMEOUT_MS,
         onBytesWritten: (Int) -> Unit = {},
     ) {
-        validateUnsigned32("opId", opId)
-        validateUnsigned32("fileId", fileId)
-        require(relativePath.isNotBlank()) { "relativePath must not be blank" }
-        require(fileSize >= 0L) { "fileSize must be non-negative, got $fileSize" }
-        require(start >= 0L && end >= start && end <= fileSize) {
-            "Invalid part range [$start, $end) for fileSize=$fileSize"
-        }
-        if (fileSize == 0L) {
-            require(start == 0L && end == 0L) { "Empty file must use range [0, 0)" }
-        }
-
-        val auth = authGenerator.generate(targetIp)
-        val request = RouteRequestHead(
-            action = RouteAction.PASTE_FILE,
-            deviceName = localDeviceName,
-            timeIp = auth.encryptedTimeIpHex,
-            aad = auth.aad,
-            fileID = fileId,
-            fileSize = fileSize,
-            path = relativePath,
-            uploadType = UploadType.FILE,
-            start = start,
-            end = end,
-            dataLen = end - start,
-            opID = opId,
+        val request = Rpc.UPLOAD.prepare(
+            localDeviceName, authGenerator.generate(targetIp), opId = opId, fileId = fileId,
+            size = fileSize, start = start, end = end, path = relativePath,
         )
 
         // Closing TLS cannot unblock a provider pipe. Shared channels must outlive all their workers.
         val exclusiveSource = source.takeUnless { it.supportsRandomAccess }
         val response = runCancellableIo(readTimeoutMs, closeOnCancel = exclusiveSource) { checkActive ->
-            WireFrameCodec.writeRequestHeadAndStreamRange(
-                output = connection.output,
-                head = request,
-                source = source,
-                start = start,
-                end = end,
-                buffer = buffer,
-                onBytesWritten = onBytesWritten,
-                checkActive = checkActive,
-            )
-            WireFrameCodec.readResponseFrame(
-                input = connection.input,
-                maxBodyBytes = WireFrameCodec.MAX_CONTROL_BODY_BYTES,
-            )
+            WireFrameCodec.streamRange(
+                connection.output, fileId, source, start, request.rangeLength, buffer, onBytesWritten, checkActive,
+            ) { request.header }
+            WireFrameCodec.readResponseFrame(connection.input, request.maxBody)
         }
-        ensureOk(response.head)
+        Rpc.UPLOAD.accept(response.head)
     }
 
     /**
@@ -323,29 +200,16 @@ class WindSendSession(
         readTimeoutMs: Int = ClientTimeouts.DEFAULT_TRANSFER_READ_TIMEOUT_MS,
         onBytesWritten: (Int) -> Unit = {},
     ) {
-        require(remotePath.isNotBlank()) { "remotePath must not be blank" }
-        require(start >= 0L && end >= start) { "Invalid download range [$start, $end)" }
-        require(buffer.isNotEmpty()) { "Streaming scratch buffer must not be empty" }
-
-        val expectedBytes = end - start
-        val auth = authGenerator.generate(targetIp)
-        val request = RouteRequestHead(
-            action = RouteAction.DOWNLOAD,
-            deviceName = localDeviceName,
-            timeIp = auth.encryptedTimeIpHex,
-            aad = auth.aad,
-            path = remotePath,
-            start = start,
-            end = end,
-            dataLen = 0L,
+        val request = Rpc.DOWNLOAD.prepare(
+            localDeviceName, authGenerator.generate(targetIp), start = start, end = end, path = remotePath,
         )
-
+        require(buffer.isNotEmpty()) { "Streaming scratch buffer must not be empty" }
         val head = runCancellableIo(readTimeoutMs) { checkActive ->
             checkActive()
-            WireFrameCodec.writeRequestFrame(connection.output, request)
+            request.writeTo(connection.output)
             WireFrameCodec.readResponseHeadAndStreamBody(
                 input = connection.input,
-                expectedBytes = expectedBytes,
+                expectedBytes = request.rangeLength,
                 sink = sink,
                 startPosition = start,
                 buffer = buffer,
@@ -353,7 +217,7 @@ class WindSendSession(
                 checkActive = checkActive,
             )
         }
-        ensureOk(head)
+        Rpc.DOWNLOAD.accept(head)
     }
 
     /**
@@ -363,23 +227,7 @@ class WindSendSession(
         request: SetRelayServerRequest,
         readTimeoutMs: Int = ClientTimeouts.DEFAULT_READ_TIMEOUT_MS,
     ) {
-        val payloadBytes = WireFrameCodec.wireJson.encodeToString(request)
-            .toByteArray(StandardCharsets.UTF_8)
-        val auth = authGenerator.generate(targetIp)
-        val head = RouteRequestHead(
-            action = RouteAction.SET_RELAY_SERVER,
-            deviceName = localDeviceName,
-            timeIp = auth.encryptedTimeIpHex,
-            aad = auth.aad,
-            dataLen = payloadBytes.size.toLong(),
-        )
-        val response = exchange(
-            request = head,
-            body = payloadBytes,
-            readTimeoutMs = readTimeoutMs,
-            maxResponseBodyBytes = WireFrameCodec.MAX_CONTROL_BODY_BYTES,
-        )
-        ensureOk(response.head)
+        exchange(Rpc.RELAY, readTimeoutMs, WireFrameCodec.wireJson.encodeToString(request).encodeToByteArray())
     }
 
     /**
@@ -394,26 +242,7 @@ class WindSendSession(
         mode: ConnectionMode,
         readTimeoutMs: Int = ClientTimeouts.DEFAULT_READ_TIMEOUT_MS,
     ): ClipboardSyncTransport {
-        val auth = authGenerator.generate(targetIp)
-        val request = RouteRequestHead(
-            action = RouteAction.SUBSCRIBE_CLIPBOARD,
-            deviceName = localDeviceName,
-            timeIp = auth.encryptedTimeIpHex,
-            aad = auth.aad,
-            dataLen = 0L,
-        )
-        val response = exchange(
-            request = request,
-            body = EMPTY_BYTES,
-            readTimeoutMs = readTimeoutMs,
-            maxResponseBodyBytes = WireFrameCodec.MAX_CONTROL_BODY_BYTES,
-        )
-        ensureOk(response.head)
-        if (response.head.dataLen != 0L || response.body.isNotEmpty()) {
-            throw ProtocolException.Framing(
-                "subscribeClipboard transport upgrade must not include a response body (dataLen=${response.head.dataLen})",
-            )
-        }
+        exchange(Rpc.SUBSCRIBE, readTimeoutMs)
         closed.set(true)
         return StreamClipboardSyncTransport(
             connection = connection,
@@ -427,19 +256,13 @@ class WindSendSession(
      * returning a response frame.
      */
     suspend fun endConnection(writeTimeoutMs: Int = ClientTimeouts.DEFAULT_PROBE_TIMEOUT_MS) {
-        val auth = authGenerator.generate(targetIp)
-        val request = RouteRequestHead(
-            action = RouteAction.END_CONNECTION,
-            deviceName = localDeviceName,
-            timeIp = auth.encryptedTimeIpHex,
-            aad = auth.aad,
-        )
+        val request = Rpc.END.prepare(localDeviceName, authGenerator.generate(targetIp))
         // Socket.soTimeout only bounds blocking reads; enforce an explicit coroutine timeout so
         // runCancellableIo closes a half-open or backpressured relay socket promptly even inside
         // NonCancellable teardown blocks.
         val finished = withTimeoutOrNull(writeTimeoutMs.toLong().coerceAtLeast(1L)) {
             runCancellableIo(writeTimeoutMs) {
-                WireFrameCodec.writeRequestFrame(connection.output, request)
+                request.writeTo(connection.output)
             }
             true
         }
@@ -454,28 +277,35 @@ class WindSendSession(
         }
     }
 
+    private class Reply(frame: WireResponseFrame, val payload: Payload) {
+        val head = frame.head
+        val body = frame.body
+    }
+
     private suspend fun exchange(
-        request: RouteRequestHead,
-        body: ByteArray,
+        rpc: Rpc,
         readTimeoutMs: Int,
-        maxResponseBodyBytes: Int,
-    ): WireResponseFrame {
-        return runCancellableIo(readTimeoutMs) { checkActive ->
-            val frame = WireFrameCodec.RequestFrame(request, body)
+        body: ByteArray = EMPTY_BYTES,
+        opId: Long = 0,
+        auth: AuthHeader = authGenerator.generate(targetIp),
+    ): Reply {
+        val request = rpc.prepare(localDeviceName, auth, body, opId)
+        val frame = runCancellableIo(readTimeoutMs) { checkActive ->
             val output = connection.output
             checkActive()
             // A failed TLS write or flush cannot tell us how many bytes reached the peer.
-            // A complete rejection (including 401) is handled separately by ensureOk.
+            // A complete rejection (including 401) is classified after this block.
             var phase = UnconfirmedClipboardWrite.Phase.WRITE
             try {
-                frame.writeTo(output)
+                request.writeTo(output)
                 phase = UnconfirmedClipboardWrite.Phase.RESPONSE
-                WireFrameCodec.readResponseFrame(connection.input, maxResponseBodyBytes)
+                WireFrameCodec.readResponseFrame(connection.input, request.maxBody)
             } catch (err: Exception) {
-                val operation = request.clipboardWrite() ?: throw err
+                val operation = request.uncertainWrite ?: throw err
                 throw UnconfirmedClipboardWrite(operation, phase, mapSessionIoError(err))
             }
         }
+        return Reply(frame, rpc.accept(frame.head))
     }
 
     private suspend fun <T> runCancellableIo(
@@ -495,36 +325,10 @@ class WindSendSession(
         )
     }
 
-    private fun validateUnsigned32(name: String, value: Long) {
-        require(value in 1L..UNSIGNED_32_MAX) {
-            "$name must be a non-zero unsigned 32-bit integer, got $value"
-        }
-    }
-
-    private fun ensureOk(head: RouteResponseHead) {
-        if (head.isUnauthorized) {
-            throw ProtocolException.Unauthorized(head.msg.ifBlank { "Unauthorized (401)" })
-        }
-        if (!head.isSuccess) {
-            throw ProtocolException.RequestRejected(
-                statusCode = head.code,
-                message = head.msg.ifBlank { "Server rejected request with code ${head.code}" },
-            )
-        }
-    }
-
     companion object {
         private const val EXPECTED_PONG: String = "pong"
-        private const val UNSIGNED_32_MAX: Long = 0xFFFF_FFFFL
         private val EMPTY_BYTES = ByteArray(0)
     }
-}
-
-private fun RouteRequestHead.clipboardWrite(): UnconfirmedClipboardWrite.Operation? = when (action) {
-    RouteAction.PASTE_TEXT -> UnconfirmedClipboardWrite.Operation.PUSH_TEXT
-    // The desktop only returns a snapshot when there is no swap payload.
-    RouteAction.SYNC_TEXT -> if (dataLen > 0) UnconfirmedClipboardWrite.Operation.SWAP else null
-    else -> null
 }
 
 internal suspend fun <T> runCancellableBlockingIo(

@@ -4,6 +4,7 @@ $ErrorActionPreference='Stop'
 $root=(Resolve-Path -LiteralPath "$PSScriptRoot\..\..").Path
 if(Test-Path -LiteralPath "$root\toolchain\env.ps1"){. "$root\toolchain\env.ps1"}
 elseif(Test-Path -LiteralPath "$root\..\Lume-MiFi\toolchain\env.ps1"){. "$root\..\Lume-MiFi\toolchain\env.ps1"}
+$rust=& "$PSScriptRoot\..\rust-model.ps1"
 $native=(Resolve-Path -LiteralPath "$root\Lumedesktop-1.1.7\native-rebuild").Path
 $build=Join-Path $PSScriptRoot ("mock-"+[guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path "$build\Link" | Out-Null
@@ -24,16 +25,16 @@ try {
     $end=$src.IndexOf('bool LocalAddress(')
     if($start -lt 0 -or $end -le $start){throw 'unexpected host layout'}
     $src=$src.Substring(0,$start)+'bool StartupConflict(){return fixture::startup;} bool OtherInstance(){return fixture::original;} bool PortBusy(){return fixture::busy;}'+$src.Substring($end)
-    $start=$src.IndexOf('Json Addresses()')
+    $start=$src.IndexOf('AddressList Addresses()')
     $end=$src.IndexOf('using PasteLook=')
     if($start -lt 0 -or $end -le $start){throw 'unexpected address function'}
     $fake=@'
-Json Addresses(){
-    Json j=Json::array();
+AddressList Addresses(){
+    AddressList j;
     static const BYTE addresses[][4]={{192,168,0,1},{10,2,3,4},{172,31,5,2},{100,65,1,1},{127,0,0,1},{8,8,8,8},{172,32,0,1},{100,63,0,1},{100,128,0,1}};
     for (const auto& a:addresses) {
         if(!LocalAddress(a,Tailscale(L"Tailscale Tunnel")))continue;
-        j.push_back({{"ip","192.168.0.1"},{"name","mock"}});
+        j.emplace_back("192.168.0.1","mock");
     }
     if(LocalAddress(addresses[3],false))throw 1;
     return j;
@@ -54,7 +55,7 @@ bool OpenApk(){return fixture::folder;}
     $progress=$progress.Replace('std::chrono::milliseconds(1500)','std::chrono::milliseconds(12)')
     if ($progress -match 'EnumWindows|GetWindowThreadProcessId|CoCreateInstance|FindAll\(|GetCurrentPatternAs|QueryFullProcessImageName'){throw 'Fixture tried to retain actual Windows automation'}
     [IO.File]::WriteAllText("$build\isolated-progress.inl",$progress,[Text.UTF8Encoding]::new($false))
-    & cl.exe @flags "$PSScriptRoot\test.cpp" /Fe:test.exe /link user32.lib bcrypt.lib ole32.lib
+    & cl.exe @flags "$PSScriptRoot\test.cpp" /Fe:test.exe @rust /link user32.lib bcrypt.lib ole32.lib
     if($LASTEXITCODE){throw 'host build failed'}
     & "$build\test.exe"
     if($LASTEXITCODE){throw 'host integration checks failed'}

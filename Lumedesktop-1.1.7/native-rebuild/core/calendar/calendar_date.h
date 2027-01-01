@@ -38,6 +38,9 @@ int DayOfYear(Date date) noexcept;            // January 1 = 1; invalid = 0.
 int DaysSinceUnixEpoch(Date date) noexcept;  // Invalid dates return zero.
 std::optional<Date> AddDays(Date date, int offset) noexcept;
 
+// Both generated lunar and almanac tables span 1900 through 2100.
+extern "C" int lens_lunar_index(Date date) noexcept; // -1 outside the tables.
+
 // Always 42 consecutive cells, with weekStartsOn in [0, 6]. Invalid inputs return
 // an inactive grid. Year 0/10000 padding is retained but never selectable.
 std::array<DayCell, 42> MonthGrid(int year, int month, Date today, int weekStartsOn) noexcept;

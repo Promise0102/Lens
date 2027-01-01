@@ -1,19 +1,15 @@
 package com.doraemon.windsend.shortcut
 
+import com.doraemon.windsend.runtime.RustRuntime
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
 import com.doraemon.windsend.R
 import com.doraemon.windsend.transfer.TransferDirection
 import java.util.UUID
 
-private const val OPAQUE = 0xFF000000.toInt()
 private const val RGB_MASK = 0xFFFFFF
-private val hexRgb = Regex("[0-9a-fA-F]{6}")
 
-internal fun parseShortcutColor(input: String): Int? {
-    val rgb = input.trim().removePrefix("#")
-    return if (hexRgb.matches(rgb)) rgb.toInt(16) or OPAQUE else null
-}
+internal fun parseShortcutColor(input: String): Int? = RustRuntime.shortcutColor(input).takeUnless { it == 0 }
 
 internal fun Int.rgbHex() = (this and RGB_MASK).toString(16).padStart(6, '0').uppercase()
 
@@ -88,9 +84,6 @@ internal fun TransferDirection.deviceLabel(name: String): String = when (this) {
     TransferDirection.UPLOAD -> "$name \u2191"
     TransferDirection.DOWNLOAD -> "$name \u2193"
 }
-
-internal val TransferDirection.glyph: Int
-    get() = if (this == TransferDirection.UPLOAD) R.drawable.ic_arrow_upward else R.drawable.ic_arrow_downward
 
 internal val TransferDirection.clipboardLabel: Int
     get() = if (this == TransferDirection.UPLOAD) R.string.shortcut_auto_send else R.string.shortcut_auto_get

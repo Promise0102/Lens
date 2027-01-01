@@ -2,6 +2,10 @@ import com.doraemon.windsend.releaseconfig.AndroidVersionResolver
 import com.doraemon.windsend.releaseconfig.ReleaseSigningResolution
 import com.doraemon.windsend.releaseconfig.ReleaseSigningResolver
 import org.gradle.api.GradleException
+import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.testing.Test
+import org.gradle.process.CommandLineArgumentProvider
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import java.io.File
 import java.util.Properties
@@ -49,6 +53,47 @@ val releaseSigning = ReleaseSigningResolver.resolve(
     env = System.getenv(),
     storeFileExists = { file(it).isFile },
 )
+
+val lensRust = rootProject.file("../rust")
+val hostOutput = layout.buildDirectory.dir("generated/lumalink/host")
+
+abstract class BuildLumaLinkProtocol : Exec() {
+    @get:OutputDirectory
+    abstract val jniOutput: DirectoryProperty
+}
+
+// AGP owns the generated directory and wires the matching JNI merge task.
+androidComponents.onVariants { variant ->
+    val name = variant.name.replaceFirstChar { it.uppercase() }
+    val protocol = tasks.register<BuildLumaLinkProtocol>("build${name}LumaLinkProtocol") {
+        workingDir(lensRust)
+        environment("CARGO_NDK_PLATFORM", "26")
+        if (gradle.startParameter.isOffline) environment("CARGO_NET_OFFLINE", "true")
+        executable = "cargo"
+        args("ndk", "-t", "arm64-v8a", "-t", "armeabi-v7a", "-t", "x86", "-t", "x86_64")
+        val destination = jniOutput
+        argumentProviders.add(CommandLineArgumentProvider {
+            listOf("-o", destination.get().asFile.absolutePath, "build", "--locked", "--release", "-p", "lumalink-android")
+        })
+        inputs.files(lensRust.resolve("Cargo.toml"), lensRust.resolve("Cargo.lock"))
+        inputs.dir(lensRust.resolve("lumalink-android"))
+    }
+    variant.sources.jniLibs?.addGeneratedSourceDirectory(protocol, BuildLumaLinkProtocol::jniOutput)
+}
+
+// JVM unit tests run a host library. They cannot load Android shared objects.
+val buildHostProtocol = tasks.register<Exec>("buildHostLumaLinkProtocol") {
+    workingDir(lensRust)
+    if (gradle.startParameter.isOffline) environment("CARGO_NET_OFFLINE", "true")
+    commandLine(
+        "cargo", "build", "--locked", "-p", "lumalink-android",
+        "--target-dir", hostOutput.get().asFile.absolutePath,
+    )
+}
+tasks.withType<Test>().configureEach {
+    dependsOn(buildHostProtocol)
+    systemProperty("java.library.path", hostOutput.get().dir("debug").asFile.absolutePath)
+}
 
 android {
     namespace = "com.doraemon.windsend"
@@ -166,8 +211,6 @@ dependencies {
     implementation(libs.androidx.compose.ui.graphics)
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.compose.material3)
-    // Prefer material-icons-core + vector drawables over material-icons-extended to avoid ~11 MB of unused DEX classes.
-    implementation(libs.androidx.compose.material.icons.core)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
 

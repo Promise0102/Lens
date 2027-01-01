@@ -13,6 +13,7 @@ add_library(lume-application-settings-session STATIC
 )
 target_include_directories(lume-application-settings-session PUBLIC "${_application_settings_root}")
 target_compile_features(lume-application-settings-session PUBLIC cxx_std_17)
+target_link_libraries(lume-application-settings-session PRIVATE lens-rust-core)
 target_compile_definitions(lume-application-settings-session PRIVATE
   UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00 WINVER=0x0A00)
 target_link_libraries(lume-application-settings-session PRIVATE Threads::Threads winhttp advapi32 user32 bcrypt shell32 ole32 oleaut32 taskschd)

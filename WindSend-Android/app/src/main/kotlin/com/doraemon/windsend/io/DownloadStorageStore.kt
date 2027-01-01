@@ -29,6 +29,7 @@ import com.doraemon.windsend.protocol.transfer.DownloadTargetBucket
 import com.doraemon.windsend.protocol.transfer.OpenedDownloadTarget
 import com.doraemon.windsend.protocol.transfer.SavedDownloadItem
 import com.doraemon.windsend.protocol.transfer.TransferPathSanitizer
+import com.doraemon.windsend.runtime.RustRuntime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -36,9 +37,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.io.FileOutputStream
 import java.io.IOException
 import java.net.URLDecoder
+import java.nio.channels.Channels
 import java.nio.charset.StandardCharsets
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
@@ -78,6 +79,12 @@ class DownloadStorageStore(
 ) {
     private val contentResolver: ContentResolver = context.contentResolver
 
+    private fun SaveDirectoryConfig.target(bucket: DownloadTargetBucket): Int =
+        RustRuntime.storageTarget(
+            bucket == DownloadTargetBucket.IMAGES, fileTreeUri.orEmpty(), imageTreeUri.orEmpty(),
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q,
+        )
+
     suspend fun saveClipboardImage(
         rawFileName: String,
         pngBytes: ByteArray,
@@ -86,17 +93,17 @@ class DownloadStorageStore(
         val fileName = normalizeImageFileName(rawFileName)
         val mimeType = FileActionLauncher.mimeTypeForFileName(fileName)
         val config = configProvider()
-        val customImageTree = config.imageTreeUri?.takeIf { it.isNotBlank() }
+        val target = config.target(DownloadTargetBucket.IMAGES)
 
         val savedUri = try {
-            if (customImageTree != null) {
+            if (target == SAF) {
                 writeBytesToSafTree(
-                    treeUri = customImageTree.toUri(),
+                    treeUri = checkNotNull(config.imageTreeUri).toUri(),
                     fileName = fileName,
                     mimeType = mimeType,
                     bytes = pngBytes,
                 )
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            } else if (target == MEDIA_STORE && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 writeBytesToMediaStoreImages(
                     fileName = fileName,
                     mimeType = mimeType,
@@ -127,7 +134,7 @@ class DownloadStorageStore(
                 errorKind = errorKind,
                 fields = mapOf(
                     "fileName" to fileName,
-                    "customSaf" to (customImageTree != null).toString(),
+                    "customSaf" to (target == SAF).toString(),
                     "errorType" to err::class.java.simpleName,
                     "errorMessage" to (err.message ?: "no message"),
                 ),
@@ -143,7 +150,7 @@ class DownloadStorageStore(
             fields = mapOf(
                 "fileName" to fileName,
                 "sizeBytes" to pngBytes.size.toString(),
-                "customSaf" to (customImageTree != null).toString(),
+                "customSaf" to (target == SAF).toString(),
             ),
         )
         SavedMediaHandle(
@@ -170,10 +177,10 @@ class DownloadStorageStore(
             val clean = TransferPathSanitizer.joinRelativePath(relativePath)
             if (clean.isEmpty()) return@withContext true
 
-            val customFileTree = config.fileTreeUri?.takeIf { it.isNotBlank() }
-            if (customFileTree != null) {
+            val target = config.target(DownloadTargetBucket.FILES)
+            if (target == SAF) {
                 try {
-                    ensureSafSubdirectory(customFileTree.toUri(), clean)
+                    ensureSafSubdirectory(checkNotNull(config.fileTreeUri).toUri(), clean)
                 } catch (err: SecurityException) {
                     throw ProtocolException.StoragePermission(SAF_INACCESSIBLE_DETAIL, err)
                 } catch (err: IllegalArgumentException) {
@@ -182,7 +189,7 @@ class DownloadStorageStore(
                 return@withContext true
             }
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            if (target == MEDIA_STORE) {
                 // MediaStore represents folder structure via each file's RELATIVE_PATH rather than
                 // standalone empty directory rows; return false so completion UI reflects the skip.
                 diagnostics.record(
@@ -197,40 +204,28 @@ class DownloadStorageStore(
 
             val root = resolveLegacyRootDir(DownloadTargetBucket.FILES)
             val targetDir = File(root, clean)
-            if (!targetDir.exists() && !targetDir.mkdirs()) {
+            if (!targetDir.isDirectory && !targetDir.mkdirs() && !targetDir.isDirectory) {
                 throw IOException("Failed to create directory: ${targetDir.name}")
             }
             true
         }
 
         override suspend fun openFileSink(entry: DownloadFileEntry): OpenedDownloadTarget =
-            withContext(ioDispatcher) {
-                val viewerMimeType = FileActionLauncher.mimeTypeForFileName(entry.fileName)
-                val storageMimeType = FileActionLauncher.storageMimeTypeForFileName(entry.fileName)
-                val customTree = when (entry.bucket) {
-                    DownloadTargetBucket.IMAGES -> config.imageTreeUri
-                    DownloadTargetBucket.FILES -> config.fileTreeUri
-                }?.takeIf { it.isNotBlank() }
-
-                if (customTree != null) {
-                    return@withContext openSafFileSink(
-                        treeUri = customTree.toUri(),
-                        entry = entry,
-                        storageMimeType = storageMimeType,
-                        viewerMimeType = viewerMimeType,
-                    )
+            claimDownloadTarget(ioDispatcher) {
+                val viewer = FileActionLauncher.mimeTypeForFileName(entry.fileName)
+                val storage = FileActionLauncher.storageMimeTypeForFileName(entry.fileName)
+                when (config.target(entry.bucket)) {
+                    SAF -> {
+                        val tree = if (entry.bucket == DownloadTargetBucket.IMAGES) config.imageTreeUri else config.fileTreeUri
+                        openSafFileSink(checkNotNull(tree).toUri(), entry, storage, viewer)
+                    }
+                    MEDIA_STORE -> {
+                        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) error("MediaStore needs Android 10")
+                        openMediaStoreSink(entry, storage, viewer, currentDiagnosticOpId())
+                    }
+                    LEGACY -> openLegacyFileSink(entry, viewer)
+                    else -> error("Invalid download backend")
                 }
-
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    return@withContext openMediaStoreSink(
-                        entry = entry,
-                        storageMimeType = storageMimeType,
-                        viewerMimeType = viewerMimeType,
-                        opId = currentDiagnosticOpId(),
-                    )
-                }
-
-                openLegacyFileSink(entry = entry, mimeType = viewerMimeType)
             }
 
         private suspend fun openSafFileSink(
@@ -380,41 +375,40 @@ class DownloadStorageStore(
             } else {
                 File(root, entry.relativeParentDir)
             }
-            if (!parentDir.exists() && !parentDir.mkdirs()) {
+            if (!parentDir.isDirectory && !parentDir.mkdirs() && !parentDir.isDirectory) {
                 throw IOException("Failed to create folder '${parentDir.name}'")
             }
-            val targetFile = generateUniqueFile(parentDir, entry.fileName)
-            val isAppPrivate = isInsideAppExternalDir(targetFile)
-            val shareUri = FileProvider.getUriForFile(
-                context,
-                "${context.packageName}.fileprovider",
-                targetFile,
-            )
-
-            val sink = FileChannelByteSink.create(
-                path = targetFile.toPath(),
-                onCommit = {
-                    if (!isAppPrivate && (
-                            TransferPathSanitizer.isImageFileName(targetFile.name) ||
-                                TransferPathSanitizer.isVideoFileName(targetFile.name)
-                        )
-                    ) {
-                        MediaScannerConnection.scanFile(context, arrayOf(targetFile.absolutePath), null, null)
-                    }
-                },
-                onAbort = { runCatching { targetFile.delete() } },
-            )
-            return OpenedDownloadTarget(
-                sink = sink,
-                descriptor = SavedDownloadItem(
-                    displayName = targetFile.name,
-                    relativePath = entry.relativePath,
-                    sizeBytes = entry.sizeBytes,
-                    bucket = entry.bucket,
-                    locationUri = shareUri.toString(),
-                    mimeType = mimeType,
-                ),
-            )
+            val owner = LegacyDownload.open(parentDir, entry.fileName)
+            val file = owner.file
+            try {
+                val shareUri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                val scan = !isInsideAppExternalDir(file) && (
+                    TransferPathSanitizer.isImageFileName(file.name) || TransferPathSanitizer.isVideoFileName(file.name)
+                )
+                val sink = FileChannelByteSink(
+                    channel = owner.channel,
+                    onCommit = {
+                        owner.commit {
+                            if (scan) MediaScannerConnection.scanFile(context, arrayOf(file.absolutePath), null, null)
+                        }
+                    },
+                    onAbort = owner::abort,
+                )
+                return OpenedDownloadTarget(
+                    sink = sink,
+                    descriptor = SavedDownloadItem(
+                        displayName = file.name,
+                        relativePath = entry.relativePath,
+                        sizeBytes = entry.sizeBytes,
+                        bucket = entry.bucket,
+                        locationUri = shareUri.toString(),
+                        mimeType = mimeType,
+                    ),
+                )
+            } catch (failure: Throwable) {
+                owner.abort()
+                throw failure
+            }
         }
 
         private suspend fun ensureSafSubdirectory(treeUri: Uri, relativeDir: String): String {
@@ -548,23 +542,24 @@ class DownloadStorageStore(
     ): Uri {
         val root = resolveLegacyRootDir(bucket)
         val dir = if (relativeParentDir.isEmpty()) root else File(root, relativeParentDir)
-        if (!dir.exists() && !dir.mkdirs()) {
+        if (!dir.isDirectory && !dir.mkdirs() && !dir.isDirectory) {
             throw IOException("Failed to create folder '${dir.name}'")
         }
-        val target = generateUniqueFile(dir, fileName)
+        val owner = LegacyDownload.open(dir, fileName)
+        val target = owner.file
         try {
-            FileOutputStream(target).use { out ->
-                out.write(bytes)
-                out.flush()
+            Channels.newOutputStream(owner.channel).use { it.write(bytes) }
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", target)
+            owner.commit {
+                if (!isInsideAppExternalDir(target)) {
+                    MediaScannerConnection.scanFile(context, arrayOf(target.absolutePath), null, null)
+                }
             }
-        } catch (err: Throwable) {
-            runCatching { target.delete() }
-            throw err
+            return uri
+        } catch (failure: Throwable) {
+            owner.abort()
+            throw failure
         }
-        if (!isInsideAppExternalDir(target)) {
-            MediaScannerConnection.scanFile(context, arrayOf(target.absolutePath), null, null)
-        }
-        return FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", target)
     }
 
     @RequiresApi(Build.VERSION_CODES.Q)
@@ -600,10 +595,7 @@ class DownloadStorageStore(
     }
 
     private fun normalizeImageFileName(rawName: String): String {
-        val cleaned = TransferPathSanitizer.sanitizeFileName(rawName, fallback = "")
-        if (cleaned.isNotEmpty()) {
-            return if (TransferPathSanitizer.isImageFileName(cleaned)) cleaned else "$cleaned.png"
-        }
+        RustRuntime.storageName(0, rawName)?.let { return it }
         val stamp = IMAGE_TIMESTAMP_FORMAT.format(LocalDateTime.now())
         return "$stamp.png"
     }
@@ -624,28 +616,15 @@ class DownloadStorageStore(
             val decoded = runCatching {
                 URLDecoder.decode(uriString, StandardCharsets.UTF_8.name())
             }.getOrDefault(uriString)
-            val afterTree = decoded.substringAfter("/tree/", missingDelimiterValue = decoded)
-            val afterVolume = afterTree.substringAfter(':', missingDelimiterValue = afterTree)
-                .trim('/')
-            if (afterVolume.isNotEmpty()) return afterVolume
-            return afterTree.substringBefore(':').ifBlank { null }
+            return RustRuntime.storageName(2, decoded)
         }
 
-        fun generateUniqueFile(parentDir: File, desiredName: String): File {
-            val initial = File(parentDir, desiredName)
-            if (!initial.exists()) return initial
+        fun generateUniqueFile(parentDir: File, desiredName: String): File =
+            LegacyDownload.preview(parentDir, desiredName)
 
-            val dotIdx = desiredName.lastIndexOf('.')
-            val baseName = if (dotIdx > 0) desiredName.substring(0, dotIdx) else desiredName
-            val extension = if (dotIdx > 0) desiredName.substring(dotIdx) else ""
-            for (suffix in 1..MAX_UNIQUE_NAME_ATTEMPTS) {
-                val candidate = File(parentDir, "$baseName($suffix)$extension")
-                if (!candidate.exists()) return candidate
-            }
-            return File(parentDir, "${baseName}_${System.currentTimeMillis()}$extension")
-        }
-
-        private const val MAX_UNIQUE_NAME_ATTEMPTS: Int = 999
+        private const val SAF = 1
+        private const val MEDIA_STORE = 2
+        private const val LEGACY = 3
         private const val SAF_INACCESSIBLE_DETAIL: String = "SAF custom save directory is inaccessible"
     }
 }

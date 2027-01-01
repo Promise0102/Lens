@@ -99,6 +99,11 @@ struct Weather {
     std::array<Hour,6> hourly{};
     std::size_t hours = 0;
 };
+struct FocusState {
+    std::uint64_t deadline;
+    unsigned remaining;
+    bool finished;
+};
 class Model final {
 public:
     bool Update(Media); // True when the rendered playback state changed.
@@ -106,13 +111,11 @@ public:
     void StartFocus(std::uint64_t now);
     void CancelFocus();
     bool Tick(std::uint64_t now);
-    unsigned RemainingSeconds() const { return remaining_; }
-    bool Focusing() const { return deadline_ != 0; }
-    bool Finished() const { return finished_; }
+    unsigned RemainingSeconds() const { return focus_.remaining; }
+    bool Focusing() const { return focus_.deadline != 0; }
+    bool Finished() const { return focus_.finished; }
 private:
     Media media_;
-    std::uint64_t deadline_ = 0;
-    unsigned remaining_ = 0;
-    bool finished_ = false;
+    FocusState focus_{};
 };
 }

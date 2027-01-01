@@ -90,7 +90,8 @@ public:
     WidgetMaterialState MaterialState()const;
     static constexpr UINT UpdateMessage=WM_APP+0x620;
 private:
-    struct State;
-    std::unique_ptr<State> state_;
+    NativeWidgetWindow(const NativeWidgetWindow&)=delete;
+    NativeWidgetWindow& operator=(const NativeWidgetWindow&)=delete;
+    const void* state_=nullptr;
 };
 }

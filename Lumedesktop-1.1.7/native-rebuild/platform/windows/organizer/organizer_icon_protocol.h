@@ -25,4 +25,8 @@ struct Message {
     wchar_t menuPaths[MaxPath]{};
     std::uint32_t pixels[MaxPixels]{};
 };
+// Wire offsets shared with rust/lens-icon-host/src/ipc.rs.
+static_assert(offsetof(Message,dockPhase)==72 && offsetof(Message,path)==76);
+static_assert(offsetof(Message,menuPaths)==65612 && offsetof(Message,pixels)==131148);
+static_assert(sizeof(Message)==393296);
 }

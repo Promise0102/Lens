@@ -1,6 +1,7 @@
 package com.doraemon.windsend.protocol.sync
 
 import com.doraemon.windsend.protocol.ProtocolException
+import com.doraemon.windsend.protocol.RustProtocol
 
 /**
  * Wire protocol models for `subscribeClipboard` v1, mirroring `windSend-rs/src/sync/sync_frame.rs`.
@@ -30,28 +31,22 @@ enum class SyncHtmlMode(val wireName: String) {
     }
 }
 
-enum class SyncCloseCode(
-    val wireName: String,
-    /**
-     * When true, the existing `sessionId` cannot resume automatically over the same session state.
-     */
-    val preventsAutomaticResume: Boolean,
-    /**
-     * When true, a higher-level UI controller may recover by opening a brand-new `sessionId`
-     * (for example after the 120s detached TTL expires while the app was backgrounded).
-     */
-    val allowsFreshSessionRecovery: Boolean,
-) {
-    NORMAL("normal", preventsAutomaticResume = false, allowsFreshSessionRecovery = false),
-    USER_STOPPED("userStopped", preventsAutomaticResume = true, allowsFreshSessionRecovery = false),
-    SESSION_REPLACED("sessionReplaced", preventsAutomaticResume = false, allowsFreshSessionRecovery = false),
-    SESSION_EXPIRED("sessionExpired", preventsAutomaticResume = true, allowsFreshSessionRecovery = true),
-    RESUME_REJECTED("resumeRejected", preventsAutomaticResume = true, allowsFreshSessionRecovery = true),
-    SERVER_SHUTDOWN("serverShutdown", preventsAutomaticResume = false, allowsFreshSessionRecovery = false),
-    PROTOCOL_ERROR("protocolError", preventsAutomaticResume = true, allowsFreshSessionRecovery = false),
-    UNSUPPORTED_VERSION("unsupportedVersion", preventsAutomaticResume = true, allowsFreshSessionRecovery = false),
-    UNSUPPORTED_CAPABILITIES("unsupportedCapabilities", preventsAutomaticResume = true, allowsFreshSessionRecovery = false),
+enum class SyncCloseCode(val wireName: String) {
+    NORMAL("normal"),
+    USER_STOPPED("userStopped"),
+    SESSION_REPLACED("sessionReplaced"),
+    SESSION_EXPIRED("sessionExpired"),
+    RESUME_REJECTED("resumeRejected"),
+    SERVER_SHUTDOWN("serverShutdown"),
+    PROTOCOL_ERROR("protocolError"),
+    UNSUPPORTED_VERSION("unsupportedVersion"),
+    UNSUPPORTED_CAPABILITIES("unsupportedCapabilities"),
     ;
+
+    private val policy = RustProtocol.closePolicy(wireName)
+    val preventsAutomaticResume: Boolean get() = policy and 1 != 0
+    val allowsFreshSessionRecovery: Boolean get() = policy and 2 != 0
+    internal val framingError: Boolean get() = policy and 4 != 0
 
     companion object {
         private val byWireName = entries.associateBy(SyncCloseCode::wireName)

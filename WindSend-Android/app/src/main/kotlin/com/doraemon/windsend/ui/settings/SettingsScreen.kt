@@ -1,42 +1,30 @@
 package com.doraemon.windsend.ui.settings
 
+import com.doraemon.windsend.ui.rust.SettingsTree
+import com.doraemon.windsend.ui.rust.Setting
+import com.doraemon.windsend.ui.rust.RustBox
+import com.doraemon.windsend.ui.rust.RustColumn
+import com.doraemon.windsend.ui.rust.RustStackScope
+import com.doraemon.windsend.ui.rust.CanvasTool
 import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import com.doraemon.windsend.ui.rust.rustScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
+import com.doraemon.windsend.ui.rust.RustDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
+import com.doraemon.windsend.ui.rust.RustScaffold
+import com.doraemon.windsend.ui.rust.RustText
+import com.doraemon.windsend.ui.rust.RustTopBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -47,13 +35,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalResources
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -118,17 +103,10 @@ internal fun SettingsScreen(
     val layoutDirection = LocalLayoutDirection.current
     val resources = LocalResources.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    var showLevelMenu by remember { mutableStateOf(false) }
-    var showDeviceNameDialog by remember { mutableStateOf(false) }
-    var showFilePickerDialog by remember { mutableStateOf(false) }
+    var selectedForm by remember { mutableStateOf<Setting?>(null) }
     val syncTarget = settings.pullSyncTarget
     val syncDevice = (syncTarget as? PullSyncTarget.Specific)?.resolve(devices)
     val followsFirstDevice = syncTarget == PullSyncTarget.FirstDevice
-    var showPullSyncDialog by remember { mutableStateOf(false) }
-    var showVpnDialog by remember { mutableStateOf(false) }
-    var showLanguageDialog by remember { mutableStateOf(false) }
-    var showHistoryDaysDialog by remember { mutableStateOf(false) }
-    var showHistoryCountDialog by remember { mutableStateOf(false) }
     var notificationsEnabled by remember {
         mutableStateOf(hasNotificationPermission(context))
     }
@@ -196,486 +174,202 @@ internal fun SettingsScreen(
         }
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                colors = scaffoldTopBarColors(),
-                title = { Text(stringResource(R.string.settings_title)) },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            Icons.AutoMirrored.Outlined.ArrowBack,
-                            contentDescription = stringResource(R.string.common_back),
+    @Composable
+    fun RenderSetting(setting: Setting) {
+        when (setting) {
+            Setting.Name -> NavigationSettingRow(
+                R.string.settings_local_device_name, "smartphone",
+                settings.localDeviceName, onClick = { selectedForm = Setting.Name },
+            )
+            Setting.Backup -> BackupSettingsRow(onOpenBackup)
+            Setting.Shortcuts -> ShortcutSettingsRow(shortcuts, devices)
+            Setting.Tiles -> TileSettingsRow()
+            Setting.PullSync -> {
+                val pullSyncLabel = when {
+                    followsFirstDevice -> stringResource(R.string.settings_pull_sync_first)
+                    syncDevice != null -> syncDevice.name
+                    else -> stringResource(R.string.settings_pull_sync_disabled)
+                }
+                NavigationSettingRow(
+                    R.string.settings_pull_sync_device, "sync",
+                    pullSyncLabel, onClick = { selectedForm = Setting.PullSync },
+                )
+            }
+            Setting.FileFolder -> NavigationSettingRow(
+                R.string.settings_file_save_dir, "folder",
+                fileSaveDisplay ?: stringResource(R.string.settings_file_save_dir_default),
+                reset = if (settings.fileSaveTreeUri != null) ({ onFileSaveTreeChanged(null) }) else null,
+            ) {
+                launchDirectoryPicker(purpose = PURPOSE_SAVE_FILE_DIR) {
+                    fileDirPicker.launch(null)
+                }
+            }
+            Setting.ImageFolder -> NavigationSettingRow(
+                R.string.settings_image_save_dir, "image",
+                imageSaveDisplay ?: stringResource(R.string.settings_image_save_dir_default),
+                reset = if (settings.imageSaveTreeUri != null) ({ onImageSaveTreeChanged(null) }) else null,
+            ) {
+                launchDirectoryPicker(purpose = PURPOSE_SAVE_IMAGE_DIR) {
+                    imageDirPicker.launch(null)
+                }
+            }
+            Setting.Picker -> {
+                val filePickerSummary = when (val pref = settings.filePickerPreference) {
+                    FilePickerPreference.SystemDocument -> {
+                        stringResource(R.string.settings_file_picker_system_document)
+                    }
+
+                    FilePickerPreference.SystemContent -> {
+                        stringResource(R.string.settings_file_picker_system_content)
+                    }
+
+                    is FilePickerPreference.CustomApp -> {
+                        stringResource(
+                            R.string.settings_file_picker_custom_summary,
+                            customPickerLabel ?: pref.packageName,
                         )
                     }
+                }
+                NavigationSettingRow(
+                    R.string.settings_file_picker, "file_present",
+                    filePickerSummary, onClick = { selectedForm = Setting.Picker },
+                )
+            }
+            Setting.Routing -> NavigationSettingRow(
+                R.string.settings_vpn_routing, "security",
+                stringResource(settings.vpnRouting.labelRes()), onClick = { selectedForm = Setting.Routing },
+            )
+            Setting.Notifications -> NavigationSettingRow(
+                R.string.settings_transfer_notifications, "devices",
+                stringResource(R.string.settings_transfer_notifications_disabled), onClick = onEnableTransferNotifications,
+            )
+            Setting.Language -> {
+                val languageLabel = stringResource(settings.appLanguage.labelRes())
+                NavigationSettingRow(
+                    R.string.settings_language, "language",
+                    languageLabel, onClick = { selectedForm = Setting.Language },
+                )
+            }
+            Setting.SystemTheme -> SwitchSettingRow(
+                headlineText = stringResource(R.string.settings_follow_system_theme),
+                glyph = "brightness_auto",
+                checked = settings.themePreference == ThemePreference.FOLLOW_SYSTEM,
+                onCheckedChange = onFollowSystemThemeChanged,
+            )
+            Setting.DynamicColor -> SwitchSettingRow(
+                headlineText = stringResource(R.string.settings_dynamic_color),
+                supportingText = stringResource(R.string.settings_dynamic_color_subtitle),
+                glyph = "palette",
+                checked = settings.useDynamicColor,
+                onCheckedChange = onDynamicColorChanged,
+            )
+            Setting.History -> NavigationSettingRow(
+                R.string.settings_history_open, "history",
+                stringResource(R.string.settings_history_open_subtitle), onClick = onOpenHistory,
+            )
+            Setting.RetentionDays -> NavigationSettingRow(
+                R.string.settings_history_max_days, "calendar_today",
+                formatRetentionDays(resources, settings.historyMaxDays), onClick = { selectedForm = Setting.RetentionDays },
+            )
+            Setting.RetentionCount -> NavigationSettingRow(
+                R.string.settings_history_max_count, "storage",
+                formatRetentionCount(resources, settings.historyMaxCount), onClick = { selectedForm = Setting.RetentionCount },
+            )
+            Setting.LogLevel -> NavigationSettingRow(
+                R.string.settings_min_log_level, "tune",
+                settings.diagnosticMinLevel.name, onClick = { selectedForm = Setting.LogLevel },
+            )
+            Setting.Diagnostics -> {
+                val startupSummary = startupMetrics.firstFrameMillis?.let {
+                    stringResource(R.string.settings_first_frame_ms, it)
+                } ?: stringResource(R.string.settings_measuring_first_frame)
+                NavigationSettingRow(
+                    R.string.settings_diagnostics_entry, "bug_report",
+                    pluralStringResource(R.plurals.settings_diagnostics_summary,
+                        recordedEventCount.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+                        recordedEventCount, startupSummary), onClick = onOpenDiagnostics,
+                )
+            }
+        }
+    }
+
+    val tree = remember(notificationsEnabled) { SettingsTree(Build.VERSION.SDK_INT, notificationsEnabled) }
+    RustScaffold(
+        topBar = {
+            RustTopBar(
+                colors = scaffoldTopBarColors(),
+                title = { RustText(stringResource(R.string.settings_title)) },
+                navigationIcon = {
+                    CanvasTool("back", stringResource(R.string.common_back), onClick = onBack)
                 },
             )
         },
     ) { innerPadding ->
-        Box(
+        RustBox(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding.withoutBottom(layoutDirection))
-                .verticalScroll(rememberScrollState()),
+                .rustScroll(rememberScrollState()),
             contentAlignment = Alignment.TopCenter,
         ) {
-            Column(
+            RustColumn(
                 modifier = Modifier
                     .centeredMaxContentWidth()
-                    .padding(
-                        start = 16.dp,
-                        top = 16.dp,
-                        end = 16.dp,
-                        bottom = 16.dp + innerPadding.calculateBottomPadding(),
-                    ),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                    .padding(start = tree.margin, top = tree.margin, end = tree.margin,
+                        bottom = tree.margin + innerPadding.calculateBottomPadding()),
+                verticalArrangement = Arrangement.spacedBy(tree.margin),
             ) {
-                SettingsSection(R.string.settings_section_device_backup) {
-                    ListItem(
-                        modifier = Modifier.clickable { showDeviceNameDialog = true },
-                        colors = listItemColorsForEnabled(true),
-                        headlineContent = { Text(stringResource(R.string.settings_local_device_name)) },
-                        supportingContent = { Text(settings.localDeviceName) },
-                        leadingContent = {
-                            Icon(painterResource(R.drawable.ic_smartphone), contentDescription = null)
-                        },
-                        trailingContent = {
-                            Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null)
-                        },
-                    )
-                    HorizontalDivider()
-                    BackupSettingsRow(onOpenBackup)
-                }
-
-                SettingsSection(R.string.settings_section_quick_actions) {
-                    ShortcutSettingsRow(shortcuts, devices)
-                    HorizontalDivider()
-                    TileSettingsRow()
-                    HorizontalDivider()
-                    val pullSyncLabel = when {
-                        followsFirstDevice -> stringResource(R.string.settings_pull_sync_first)
-                        syncDevice != null -> syncDevice.name
-                        else -> stringResource(R.string.settings_pull_sync_disabled)
-                    }
-                    ListItem(
-                        modifier = Modifier.clickable { showPullSyncDialog = true },
-                        colors = listItemColorsForEnabled(true),
-                        headlineContent = { Text(stringResource(R.string.settings_pull_sync_device)) },
-                        supportingContent = {
-                            Text(text = pullSyncLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        },
-                        leadingContent = {
-                            Icon(painterResource(R.drawable.ic_sync), contentDescription = null)
-                        },
-                        trailingContent = {
-                            Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null)
-                        },
-                    )
-                }
-
-                SettingsSection(R.string.settings_section_files_storage) {
-                    ListItem(
-                        modifier = Modifier.clickable {
-                            launchDirectoryPicker(purpose = PURPOSE_SAVE_FILE_DIR) {
-                                fileDirPicker.launch(null)
-                            }
-                        },
-                        colors = listItemColorsForEnabled(true),
-                        headlineContent = { Text(stringResource(R.string.settings_file_save_dir)) },
-                        supportingContent = {
-                            Text(
-                                text = fileSaveDisplay ?: stringResource(R.string.settings_file_save_dir_default),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        },
-                        leadingContent = {
-                            Icon(painterResource(R.drawable.ic_folder), contentDescription = null)
-                        },
-                        trailingContent = {
-                            if (settings.fileSaveTreeUri != null) {
-                                TextButton(onClick = { onFileSaveTreeChanged(null) }) {
-                                    Text(stringResource(R.string.settings_save_dir_reset))
-                                }
-                            } else {
-                                Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null)
-                            }
-                        },
-                    )
-                    HorizontalDivider()
-                    ListItem(
-                        modifier = Modifier.clickable {
-                            launchDirectoryPicker(purpose = PURPOSE_SAVE_IMAGE_DIR) {
-                                imageDirPicker.launch(null)
-                            }
-                        },
-                        colors = listItemColorsForEnabled(true),
-                        headlineContent = { Text(stringResource(R.string.settings_image_save_dir)) },
-                        supportingContent = {
-                            Text(
-                                text = imageSaveDisplay ?: stringResource(R.string.settings_image_save_dir_default),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        },
-                        leadingContent = {
-                            Icon(painterResource(R.drawable.ic_image), contentDescription = null)
-                        },
-                        trailingContent = {
-                            if (settings.imageSaveTreeUri != null) {
-                                TextButton(onClick = { onImageSaveTreeChanged(null) }) {
-                                    Text(stringResource(R.string.settings_save_dir_reset))
-                                }
-                            } else {
-                                Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null)
-                            }
-                        },
-                    )
-                    HorizontalDivider()
-                    val filePickerSummary = when (val pref = settings.filePickerPreference) {
-                        FilePickerPreference.SystemDocument -> {
-                            stringResource(R.string.settings_file_picker_system_document)
-                        }
-
-                        FilePickerPreference.SystemContent -> {
-                            stringResource(R.string.settings_file_picker_system_content)
-                        }
-
-                        is FilePickerPreference.CustomApp -> {
-                            stringResource(
-                                R.string.settings_file_picker_custom_summary,
-                                customPickerLabel ?: pref.packageName,
-                            )
+                for ((group, rows) in tree.groups) key(group) {
+                    SettingsSection(sectionTitles[group], tree.headingGap) {
+                        rows.forEachIndexed { index, setting ->
+                            if (index > 0) RustDivider()
+                            key(setting) { RenderSetting(setting) }
                         }
                     }
-                    ListItem(
-                        modifier = Modifier.clickable { showFilePickerDialog = true },
-                        colors = listItemColorsForEnabled(true),
-                        headlineContent = { Text(stringResource(R.string.settings_file_picker)) },
-                        supportingContent = {
-                            Text(text = filePickerSummary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        },
-                        leadingContent = {
-                            Icon(painterResource(R.drawable.ic_file_present), contentDescription = null)
-                        },
-                        trailingContent = {
-                            Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null)
-                        },
-                    )
-                }
-
-                SettingsSection(R.string.settings_section_network_transfers) {
-                    ListItem(
-                        modifier = Modifier.clickable { showVpnDialog = true },
-                        colors = listItemColorsForEnabled(true),
-                        headlineContent = { Text(stringResource(R.string.settings_vpn_routing)) },
-                        supportingContent = { Text(stringResource(settings.vpnRouting.labelRes())) },
-                        leadingContent = { Icon(painterResource(R.drawable.ic_security), contentDescription = null) },
-                        trailingContent = { Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null) },
-                    )
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !notificationsEnabled) {
-                        HorizontalDivider()
-                        ListItem(
-                            modifier = Modifier.clickable(onClick = onEnableTransferNotifications),
-                            colors = listItemColorsForEnabled(true),
-                            headlineContent = { Text(stringResource(R.string.settings_transfer_notifications)) },
-                            supportingContent = { Text(stringResource(R.string.settings_transfer_notifications_disabled)) },
-                            leadingContent = {
-                                Icon(painterResource(R.drawable.ic_devices), contentDescription = null)
-                            },
-                            trailingContent = {
-                                Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null)
-                            },
-                        )
-                    }
-                }
-
-                SettingsSection(R.string.settings_section_appearance) {
-                    val languageLabel = stringResource(settings.appLanguage.labelRes())
-                    ListItem(
-                        modifier = Modifier.clickable { showLanguageDialog = true },
-                        colors = listItemColorsForEnabled(true),
-                        headlineContent = { Text(stringResource(R.string.settings_language)) },
-                        supportingContent = { Text(languageLabel) },
-                        leadingContent = {
-                            Icon(painterResource(R.drawable.ic_language), contentDescription = null)
-                        },
-                        trailingContent = {
-                            Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null)
-                        },
-                    )
-                    HorizontalDivider()
-                    SwitchSettingRow(
-                        headlineContent = { Text(stringResource(R.string.settings_follow_system_theme)) },
-                        leadingContent = {
-                            Icon(painterResource(R.drawable.ic_brightness_auto), contentDescription = null)
-                        },
-                        checked = settings.themePreference == ThemePreference.FOLLOW_SYSTEM,
-                        onCheckedChange = onFollowSystemThemeChanged,
-                    )
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        HorizontalDivider()
-                        SwitchSettingRow(
-                            headlineContent = { Text(stringResource(R.string.settings_dynamic_color)) },
-                            supportingContent = { Text(stringResource(R.string.settings_dynamic_color_subtitle)) },
-                            leadingContent = {
-                                Icon(painterResource(R.drawable.ic_palette), contentDescription = null)
-                            },
-                            checked = settings.useDynamicColor,
-                            onCheckedChange = onDynamicColorChanged,
-                        )
-                    }
-                }
-
-                SettingsSection(R.string.settings_section_history) {
-                    ListItem(
-                        modifier = Modifier.clickable(onClick = onOpenHistory),
-                        colors = listItemColorsForEnabled(true),
-                        headlineContent = { Text(stringResource(R.string.settings_history_open)) },
-                        supportingContent = { Text(stringResource(R.string.settings_history_open_subtitle)) },
-                        leadingContent = {
-                            Icon(painterResource(R.drawable.ic_history), contentDescription = null)
-                        },
-                        trailingContent = {
-                            Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null)
-                        },
-                    )
-                    HorizontalDivider()
-                    ListItem(
-                        modifier = Modifier.clickable { showHistoryDaysDialog = true },
-                        colors = listItemColorsForEnabled(true),
-                        headlineContent = { Text(stringResource(R.string.settings_history_max_days)) },
-                        supportingContent = { Text(formatRetentionDays(resources, settings.historyMaxDays)) },
-                        leadingContent = {
-                            Icon(painterResource(R.drawable.ic_calendar_today), contentDescription = null)
-                        },
-                        trailingContent = {
-                            Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null)
-                        },
-                    )
-                    HorizontalDivider()
-                    ListItem(
-                        modifier = Modifier.clickable { showHistoryCountDialog = true },
-                        colors = listItemColorsForEnabled(true),
-                        headlineContent = { Text(stringResource(R.string.settings_history_max_count)) },
-                        supportingContent = { Text(formatRetentionCount(resources, settings.historyMaxCount)) },
-                        leadingContent = {
-                            Icon(painterResource(R.drawable.ic_storage), contentDescription = null)
-                        },
-                        trailingContent = {
-                            Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null)
-                        },
-                    )
-                }
-
-                SettingsSection(R.string.settings_section_diagnostics) {
-                    Box {
-                        ListItem(
-                            modifier = Modifier.clickable { showLevelMenu = true },
-                            colors = listItemColorsForEnabled(true),
-                            headlineContent = { Text(stringResource(R.string.settings_min_log_level)) },
-                            supportingContent = { Text(settings.diagnosticMinLevel.name) },
-                            leadingContent = {
-                                Icon(painterResource(R.drawable.ic_tune), contentDescription = null)
-                            },
-                            trailingContent = {
-                                Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null)
-                            },
-                        )
-                        DropdownMenu(
-                            expanded = showLevelMenu,
-                            onDismissRequest = { showLevelMenu = false },
-                        ) {
-                            DiagnosticLevel.entries.forEach { level ->
-                                DropdownMenuItem(
-                                    text = { Text(level.name) },
-                                    onClick = {
-                                        showLevelMenu = false
-                                        onDiagnosticLevelChanged(level)
-                                    },
-                                )
-                            }
-                        }
-                    }
-                    HorizontalDivider()
-                    val startupSummary = startupMetrics.firstFrameMillis?.let {
-                        stringResource(R.string.settings_first_frame_ms, it)
-                    } ?: stringResource(R.string.settings_measuring_first_frame)
-                    ListItem(
-                        modifier = Modifier.clickable(onClick = onOpenDiagnostics),
-                        colors = listItemColorsForEnabled(true),
-                        headlineContent = { Text(stringResource(R.string.settings_diagnostics_entry)) },
-                        supportingContent = {
-                            Text(
-                                pluralStringResource(
-                                    R.plurals.settings_diagnostics_summary,
-                                    recordedEventCount.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
-                                    recordedEventCount,
-                                    startupSummary,
-                                ),
-                            )
-                        },
-                        leadingContent = {
-                            Icon(painterResource(R.drawable.ic_bug_report), contentDescription = null)
-                        },
-                        trailingContent = {
-                            Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null)
-                        },
-                    )
                 }
             }
         }
     }
 
-    if (showFilePickerDialog) {
-        FilePickerSettingDialog(
-            currentPreference = settings.filePickerPreference,
-            onConfirm = { preference ->
-                showFilePickerDialog = false
-                onFilePickerPreferenceChanged(preference)
-            },
-            onDismiss = { showFilePickerDialog = false },
-        )
-    }
-
-    if (showVpnDialog) {
-        AlertDialog(
-            onDismissRequest = { showVpnDialog = false },
-            title = { Text(stringResource(R.string.settings_vpn_routing)) },
-            text = {
-                Column(modifier = Modifier.verticalScroll(rememberScrollState()).selectableGroup()) {
-                    VpnRouting.entries.forEach { policy ->
-                        SettingsRadioRow(
-                            label = stringResource(policy.labelRes()),
-                            selected = settings.vpnRouting == policy,
-                            onSelect = {
-                                onVpnRoutingChanged(policy)
-                                showVpnDialog = false
-                            },
-                        )
+    // Only the main route participates in composition. Android owns the
+    // modal window and its IME, Rust supplies the complete settings form.
+    selectedForm?.let { key ->
+        val colors = MaterialTheme.colorScheme
+        val peers = if (key == Setting.PullSync) devices else emptyList()
+        DisposableEffect(context, resources, colors, key, settings, peers) {
+            val dialog = SettingsFormWindow(context, resources, key, colors) { selectedForm = null }
+            when (key) {
+                Setting.Name -> dialog.localDeviceName(settings, onLocalDeviceNameChanged)
+                Setting.Picker -> dialog.picker(settings.filePickerPreference, onFilePickerPreferenceChanged)
+                Setting.RetentionDays -> dialog.retention(settings.historyMaxDays, onHistoryMaxDaysChanged)
+                Setting.RetentionCount -> dialog.retention(settings.historyMaxCount, onHistoryMaxCountChanged)
+                Setting.Language -> dialog.choices(R.string.settings_language, AppLanguage.entries, settings.appLanguage,
+                    { resources.getString(it.labelRes()) }, onLanguageChanged)
+                Setting.Routing -> dialog.choices(R.string.settings_vpn_routing, VpnRouting.entries, settings.vpnRouting,
+                    { resources.getString(it.labelRes()) }, onVpnRoutingChanged)
+                Setting.LogLevel -> dialog.choices(R.string.settings_min_log_level, DiagnosticLevel.entries,
+                    settings.diagnosticMinLevel, { it.name }, onDiagnosticLevelChanged)
+                Setting.PullSync -> {
+                    val options = buildList<PullSyncTarget> {
+                        add(PullSyncTarget.Disabled)
+                        add(PullSyncTarget.FirstDevice)
+                        peers.forEach { add(PullSyncTarget.Specific(it.id)) }
                     }
-                    Text(
-                        text = stringResource(R.string.settings_vpn_routing_hint),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 8.dp),
-                    )
+                    val selected = if (followsFirstDevice || syncDevice != null) syncTarget else PullSyncTarget.Disabled
+                    val names = peers.associate { PullSyncTarget.Specific(it.id) to it.name }
+                    dialog.choices(R.string.settings_pull_sync_device, options, selected, { target ->
+                        when (target) {
+                            PullSyncTarget.Disabled -> resources.getString(R.string.settings_pull_sync_disabled)
+                            PullSyncTarget.FirstDevice -> resources.getString(R.string.settings_pull_sync_first)
+                            is PullSyncTarget.Specific -> names.getValue(target)
+                        }
+                    }, onPullSyncTargetChanged)
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { showVpnDialog = false }) {
-                    Text(stringResource(R.string.common_close))
-                }
-            },
-        )
-    }
-
-    if (showLanguageDialog) {
-        AlertDialog(
-            onDismissRequest = { showLanguageDialog = false },
-            title = { Text(stringResource(R.string.settings_language)) },
-            text = {
-                Column(modifier = Modifier.selectableGroup()) {
-                    val options = listOf(
-                        AppLanguage.FOLLOW_SYSTEM to R.string.settings_language_system,
-                        AppLanguage.ENGLISH to R.string.settings_language_english,
-                        AppLanguage.CHINESE to R.string.settings_language_chinese,
-                    )
-                    options.forEach { (option, labelRes) ->
-                        SettingsRadioRow(
-                            label = stringResource(labelRes),
-                            selected = settings.appLanguage == option,
-                            onSelect = {
-                                showLanguageDialog = false
-                                onLanguageChanged(option)
-                            },
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showLanguageDialog = false }) {
-                    Text(stringResource(R.string.common_close))
-                }
-            },
-        )
-    }
-
-    if (showPullSyncDialog) {
-        AlertDialog(
-            onDismissRequest = { showPullSyncDialog = false },
-            title = { Text(stringResource(R.string.settings_pull_sync_device)) },
-            text = {
-                Column(modifier = Modifier.verticalScroll(rememberScrollState()).selectableGroup()) {
-                    fun select(target: PullSyncTarget) {
-                        onPullSyncTargetChanged(target)
-                        showPullSyncDialog = false
-                    }
-
-                    SettingsRadioRow(
-                        label = stringResource(R.string.settings_pull_sync_disabled),
-                        selected = !followsFirstDevice && syncDevice == null,
-                        onSelect = { select(PullSyncTarget.Disabled) },
-                    )
-                    SettingsRadioRow(
-                        label = stringResource(R.string.settings_pull_sync_first),
-                        selected = followsFirstDevice,
-                        onSelect = { select(PullSyncTarget.FirstDevice) },
-                    )
-                    devices.forEach { device ->
-                        SettingsRadioRow(
-                            label = device.name,
-                            selected = syncDevice?.id == device.id,
-                            onSelect = { select(PullSyncTarget.Specific(device.id)) },
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showPullSyncDialog = false }) {
-                    Text(stringResource(R.string.common_close))
-                }
-            },
-        )
-    }
-
-    if (showHistoryDaysDialog) {
-        HistoryRetentionDaysDialog(
-            currentDays = settings.historyMaxDays,
-            onSelectDays = { days ->
-                showHistoryDaysDialog = false
-                onHistoryMaxDaysChanged(days)
-            },
-            onDismiss = { showHistoryDaysDialog = false },
-        )
-    }
-
-    if (showHistoryCountDialog) {
-        HistoryRetentionCountDialog(
-            currentCount = settings.historyMaxCount,
-            onSelectCount = { count ->
-                showHistoryCountDialog = false
-                onHistoryMaxCountChanged(count)
-            },
-            onDismiss = { showHistoryCountDialog = false },
-        )
-    }
-
-    if (showDeviceNameDialog) {
-        LocalDeviceNameDialog(
-            currentName = settings.localDeviceName,
-            defaultName = settings.defaultLocalDeviceName,
-            hasCustomName = settings.customLocalDeviceName != null,
-            onSave = { name ->
-                onLocalDeviceNameChanged(name)
-                showDeviceNameDialog = false
-            },
-            onReset = {
-                onLocalDeviceNameChanged(null)
-                showDeviceNameDialog = false
-            },
-            onDismiss = { showDeviceNameDialog = false },
-        )
+                else -> error("Unknown modal form $key")
+            }
+            dialog.show()
+            onDispose { dialog.dispose() }
+        }
     }
 }
 
@@ -692,36 +386,24 @@ internal fun AppLanguage.labelRes(): Int = when (this) {
     AppLanguage.CHINESE -> R.string.settings_language_chinese
 }
 
-@Composable
-private fun SettingsRadioRow(
-    label: String,
-    selected: Boolean,
-    onSelect: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .selectable(selected = selected, role = Role.RadioButton, onClick = onSelect)
-            .heightIn(min = 48.dp)
-            .padding(vertical = 8.dp, horizontal = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        RadioButton(selected = selected, onClick = null)
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyLarge,
-            modifier = Modifier.padding(start = 16.dp),
-        )
-    }
-}
+private val sectionTitles = intArrayOf(
+    R.string.settings_section_device_backup,
+    R.string.settings_section_quick_actions,
+    R.string.settings_section_files_storage,
+    R.string.settings_section_network_transfers,
+    R.string.settings_section_appearance,
+    R.string.settings_section_history,
+    R.string.settings_section_diagnostics,
+)
 
 @Composable
 private fun SettingsSection(
     @StringRes titleRes: Int,
-    content: @Composable ColumnScope.() -> Unit,
+    gap: androidx.compose.ui.unit.Dp,
+    content: @Composable RustStackScope.() -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
+    RustColumn(verticalArrangement = Arrangement.spacedBy(gap)) {
+        RustText(
             text = stringResource(titleRes),
             style = MaterialTheme.typography.labelLarge,
             color = MaterialTheme.colorScheme.primary,

@@ -7,6 +7,7 @@ import androidx.compose.ui.unit.dp
 import com.doraemon.windsend.R
 import com.doraemon.windsend.backup.BackupContents
 import com.doraemon.windsend.backup.ConflictPolicy
+import com.doraemon.windsend.backup.RestorePlan
 import com.doraemon.windsend.backup.RestoreSelection
 import com.doraemon.windsend.backup.plan
 import com.doraemon.windsend.platform.InstalledFilePickerApp
@@ -20,6 +21,25 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BackupPresentationTest {
+    @Test
+    fun documentFieldPolicyKeepsPickerAndEditorOwnersSeparate() {
+        fun form(stage: Int = 0, active: Int = 1, busy: Int = 0, equal: Int = 1) =
+            com.doraemon.windsend.ui.rust.RustUi.page(72, intArrayOf(
+                stage, active, busy, if (stage == 1) 1 else 0, 0, 0, 4, 1, 1, 1, 1, 1, equal, 1))
+        assertEquals(1, form()[7])
+        assertEquals(0, form(active = 0)[7])
+        assertEquals(0, form(busy = 1)[7])
+        assertEquals(0, form(equal = 0)[7])
+        assertEquals(2, form(equal = 0)[8])
+        val picker = form(stage = 1)
+        assertEquals(1, picker[2])
+        assertEquals(600, picker[5])
+        assertEquals(0, picker[7])
+        assertEquals(0, form(stage = 1, active = 0)[2])
+        assertEquals(listOf(3, 7, 10), form(stage = 2).drop(11))
+        assertTrue(form(stage = 3).drop(11).isEmpty())
+    }
+
     @Test
     fun plainBackupWarningMatchesSelectedExportPayload() {
         assertEquals(
@@ -268,3 +288,9 @@ class BackupPresentationTest {
         assertEquals(32, landscapeSideNav.getBottom(density))
     }
 }
+
+private fun restoreAllSkippedHintOrNull(
+    backup: BackupContents,
+    selection: RestoreSelection,
+    plan: RestorePlan,
+): Int? = skippedHint(restoreRows(backup, selection, plan, failed = false)[0])

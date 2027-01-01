@@ -516,10 +516,10 @@ void CheckCompactSize() {
     for(auto theme:{calendar::Theme::Spacious,calendar::Theme::Split,calendar::Theme::Todo}) {
         calendar::Preferences prefs;prefs.enabled=true;prefs.theme=theme;prefs.ActiveAppearance().material=calendar::Material::Solid;
         calendar::CalendarModel model({2026,11,28});model.SetTheme(theme);
-        for(int width:{320,640})for(unsigned dpi:{96u,144u,192u}) {
+        for(int width:{320,640})for(unsigned dpi:{96u,120u,144u,192u}) {
             prefs.Active()->width=width;prefs.Active()->height=240;
             CalendarBitmap bitmap;CalendarLayout layout;
-            Check(renderer.Render(prefs,model,dpi,bitmap,{},&layout),"compact theme renders at minimum height");
+            Check(renderer.Render(prefs,model,dpi,bitmap,{},&layout),"compact theme renders at 240 DIP");
             Check(bitmap.width==static_cast<unsigned>(MulDiv(width,static_cast<int>(dpi),96))&&
                 bitmap.height==static_cast<unsigned>(MulDiv(240,static_cast<int>(dpi),96)),"compact renderer keeps rectangular DIP dimensions");
             Check(!bitmap.pixels.empty()&&bitmap.pixels.front()==0&&
@@ -535,14 +535,14 @@ void CheckCompactSize() {
         Check(window.Configure(prefs)&&window.Start(),"compact resize window starts");Pump();
         const auto hwnd=window.Handle();const auto actualDpi=GetDpiForWindow(hwnd);
         RECT original{};GetWindowRect(hwnd,&original);
-        for(unsigned dpi:{96u,144u,192u}) {
+        for(unsigned dpi:{96u,120u,144u,192u}) {
             RECT suggested=original;
             SendMessageW(hwnd,WM_DPICHANGED,MAKELONG(dpi,dpi),reinterpret_cast<LPARAM>(&suggested));
             MINMAXINFO limits{};SendMessageW(hwnd,WM_GETMINMAXINFO,0,reinterpret_cast<LPARAM>(&limits));
-            const int minWidth=MulDiv(320,static_cast<int>(dpi),96),minHeight=MulDiv(240,static_cast<int>(dpi),96);
+            const int minWidth=MulDiv(320,static_cast<int>(dpi),96),minHeight=MulDiv(theme==calendar::Theme::Todo ? 240 : 152,static_cast<int>(dpi),96);
             std::cout<<"compact DPI probe requested="<<dpi<<" actual="<<actualDpi<<" minimum="<<limits.ptMinTrackSize.x<<'x'<<limits.ptMinTrackSize.y<<" expected="<<minWidth<<'x'<<minHeight<<'\n';
             Check(limits.ptMinTrackSize.x==minWidth&&limits.ptMinTrackSize.y==minHeight,
-                "minimum track size converts 320x240 DIP at each DPI");
+                "minimum track size respects each theme at every DPI");
             for(WPARAM edge:{static_cast<WPARAM>(WMSZ_TOPLEFT),static_cast<WPARAM>(WMSZ_BOTTOMRIGHT)}) {
                 RECT proposed{original.left,original.top,original.left+100,original.top+100};
                 SendMessageW(hwnd,WM_SIZING,edge,reinterpret_cast<LPARAM>(&proposed));

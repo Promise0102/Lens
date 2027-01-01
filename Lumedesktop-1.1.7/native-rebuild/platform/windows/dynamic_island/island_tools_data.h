@@ -64,8 +64,6 @@ private:
     struct Storage;
     std::unique_ptr<Storage> storage_;
     std::uint64_t nextClipId_=1;
-    std::uint64_t AllocateClipId();
-    bool TrimHistory();
     void Changed(IslandClip* image);
 };
 }

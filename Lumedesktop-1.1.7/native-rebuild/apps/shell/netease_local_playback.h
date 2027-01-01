@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <thread>
 
+namespace lume::platform::windows {class PlaybackWake;}
 namespace lume::shell {
 // BrimDeck reads local playback events. UI Automation supplies accessible
 // controls and remains the fallback when no player timeline is available.
@@ -18,7 +19,9 @@ public:
     ~NeteaseLocalPlayback();
     NeteaseLocalPlayback(const NeteaseLocalPlayback&) = delete;
     NeteaseLocalPlayback& operator=(const NeteaseLocalPlayback&) = delete;
-    std::optional<dynamic_island::Media> Snapshot(bool game=false);
+    enum class Delivery : unsigned { Queued, Sent, Failed };
+    void SetWake(std::shared_ptr<platform::windows::PlaybackWake> changes);
+    std::optional<dynamic_island::Media> Snapshot(bool game=false,Delivery* delivery=nullptr);
     // Queue an explicit action for the same running player and recording.
     // Success means queued. Snapshot remains the authority on the result.
     bool Control(dynamic_island::Action action,const dynamic_island::Media& media);

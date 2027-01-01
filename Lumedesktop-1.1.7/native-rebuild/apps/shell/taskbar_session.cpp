@@ -1,7 +1,7 @@
 #include "apps/shell/taskbar_session.h"
 #include "platform/windows/taskbar/taskbar_desktop_recovery.h"
 #include "platform/windows/diagnostics/runtime_log.h"
-#include "vendor/nlohmann/json.hpp"
+#include "apps/shell/feature_status.h"
 #include <atomic>
 
 namespace lume::shell {
@@ -9,6 +9,15 @@ namespace {
 constexpr UINT Changed = WM_APP + 141;
 constexpr UINT RecoveryCheck = WM_APP + 142;
 constexpr UINT_PTR RecoveryTimer = 1;
+struct Schedule {
+    unsigned checks=0;
+    bool armed=false,posted=false;
+};
+static_assert(sizeof(Schedule)==8);
+enum class Check { Idle,Post,Immediate };
+extern "C" bool lens_tray_suppressed(const taskbar::Status*,taskbar::Preferences,bool applying,bool stopped);
+extern "C" Check lens_tray_arm(Schedule*,bool changed,bool fromEvent);
+extern "C" int lens_tray_followup(Schedule*,bool timed);
 }
 struct TaskbarSession::Impl {
     Impl(HINSTANCE instance, platform::windows::TaskbarPaths paths, Notify changed,
@@ -53,35 +62,13 @@ struct TaskbarSession::Impl {
             self->RecoveryTick(true); return 0;
         }
         if (self && message == RecoveryCheck) {
-            self->recoveryPosted = false;
+            self->schedule.posted = false;
             self->RecoveryTick(false); return 0;
         }
         return DefWindowProcW(window, message, w, l);
     }
     std::wstring State() const {
-        const auto status = runtime.Snapshot();
-        const auto& p = requested;
-        const auto text = nlohmann::json{
-            {"version", 1}, {"type", "taskbar-state"}, {"enabled", p.enabled},
-            {"transparentTaskbar", p.transparentTaskbar}, {"autoHideTaskbar", p.autoHideTaskbar},
-            {"hideBehavior", p.hideBehavior == taskbar::HideBehavior::FullyHidden ? "fully-hidden" : "auto-hide"},
-            {"running", status.state.running}, {"applying", status.applying},
-            {"pendingRecovery", status.state.pendingRecovery}, {"taskbars", status.state.taskbars},
-            {"hideApplied", status.state.hideApplied}, {"effectiveAutoHide", status.state.effectiveAutoHide},
-            {"fullyHidden", status.state.fullyHidden}, {"autoHideDemand", status.state.autoHideDemand},
-            {"effectStatus", status.transparency.effectStatus}, {"stage", status.transparency.stage},
-            {"taskbarType", status.transparency.taskbarType},
-            {"hresult", status.transparency.hresult},
-            {"registeredTaskbars", status.transparency.registeredTaskbars},
-            {"backgrounds", status.transparency.backgrounds},
-            {"appliedTaskbars", status.transparency.appliedTaskbars},
-            {"mode", taskbar::ModeName(status.state.mode)},
-            {"error", window ? taskbar::ErrorName(status.state.error) : "runtime"},
-            {"loadStatus", status.loaded == taskbar::LoadState::Loaded ? "loaded" :
-                           status.loaded == taskbar::LoadState::Failed ? "failed" : "fresh"},
-            {"revision", status.revision}
-        }.dump();
-        return std::wstring(text.begin(), text.end());
+        return feature_status::TaskbarState(runtime.Snapshot(), requested, window != nullptr);
     }
     bool Apply(taskbar::Preferences value) {
         if (stopped || !window || !runtime.Apply(value)) return false;
@@ -96,18 +83,13 @@ struct TaskbarSession::Impl {
     }
     bool SuppressRecovery() const {
         const auto status = runtime.Snapshot();
-        const auto& state = status.state;
-        // Respect both committed runtime state and a newly accepted hide edit,
-        // including an independent Dock demand before the worker applies it.
-        return stopped || status.applying || state.fullyHidden || state.effectiveAutoHide || state.autoHideDemand ||
-            (requested.enabled && requested.autoHideTaskbar);
+        return lens_tray_suppressed(&status.state,requested,status.applying,stopped);
     }
     void StopRecovery() {
         if (foregroundHook) { UnhookWinEvent(foregroundHook); foregroundHook = nullptr; }
         if (trayHook) { UnhookWinEvent(trayHook); trayHook = nullptr; }
         if (window) KillTimer(window, RecoveryTimer);
-        recoveryArmed = false; settledDesktop = nullptr;
-        recoveryPosted = false;
+        schedule = {}; settledDesktop = nullptr;
         desktopRecovery.Reset();
         trayProcess = 0;
         if (recoveryOwner == this) recoveryOwner = nullptr;
@@ -123,59 +105,42 @@ struct TaskbarSession::Impl {
                 RecoveryEvent, shell, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
         }
         const HWND desktop = SuppressRecovery() ? nullptr : recovery::CurrentDesktop();
-        if (!desktop) {
-            if (window) KillTimer(window, RecoveryTimer);
+        const bool changed=desktop!=settledDesktop;
+        if (!desktop || changed) {
+            if (window) KillTimer(window,RecoveryTimer);
             desktopRecovery.Reset();
-            recoveryArmed = false; recoveryPosted = false; settledDesktop = nullptr; return;
+            settledDesktop=desktop;
+            if (!desktop) {schedule={};return;}
         }
-        if (desktop != settledDesktop) {
-            desktopRecovery.Reset();
-            settledDesktop = desktop;
-            KillTimer(window, RecoveryTimer); recoveryArmed = false;
-        }
-        // Coalesce foreground/tray events; Explorer's animation can emit many.
-        if (!recoveryArmed) {
-            recoveryChecks = 0;
-            recoveryArmed = true;
-        }
-        // There is no intentional first-frame delay. A native event can arrive
-        // after Explorer already obscured the tray; immediately re-read every
-        // guard in the callback (or coalesce a non-event request). Our events do
-        // not reset the bounded follow-up cadence.
-        if (!recoveryPosted) {
-            recoveryEventTime = eventTime; recoveryEventKind = eventKind;
-            if (eventKind) {
-                // WinEvent is already marshalled to this UI thread. Sampling
-                // here avoids an extra queue turn; the Explorer write itself
-                // remains asynchronous and only targets an observed occlusion.
-                RecoveryTick(false);
-            } else recoveryPosted = PostMessageW(window, RecoveryCheck, 0, 0) != FALSE;
-            if (!recoveryPosted && !recoveryChecks) recoveryArmed = false;
+        const auto action=lens_tray_arm(&schedule,changed,eventKind!=0);
+        if(action==Check::Idle)return;
+        recoveryEventTime=eventTime;
+        recoveryEventKind=eventKind;
+        if(action==Check::Immediate)RecoveryTick(false);
+        else if(!PostMessageW(window,RecoveryCheck,0,0)) {
+            schedule.posted=false;
+            if(!schedule.checks)schedule.armed=false;
         }
     }
     void RecoveryTick(bool timed) {
         namespace recovery = platform::windows::taskbar_desktop_recovery;
         if (recoveryChecking) return;
-        if (!recoveryArmed || !settledDesktop || SuppressRecovery() || recovery::CurrentDesktop() != settledDesktop) {
+        if (!schedule.armed || !settledDesktop || SuppressRecovery() || recovery::CurrentDesktop() != settledDesktop) {
             desktopRecovery.Reset();
-            KillTimer(window, RecoveryTimer); recoveryArmed = false; settledDesktop = nullptr; return;
+            KillTimer(window, RecoveryTimer); schedule = {}; settledDesktop = nullptr; return;
         }
         recoveryChecking = true;
         struct Finish { bool& active; ~Finish() { active = false; } } finish{recoveryChecking};
         const auto sampledAt = GetTickCount64();
         desktopRecovery.Tick(settledDesktop, SuppressRecovery());
-        if (!recoveryChecks) platform::windows::diag::Log("taskbar-desktop",
+        if (!schedule.checks) platform::windows::diag::Log("taskbar-desktop",
             "first-check event=" + std::to_string(recoveryEventKind) +
             " eventTick=" + std::to_string(recoveryEventTime) +
             " sampledTick=" + std::to_string(sampledAt) +
             " finishedTick=" + std::to_string(GetTickCount64()));
-        // A short bounded follow-up covers Explorer's delayed Win+D reorder.
-        // No recurring timer remains when an application is in front or after
-        // the transition; a later tray/foreground event arms a new check.
-        if (!timed && recoveryChecks) return;
-        if (++recoveryChecks >= 5) {
-            KillTimer(window, RecoveryTimer); recoveryArmed = false;
-        } else SetTimer(window, RecoveryTimer, recoveryChecks == 1 ? 300 : 500, nullptr);
+        const int delay=lens_tray_followup(&schedule,timed);
+        if(!delay)KillTimer(window,RecoveryTimer);
+        else if(delay>0&&!SetTimer(window,RecoveryTimer,static_cast<UINT>(delay),nullptr))schedule.armed=false;
     }
     static void CALLBACK RecoveryEvent(HWINEVENTHOOK, DWORD event, HWND target, LONG object, LONG child, DWORD, DWORD eventTime) {
         if (!recoveryOwner || recoveryOwner->stopped) return;
@@ -204,8 +169,8 @@ struct TaskbarSession::Impl {
     HWINEVENTHOOK foregroundHook = nullptr, trayHook = nullptr;
     DWORD trayProcess = 0;
     HWND settledDesktop = nullptr;
-    unsigned recoveryChecks = 0;
-    bool recoveryArmed = false, recoveryPosted = false, recoveryChecking = false;
+    Schedule schedule;
+    bool recoveryChecking = false;
     DWORD recoveryEventTime = 0, recoveryEventKind = 0;
     platform::windows::taskbar_desktop_recovery::Recovery desktopRecovery;
     static inline thread_local Impl* recoveryOwner = nullptr;

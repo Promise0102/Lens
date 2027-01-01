@@ -4,6 +4,7 @@ import android.content.Context
 import android.widget.Toast
 import com.doraemon.windsend.data.DeviceStoreState
 import com.doraemon.windsend.protocol.device.DeviceProfile
+import com.doraemon.windsend.runtime.RustRuntime
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -61,15 +62,19 @@ internal class IslandFileInbox(
 
     private fun reconcile(force: Boolean = false) {
         val next = target.find(devices, windows.isNotEmpty(), service != null)
-        if (!force && next != null && next.matchesDrop(peer) && worker?.isActive == true) return
+        val action = RustRuntime.inbox(
+            service != null, next != null, next?.matchesDrop(peer) == true, worker?.isActive == true, force,
+        )
+        if (action == 0) return
         receiver?.close()
         receiver = null
         worker?.cancel()
         worker = null
         peer = next
-        if (service != null) return
+        if (action == 1) return
         status.value = IslandFileStatus(next?.id)
-        if (next == null) return
+        if (action != 3) return
+        checkNotNull(next)
         val id = next.id
         lateinit var link: LumaDropReceiver
         fun report(block: () -> Unit) {
@@ -82,7 +87,7 @@ internal class IslandFileInbox(
             { lookup(id)?.takeIf { it.matchesDrop(next) } },
             { report { Toast.makeText(app, "收到文件，已保存到棱光互联", Toast.LENGTH_SHORT).show() } },
             { ready -> report { status.value = IslandFileStatus(id, ready) } },
-            { _, _, _, _, _ -> },
+            { _, _ -> },
             filesOnly = true,
             onRetry = { report { status.value = IslandFileStatus(id, retrying = true) } },
         )

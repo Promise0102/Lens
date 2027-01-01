@@ -1,6 +1,7 @@
 package com.doraemon.windsend.protocol.device
 
 import com.doraemon.windsend.diagnostics.DiagnosticErrorKind
+import com.doraemon.windsend.protocol.RustProtocol
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.currentCoroutineContext
@@ -34,11 +35,22 @@ class DeviceConnectionState {
 
     // Both observations belong to the same network. A late prewarm or tunnel must not roll
     // either one back, even if its wall-clock completion time is newer.
+    private fun nextObservation(generation: Long, scan: Long? = null): Observations? {
+        val current = observations
+        val previous = current.acceptedScanGeneration
+        return when (RustProtocol.observeNetwork(
+            current.generation, generation, previous != null, previous ?: 0L, scan != null, scan ?: 0L,
+        )) {
+            0 -> null
+            1 -> current
+            2 -> Observations(generation)
+            else -> error("Invalid network transition")
+        }
+    }
+
     @Synchronized
     private fun update(generation: Long, change: (Observations) -> Observations) {
-        val previous = observations
-        if (generation < previous.generation) return
-        observations = change(if (generation == previous.generation) previous else Observations(generation))
+        observations = change(nextObservation(generation) ?: return)
     }
 
     fun recordDirectSuccess(epochMs: Long, networkGeneration: Long) = update(networkGeneration) {
@@ -61,13 +73,7 @@ class DeviceConnectionState {
     // previous LAN's scan must not reset newer observations, even if the IP didn't change.
     @Synchronized
     internal fun acceptRediscovery(scanGeneration: Long, verified: VerifiedLanEndpoint): Boolean {
-        val current = observations
-        if (verified.networkGeneration < current.generation) return false
-        val sameNetwork = verified.networkGeneration == current.generation
-        if (sameNetwork && current.acceptedScanGeneration != null && current.acceptedScanGeneration > scanGeneration) {
-            return false
-        }
-        val base = if (sameNetwork) current else Observations(verified.networkGeneration)
+        val base = nextObservation(verified.networkGeneration, scanGeneration) ?: return false
         observations = base.copy(direct = EndpointReachability.Unknown, acceptedScanGeneration = scanGeneration)
         return true
     }
@@ -83,9 +89,11 @@ class DeviceConnectionState {
         directFailureTtlMs: Long = DEFAULT_DIRECT_FAILURE_TTL_MS,
     ): Boolean {
         val current = observations
-        if (current.generation != currentNetworkGeneration || current.relay !is EndpointReachability.Reachable) return false
-        val direct = current.direct as? EndpointReachability.Unavailable ?: return false
-        return nowEpochMs - direct.checkedAtEpochMs in 0L..directFailureTtlMs
+        val direct = current.direct as? EndpointReachability.Unavailable
+        return RustProtocol.preferRelay(
+            current.generation, currentNetworkGeneration, current.relay is EndpointReachability.Reachable,
+            direct != null, direct?.checkedAtEpochMs ?: 0L, nowEpochMs, directFailureTtlMs,
+        )
     }
 
     /**

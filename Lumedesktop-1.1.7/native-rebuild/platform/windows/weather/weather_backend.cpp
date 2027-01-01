@@ -2,7 +2,7 @@
 #include "platform/windows/silent_privacy.h"
 #include "platform/windows/weather/weather_http.h"
 #include "platform/windows/weather/weather_timezone.h"
-#include "core/weather/weather_location.h"
+#include "core/weather/weather_geo.h"
 #include "core/weather/weather_places.h"
 #include <locationapi.h>
 #include <roapi.h>
@@ -10,16 +10,10 @@
 #include <windows.devices.geolocation.h>
 #include <windows.h>
 #include <wrl/client.h>
-#include <algorithm>
-#include <array>
-#include <atomic>
-#include <chrono>
-#include <cstdio>
 #include <cstring>
 #include <iterator>
 #include <string_view>
 #include <vector>
-#include <fstream>
 namespace lume::platform::windows {
 namespace {
 using namespace weather;
@@ -180,67 +174,46 @@ std::optional<DeviceFix> SystemLocation(const Cancellation& cancel) {
     if (cancel.Cancelled()) return {};
     return LegacyLocation(cancel);
 }
-// The computer's own countries: Windows region and the user's locale.
+using namespace weather::bridge;
+static_assert(sizeof(WeatherCacheKind) == 4 && SnapshotMaxBytes == 128 * 1024 && ProviderMaxBytes == 512 * 1024);
+extern "C" {
+Millis lens_weather_wall_millis();
+void lens_weather_country_codes(Sink);
+bool lens_weather_local_system(Millis, Sink);
+bool lens_weather_disk_read(const wchar_t*, std::size_t, WeatherCacheKind, std::size_t, Sink);
+bool lens_weather_disk_write(const wchar_t*, std::size_t, WeatherCacheKind, Str);
+void* lens_weather_cache_new();
+void lens_weather_cache_free(void*);
+bool lens_weather_cache_read(const void*, WeatherCacheKind, void*,
+    bool (*)(void*, WeatherCacheKind, std::size_t, Sink), Sink);
+bool lens_weather_cache_write(const void*, WeatherCacheKind, void*,
+    bool (*)(void*, WeatherCacheKind, Str), Str);
+}
 std::vector<std::string> SystemCountries() {
     std::vector<std::string> countries;
-    const auto add = [&](std::wstring_view code) {
-        if (code.size() != 2) return;
-        std::string text;
-        for (const auto c : code) {
-            if (c < L'A' || c > L'Z') return;
-            text.push_back(static_cast<char>(c));
-        }
-        if (std::find(countries.begin(), countries.end(), text) == countries.end()) countries.push_back(text);
-    };
-    wchar_t region[16]{};
-    if (GetUserDefaultGeoName(region, static_cast<int>(std::size(region))) > 0) add(region);
-    wchar_t locale[LOCALE_NAME_MAX_LENGTH]{};
-    if (GetUserDefaultLocaleName(locale, LOCALE_NAME_MAX_LENGTH) > 0) {
-        const std::wstring_view name(locale);
-        const auto dash = name.rfind(L'-');
-        if (dash != std::wstring_view::npos) add(name.substr(dash + 1));
-    }
+    lens_weather_country_codes({&countries, [](void* ctx, Str code) noexcept {
+        try { static_cast<std::vector<std::string>*>(ctx)->push_back(code.Copy()); return true; }
+        catch (...) { return false; }
+    }});
     return countries;
 }
-// System wall time at a UTC instant, as YYYY-MM-DDTHH:mm.
 std::optional<std::string> SystemLocalTime(Millis utc) {
-    ULARGE_INTEGER ticks{};
-    ticks.QuadPart = static_cast<ULONGLONG>(utc + 11644473600000LL) * 10000ULL;
-    FILETIME file{ticks.LowPart, ticks.HighPart};
-    SYSTEMTIME universal{}, local{};
-    if (!FileTimeToSystemTime(&file, &universal) || !SystemTimeToTzSpecificLocalTime(nullptr, &universal, &local))
-        return {};
-    char text[32]{};
-    std::snprintf(text, sizeof(text), "%04u-%02u-%02uT%02u:%02u", local.wYear, local.wMonth, local.wDay,
-                  local.wHour, local.wMinute);
-    return std::string(text);
+    std::string text;
+    if (!lens_weather_local_system(utc, To(text))) return {};
+    return text;
 }
-constexpr std::size_t RawCacheMax = 8 * ProviderMaxBytes + 16384;
-std::size_t Limit(WeatherCacheKind kind) {
-    if (kind == WeatherCacheKind::Location) return 4096;
-    return kind == WeatherCacheKind::Display ? SnapshotMaxBytes : RawCacheMax;
-}
-const wchar_t* Filename(WeatherCacheKind kind) {
-    if (kind == WeatherCacheKind::Location) return L"weather-location.json";
-    return kind == WeatherCacheKind::Display ? L"weather-display.json" : L"weather-providers.json";
-}
-// Only an in-process unchanged-write optimization, not an integrity check.
-struct Fingerprint {
-    std::size_t size;
-    std::uint64_t hash;
-    bool operator==(const Fingerprint& other) const { return size == other.size && hash == other.hash; }
+struct Cache {
+    void* context;
+    bool (*read)(void*,WeatherCacheKind,Sink);
+    bool (*write)(void*,WeatherCacheKind,Str);
+    bool writable;
 };
-Fingerprint Signature(std::string_view text) {
-    std::uint64_t hash = 14695981039346656037ULL;
-    for (unsigned char c : text) { hash ^= c; hash *= 1099511628211ULL; }
-    return {text.size(), hash};
-}
-void Simplify(Snapshot& snapshot) {
-    snapshot.cityName = SimplifyWeatherPlaceName(snapshot.cityName);
-    snapshot.location.name = SimplifyWeatherPlaceName(snapshot.location.name);
-    snapshot.condition = SimplifyWeatherPlaceName(snapshot.condition);
-    for (auto& hour : snapshot.hourly) hour.condition = SimplifyWeatherPlaceName(hour.condition);
-    for (auto& day : snapshot.forecast) day.condition = SimplifyWeatherPlaceName(day.condition);
+extern "C" {
+void* lens_weather_backend_new(const Cache*,Millis);
+void lens_weather_backend_free(void*);
+void lens_weather_backend_invalidate(void*);
+void lens_weather_backend_load(const void*,const Cache*,Str,Millis,Output);
+ProviderError lens_weather_backend_fetch(void*,const Service*,const Geo*,const Cache*,Str,Output,Millis*,bool*);
 }
 class NativeBackend final : public IWeatherBackend {
 public:
@@ -253,84 +226,60 @@ public:
           }}),
           transport_(options.transport ? std::move(options.transport) :
               HttpTransport{[this](const auto& request, const auto& cancel) { return http_.Get(request, cancel); }}),
-          location_(transport_, clock_, local_, SimplifyWeatherPlaceName,
-              options.systemLocation ? DeviceLocation{[](Millis, const Cancellation& cancel) { return SystemLocation(cancel); }} : DeviceLocation{},
-              options.environment ? *options.environment : LocationEnvironment{SystemCountries(), SystemLocalTime, [this] {
-                  if (!timezone_) timezone_ = std::make_unique<WeatherTimezone>();
-                  return timezone_->SystemZone();
-              }},
-              LocationStore{[this] { return Read(WeatherCacheKind::Location); },
-                            [this](std::string_view text) { return Write(WeatherCacheKind::Location, text); }}),
-          provider_(transport_, clock_, local_) {
-        if (const auto raw = Read(WeatherCacheKind::Provider)) provider_.RestoreCache(*raw);
-    }
+          device_(options.systemLocation ? DeviceLocation{[](Millis, const Cancellation& cancel) { return SystemLocation(cancel); }} : DeviceLocation{}),
+          environment_(options.environment ? *options.environment : LocationEnvironment{SystemCountries(), SystemLocalTime, [this] {
+              if (!timezone_) timezone_ = std::make_unique<WeatherTimezone>();
+              return timezone_->SystemZone();
+          }}),
+          store_{[this] { return Read(WeatherCacheKind::Location); },
+                 [this](std::string_view text) { return Write(WeatherCacheKind::Location, text); }},
+          disk_{this,
+              [](void* ctx,WeatherCacheKind kind,Sink out) noexcept {
+                  const auto s=static_cast<NativeBackend*>(ctx)->Read(kind);
+                  return s && out.Send(*s);
+              },
+              [](void* ctx,WeatherCacheKind kind,Str text) noexcept {
+                  return static_cast<NativeBackend*>(ctx)->Write(kind,text.View());
+              },static_cast<bool>(cache_.write)},
+          handle_(lens_weather_backend_new(&disk_,clock_()),lens_weather_backend_free) {}
     std::optional<Snapshot> Load(std::string_view city) override {
-        if (!ValidCity(city)) return {};
-        const auto text = Read(WeatherCacheKind::Display);
-        if (!text) return {};
-        auto snapshot = DecodeCache(*text, city, clock_());
-        if (snapshot) {
-            if (const auto location = NamedLocation(city)) {
-                snapshot->cityName = location->name;
-                snapshot->location.name = location->name;
-            }
-            Simplify(*snapshot);
-            if (!ValidSnapshot(*snapshot)) return {};
-        }
-        return snapshot;
+        std::optional<Snapshot> result;
+        lens_weather_backend_load(handle_.get(),&disk_,Text(city),clock_(),To(result));
+        return result;
     }
-    WeatherFetch Fetch(std::string_view city, const Cancellation& cancel) override {
-        if (cancel.Cancelled()) return {{{}, ProviderError::Cancelled, 0}, false};
-        const auto position = location_.Resolve(city, cancel);
-        if (!position.location) {
-            if (position.error == ProviderError::Cancelled)
-                return {{{}, ProviderError::Cancelled, 0}, false};
-            constexpr Millis AutoLocationRetryDelay = 60 * 1000;
-            const auto retryAt = city == "auto" ? clock_() + AutoLocationRetryDelay : 0;
-            return {{{}, ProviderError::InvalidLocation, retryAt}, false};
-        }
-        auto result = provider_.Fetch(city, *position.location, cancel);
-        if (cancel.Cancelled()) return {{{}, ProviderError::Cancelled, 0}, false};
-        if (result.snapshot) {
-            result.snapshot->approximateLocation = position.approximate;
-            Simplify(*result.snapshot);
-            if (!ValidSnapshot(*result.snapshot)) {
-                result.snapshot.reset();
-                result.error = ProviderError::Unavailable;
-            }
-        }
-        bool saved = true;
-        if (result.snapshot && cache_.write) {
-            const auto display = EncodeCache(*result.snapshot);
-            saved = display && Write(WeatherCacheKind::Display, *display);
-        }
-        if (!cancel.Cancelled() && cache_.write) {
-            const auto raw = provider_.SaveCache();
-            if (!raw || !Write(WeatherCacheKind::Provider, *raw)) saved = false;
-        }
-        return {std::move(result), !saved};
+    WeatherFetch Fetch(std::string_view city,const Cancellation& cancel) override {
+        Exchange state{transport_,clock_,cancel};
+        const auto io=Ports(state,local_);
+        GeoContext context{cancel,device_,normalize_,environment_,store_};
+        const auto geo=GeoPorts(context);
+        WeatherFetch fetch;
+        fetch.result.error=lens_weather_backend_fetch(handle_.get(),&io,&geo,&disk_,Text(city),
+            To(fetch.result.snapshot),&fetch.result.retryAt,&fetch.cacheWriteFailed);
+        return fetch;
     }
-    void InvalidateLocation() override { location_.Invalidate(); }
+    void InvalidateLocation() override { lens_weather_backend_invalidate(handle_.get()); }
 private:
     std::optional<std::string> Read(WeatherCacheKind kind) noexcept {
-        try {
-            if (!cache_.read) return {};
-            auto text = cache_.read(kind, Limit(kind));
-            if (!text || text->size() > Limit(kind)) return {};
-            signatures_[static_cast<std::size_t>(kind)] = Signature(*text);
-            return text;
-        } catch (...) { return {}; }
+        std::string text;
+        if (!lens_weather_cache_read(signatures_.get(), kind, &cache_,
+            [](void* ctx, WeatherCacheKind k, std::size_t bound, Sink out) noexcept {
+                try {
+                    const auto& read = static_cast<WeatherCachePort*>(ctx)->read;
+                    if (!read) return false;
+                    const auto result = read(k, bound);
+                    return result && out.Send(*result);
+                } catch (...) { return false; }
+            }, To(text))) return {};
+        return text;
     }
     bool Write(WeatherCacheKind kind, std::string_view text) noexcept {
-        try {
-            if (text.size() > Limit(kind)) return false;
-            const auto signature = Signature(text);
-            auto& previous = signatures_[static_cast<std::size_t>(kind)];
-            if (previous && *previous == signature) return true;
-            if (!cache_.write(kind, text)) return false;
-            previous = signature;
-            return true;
-        } catch (...) { return false; }
+        return lens_weather_cache_write(signatures_.get(), kind, &cache_,
+            [](void* ctx, WeatherCacheKind k, Str data) noexcept {
+                try {
+                    const auto& write = static_cast<WeatherCachePort*>(ctx)->write;
+                    return write && write(k, data.View());
+                } catch (...) { return false; }
+            }, Text(text));
     }
     WeatherCachePort cache_;
     Clock clock_;
@@ -338,56 +287,28 @@ private:
     WeatherHttp http_;
     LocalTime local_;
     HttpTransport transport_;
-    WeatherLocation location_;
-    WeatherProvider provider_;
-    std::array<std::optional<Fingerprint>, 3> signatures_{};
+    DeviceLocation device_;
+    PlaceNormalizer normalize_{SimplifyWeatherPlaceName};
+    LocationEnvironment environment_;
+    LocationStore store_;
+    std::unique_ptr<void, void(*)(void*)> signatures_{lens_weather_cache_new(), lens_weather_cache_free};
+    Cache disk_;
+    std::unique_ptr<void,void(*)(void*)> handle_;
 };
 }
 WeatherCachePort LocalWeatherCache(std::filesystem::path directory) {
     return {
         [directory](WeatherCacheKind kind, std::size_t bound) -> std::optional<std::string> {
-            if (directory.empty()) return {};
-            bound = std::min(bound, Limit(kind));
-            std::ifstream input(directory / Filename(kind), std::ios::binary);
-            if (!input) return {};
-            std::array<char, 16384> buffer{};
             std::string text;
-            while (input) {
-                input.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
-                const auto read = static_cast<std::size_t>(input.gcount());
-                if (read > bound - text.size()) return {};
-                text.append(buffer.data(), read);
-            }
-            if (!input.eof()) return {};
+            if (!lens_weather_disk_read(directory.c_str(), directory.native().size(), kind, bound, To(text))) return {};
             return text;
         },
         [directory](WeatherCacheKind kind, std::string_view text) {
-            if (directory.empty() || text.size() > Limit(kind)) return false;
-            std::error_code error;
-            std::filesystem::create_directories(directory, error);
-            if (error) return false;
-            const auto target = directory / Filename(kind);
-            static std::atomic<unsigned> sequence{0};
-            const auto temporary = target.wstring() + L".tmp-" + std::to_wstring(GetCurrentProcessId()) +
-                L"-" + std::to_wstring(++sequence);
-            const auto handle = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr,
-                CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
-            if (handle == INVALID_HANDLE_VALUE) return false;
-            DWORD written = 0;
-            bool success = WriteFile(handle, text.data(), static_cast<DWORD>(text.size()), &written, nullptr) &&
-                written == text.size() && FlushFileBuffers(handle);
-            if (!CloseHandle(handle)) success = false;
-            if (success) success = MoveFileExW(temporary.c_str(), target.c_str(),
-                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE;
-            if (!success) DeleteFileW(temporary.c_str());
-            return success;
+            return lens_weather_disk_write(directory.c_str(), directory.native().size(), kind, Text(text));
         }
     };
 }
-weather::Millis WeatherNow() {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count();
-}
+weather::Millis WeatherNow() { return lens_weather_wall_millis(); }
 std::unique_ptr<IWeatherBackend> CreateWeatherBackend(WeatherBackendOptions options) {
     return std::make_unique<NativeBackend>(std::move(options));
 }

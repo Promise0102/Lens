@@ -1,6 +1,6 @@
 #pragma once
 #include "core/taskbar/taskbar_state.h"
-#include <algorithm>
+#include "platform/windows/taskbar/taskbar_watch.h"
 #include <array>
 #include <cstdint>
 #include <cwchar>
@@ -14,36 +14,42 @@ inline bool Clear(HDC dc, const RECT& region) {
     if (!dc || GetClipBox(dc, &clip) <= NULLREGION || !IntersectRect(&overlap,&clip,&region)) return false;
     return FillRect(dc, &region, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH))) != 0;
 }
+struct Report {
+    bool xaml, applied;
+    std::int32_t hresult;
+    std::uint32_t registered, backgrounds, changed;
+};
+inline Report Evidence(const taskbar::TransparencyStatus& r) {
+    return {r.taskbarType=="xaml", r.effectStatus=="applied", r.hresult,
+            r.registeredTaskbars, r.backgrounds, r.appliedTaskbars};
+}
+struct Layout;
+class Schedule;
+struct Clock;
+extern "C" {
+bool lens_backing_confirmed(Report);
+bool lens_backing_track(const taskbar::Status*);
+bool lens_backing_eligible(const taskbar::Status*, Report);
+bool lens_backing_exposed(RECT, RECT);
+bool lens_backing_child(Layout*, std::uintptr_t, RECT, bool, bool, bool, bool);
+void lens_backing_changed(Schedule*);
+std::uint64_t lens_backing_next(const Schedule*);
+bool lens_backing_take(Schedule*, const taskbar::Status*, Report, std::uint64_t);
+void lens_backing_arm(Clock*, const taskbar::Status*, bool, bool, bool, const Schedule*, std::uint64_t);
+void lens_backing_event(Clock*, const taskbar::Status*, int, bool, Schedule*, std::uint64_t);
+}
 inline bool Confirmed(const taskbar::TransparencyStatus& report) {
-    return report.taskbarType == "xaml" && report.effectStatus == "applied" && report.hresult >= 0 &&
-        report.registeredTaskbars && report.appliedTaskbars == report.registeredTaskbars &&
-        report.backgrounds == report.registeredTaskbars;
+    return lens_backing_confirmed(Evidence(report));
 }
 inline bool Eligible(const taskbar::Status& state, const taskbar::TransparencyStatus& report) {
-    return state.active && state.running && !state.fullyHidden && !state.pendingRecovery &&
-        state.error == taskbar::Error::None && state.preferences.enabled && state.preferences.transparentTaskbar &&
-        (state.mode == taskbar::Mode::Windows11X64 || state.mode == taskbar::Mode::Windows11Arm64) && Confirmed(report);
-}
-
-// A background report is necessary but insufficient. Also require an actual
-// taskbar-size XAML host belonging to the same shell process. The bridge
-// doesn't need WS_VISIBLE: on Windows 11 it can be hidden even when its
-// compositor surface is the active taskbar.
-inline bool Region(const RECT& tray, const RECT& bridge, RECT& local) {
-    const LONG w = tray.right - tray.left, h = tray.bottom - tray.top;
-    if (w <= 0 || h <= 0) return false;
-    local = {(std::max)(tray.left, bridge.left) - tray.left, (std::max)(tray.top, bridge.top) - tray.top,
-             (std::min)(tray.right, bridge.right) - tray.left, (std::min)(tray.bottom, bridge.bottom) - tray.top};
-    return local.right - local.left >= (w + 1) / 2 && local.bottom - local.top >= (h + 1) / 2;
+    return lens_backing_eligible(&state,Evidence(report));
 }
 inline bool IsBridge(const wchar_t* name) {
     return !_wcsicmp(name,L"Windows.UI.Composition.DesktopWindowContentBridge") ||
            !_wcsicmp(name,L"Microsoft.UI.Content.DesktopChildSiteBridge");
 }
 inline bool Exposed(const RECT& tray,const RECT& display) {
-    RECT intersection{};
-    return IntersectRect(&intersection,&tray,&display) &&
-           intersection.bottom-intersection.top>3 && intersection.right-intersection.left>3;
+    return lens_backing_exposed(tray,display);
 }
 // childOf only returns children in the verified shell process.
 template<typename ChildOf,typename Visible>
@@ -66,32 +72,10 @@ struct Layout {
     // On builds with several bridges, never rely on child enumeration order.
     bool Child(HWND window,const wchar_t* name,const RECT& bounds,bool sameOwner,
                bool visible,bool emptyLegacyBand) {
-        if (IsBridge(name) && sameOwner) {
-            RECT local{};
-            if (Region(tray,bounds,local)) {
-                ++bridges;
-                if(!visible)++hiddenBridges;
-                const auto size=static_cast<std::int64_t>(local.right-local.left)*(local.bottom-local.top);
-                if(size>area){bridge=window;area=size;}
-            }
-            return true;
-        }
-        RECT intersection{};
-        if(!visible || !IntersectRect(&intersection,&bounds,&tray))return true;
-        // ReBarWindow32 / MSTaskSwWClass still cover the icon strip, but
-        // do not own the XAML icons. Clipping out this empty compatibility
-        // band leaves precisely the white rectangle under the centred icons.
-        if (sameOwner && emptyLegacyBand &&
-            (!_wcsicmp(name,L"ReBarWindow32") || !_wcsicmp(name,L"MSTaskSwWClass"))) {
-            OffsetRect(&intersection,-tray.left,-tray.top);
-            band=intersection;
-            ++legacyHosts;
-            return true;
-        }
-        if(count>=native.size())return false;
-        OffsetRect(&intersection,-tray.left,-tray.top);
-        native[count++]=intersection;
-        return true;
+        const bool emptyBand = emptyLegacyBand &&
+            (!_wcsicmp(name,L"ReBarWindow32") || !_wcsicmp(name,L"MSTaskSwWClass"));
+        return lens_backing_child(this,reinterpret_cast<std::uintptr_t>(window),bounds,
+                                  IsBridge(name),sameOwner,visible,emptyBand);
     }
     bool Paint(HDC dc,const RECT& client) const {
         if(!dc||!bridge||!area)return false;
@@ -114,26 +98,31 @@ struct Layout {
 // During auto-hide, only prime the backing on an event, not on idle ticks.
 class Schedule {
 public:
-    void Changed() { remaining_ = 2; }
+    void Changed() { lens_backing_changed(this); }
     bool Take(const taskbar::Status& state, const taskbar::TransparencyStatus& report, std::uint64_t now) {
-        if (!Eligible(state, report)) { *this = {}; return false; }
-        if (attached_ != report.registeredTaskbars) {
-            attached_ = report.registeredTaskbars;
-            Changed();
-        }
-        if (now < earliest_ || (!remaining_ && now < heartbeat_)) return false;
-        event_=remaining_!=0;
-        if(remaining_)--remaining_;
-        earliest_=now+65;
-        heartbeat_=now+950;
-        return true;
+        return lens_backing_take(this,&state,Evidence(report),now);
     }
-    bool Event()const{return event_;}
-    std::uint64_t NextPass()const{return remaining_?earliest_:0;}
+    bool Event() const { return event_; }
+    std::uint64_t NextPass() const { return lens_backing_next(this); }
 private:
-    std::uint32_t attached_ = 0;
-    unsigned remaining_ = 0;
-    std::uint64_t earliest_ = 0, heartbeat_=0;
-    bool event_=false;
+    std::uint32_t attached_ = 0, remaining_ = 0;
+    std::uint64_t earliest_ = 0, heartbeat_ = 0;
+    bool event_ = false;
 };
-} // namespace lume::platform::windows::taskbar_backing
+
+struct Clock {
+    unsigned failures = 0;
+    bool settle = false;
+    std::uint64_t due = 0;
+    void Arm(const taskbar::Status& state, bool ok, bool reveal, const Schedule& backing, std::uint64_t now) {
+        lens_backing_arm(this,&state,ok,reveal,taskbar::RequiresExplicitRetry(state.error),&backing,now);
+    }
+    void Event(const taskbar::Status& state, TaskbarWatch::Change change, Schedule& backing, std::uint64_t now) {
+        lens_backing_event(this,&state,int(change),taskbar::RequiresExplicitRetry(state.error),&backing,now);
+    }
+};
+static_assert(sizeof(Report)==20 && sizeof(Layout)==584 && sizeof(Schedule)==32 && sizeof(Clock)==16);
+static_assert(int(taskbar::Mode::Windows11X64)==2 && int(taskbar::Mode::Windows11Arm64)==3);
+static_assert(int(TaskbarWatch::Change::None)==0 && int(TaskbarWatch::Change::Layout)==2 &&
+              int(TaskbarWatch::Change::Environment)==3);
+}  // namespace lume::platform::windows::taskbar_backing

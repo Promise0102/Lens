@@ -334,7 +334,7 @@ add_test(NAME lume-organizer-motion-test COMMAND lume-organizer-motion-test)
 
 add_executable(lume-organizer-drop-target-test organizer_drop_target_test.cpp)
 target_include_directories(lume-organizer-drop-target-test PRIVATE "${PROJECT_SOURCE_DIR}")
-target_link_libraries(lume-organizer-drop-target-test PRIVATE user32 shell32 ole32 uuid)
+target_link_libraries(lume-organizer-drop-target-test PRIVATE lens-rust-core user32 shell32 ole32 uuid)
 target_compile_definitions(lume-organizer-drop-target-test PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00 WINVER=0x0A00)
 lume_enable_native_warnings(lume-organizer-drop-target-test)
 add_test(NAME lume-organizer-drop-target-test COMMAND lume-organizer-drop-target-test)
@@ -400,11 +400,7 @@ target_link_libraries(lume-organizer-icons-test PRIVATE lume-organizer-view shel
 lume_enable_native_warnings(lume-organizer-icons-test)
 add_test(NAME lume-organizer-icons-test COMMAND lume-organizer-icons-test)
 set_tests_properties(lume-organizer-icons-test PROPERTIES TIMEOUT 20 RUN_SERIAL TRUE)
-add_executable(lume-organizer-icon-fixture WIN32 ../../platform/windows/organizer/organizer_icon_host.cpp)
-target_include_directories(lume-organizer-icon-fixture PRIVATE "${PROJECT_SOURCE_DIR}")
-target_compile_definitions(lume-organizer-icon-fixture PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX LUME_ICON_TEST_FIXTURE=1)
-target_link_libraries(lume-organizer-icon-fixture PRIVATE shell32 windowscodecs ole32 uuid)
-set_target_properties(lume-organizer-icon-fixture PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+lens_add_icon_host(lume-organizer-icon-fixture ON)
 add_executable(lume-organizer-icon-host-test organizer_icon_host_test.cpp)
 target_compile_definitions(lume-organizer-icon-host-test PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_link_libraries(lume-organizer-icon-host-test PRIVATE lume-organizer-view)
@@ -412,10 +408,8 @@ set_target_properties(lume-organizer-icon-host-test PROPERTIES RUNTIME_OUTPUT_DI
 add_dependencies(lume-organizer-icon-host-test lume-organizer-icon-fixture)
 if(MINGW)
   target_link_options(lume-organizer-icons-test PRIVATE -static)
-  target_link_options(lume-organizer-icon-fixture PRIVATE -static -municode)
   target_link_options(lume-organizer-icon-host-test PRIVATE -static)
 endif()
-lume_enable_native_warnings(lume-organizer-icon-fixture)
 lume_enable_native_warnings(lume-organizer-icon-host-test)
 add_test(NAME lume-organizer-icon-host-test COMMAND lume-organizer-icon-host-test)
 set_tests_properties(lume-organizer-icon-host-test PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE)
@@ -646,7 +640,6 @@ set_tests_properties(lume-performance-runtime-test PROPERTIES TIMEOUT 90)
 add_executable(lume-native-smoke
   smoke_test.cpp
   ../../apps/launcher/main.cpp
-  ../../apps/shell/main.cpp
   ../../apps/music-host/main.cpp
 )
 
@@ -1469,7 +1462,11 @@ lume_enable_native_warnings(lume-material-shader-test)
 add_test(NAME lume-material-shader-test COMMAND lume-material-shader-test)
 set_tests_properties(lume-material-shader-test PROPERTIES TIMEOUT 30)
 
-add_executable(lume-material-studio-shader-test material_studio_shader_test.cpp)
+# The test consumes the exact optimized Rust object emitted alongside the
+# shared bytecode. Its DLL build dependency owns both configuration-independent files.
+set(lume_studio_policy "${CMAKE_BINARY_DIR}/material_policy.obj")
+set_source_files_properties("${lume_studio_policy}" PROPERTIES GENERATED TRUE EXTERNAL_OBJECT TRUE)
+add_executable(lume-material-studio-shader-test material_studio_shader_test.cpp "${lume_studio_policy}")
 target_include_directories(lume-material-studio-shader-test PRIVATE "${PROJECT_SOURCE_DIR}")
 target_include_directories(lume-material-studio-shader-test PRIVATE "${CMAKE_BINARY_DIR}")
 add_dependencies(lume-material-studio-shader-test lume-material-dll)

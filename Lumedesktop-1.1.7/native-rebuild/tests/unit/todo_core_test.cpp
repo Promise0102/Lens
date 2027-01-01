@@ -1,12 +1,40 @@
 #include "todo_test_support.h"
 #include "core/todo/todo_json_codec.h"
 #include "core/todo/todo_model.h"
+#include "core/todo/todo_sheet.h"
 #include "todo_time_cases.h"
 #include <limits>
 using namespace lume::todo;
 using namespace todo_test;
 
 namespace {
+void SheetCases() {
+    Utc utc;
+    TaskView task;
+    const auto now = At(2024, 2, 29, 23, 54);
+    const auto edit = [&](nlohmann::json fields) {
+        TaskPatch patch;
+        Expect(ReadSheetPatch(fields, &task, false, utc, now, patch).empty() && patch.schedule.has_value(),
+               "calendar sheet produces a valid schedule");
+        task.schedule = patch.schedule;
+        return SheetRow(task, utc);
+    };
+    auto row = edit({{"date","2024-02-29"},{"time","23:25"},{"end","00:20"},{"allDay",false},{"days",1}});
+    Expect(row["endDate"] == "2024-03-01" && row["days"] == 2 && row["end"] == "00:20",
+           "a single-day edit with an earlier end time crosses midnight");
+    row = edit({{"date","2024-04-30"}});
+    Expect(row["time"] == "23:25" && row["endDate"] == "2024-05-01" && row["end"] == "00:20",
+           "moving the day keeps the clock and duration");
+    row = edit({{"date","2024-02-29"},{"time",""}});
+    Expect(row["time"] == "23:59" && row["end"] == "00:54", "clearing the time uses the default and keeps duration");
+    row = edit({{"date","2024-02-28"},{"allDay",true},{"days",2}});
+    Expect(row["time"] == "" && row["end"] == "" && row["allDay"] == true && row["days"] == 2 &&
+               row["endDate"] == "2024-02-29", "whole days show the inclusive end across leap day");
+    DstPort dst;
+    TaskPatch patch;
+    Expect(ReadSheetPatch({{"time","02:30"},{"date","2026-03-08"}}, &task, false, dst, now, patch) ==
+        "invalid-time" && !patch.schedule, "a local gap cannot silently normalize an edit");
+}
 void CodecNumberBoundaries(const TodoJsonCodec &codec, const Utc &utc, const std::string &valid) {
     TodoState output;
     Expect(codec.Decode(valid, output, utc) == Error::None, "numeric boundary sentinel state loads");
@@ -137,5 +165,6 @@ int main() {
     Expect(codec.Decode(nestedSchedule, state, utc) == Error::LimitExceeded,
            "embedded schedule JSON also obeys depth bound");
     TimeAndValidationCases();
+    SheetCases();
     std::cout << "todo core checks passed\n";
 }

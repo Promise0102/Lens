@@ -58,29 +58,62 @@ data class AppUiSettings(
     }
 }
 
-// Every persisted setting must explicitly declare whether it belongs in cross-device backups
-// or remains installation-local (e.g. SAF grants and OS permission prompts).
-enum class SettingField(val portable: Boolean) {
-    THEME_PREFERENCE(portable = true),
-    COLOR_SEED(portable = true),
-    USE_DYNAMIC_COLOR(portable = true),
-    VPN_ROUTING(portable = true),
-    DIAGNOSTIC_MIN_LEVEL(portable = true),
-    LOCAL_DEVICE_NAME(portable = true),
-    FILE_SAVE_TREE_URI(portable = false),
-    IMAGE_SAVE_TREE_URI(portable = false),
-    FILE_PICKER(portable = true),
-    PULL_SYNC_TARGET(portable = true),
-    NOTIFICATION_PERMISSION_PROMPTED(portable = false),
-    APP_LANGUAGE(portable = true),
-    HISTORY_MAX_DAYS(portable = true),
-    HISTORY_MAX_COUNT(portable = true),
-    ;
+// Stable slots used by Rust when merging disk reads and backup snapshots.
+enum class SettingField {
+    THEME_PREFERENCE, COLOR_SEED, USE_DYNAMIC_COLOR, VPN_ROUTING, DIAGNOSTIC_MIN_LEVEL,
+    LOCAL_DEVICE_NAME, FILE_SAVE_TREE_URI, IMAGE_SAVE_TREE_URI, FILE_PICKER, PULL_SYNC_TARGET,
+    NOTIFICATION_PERMISSION_PROMPTED, APP_LANGUAGE, HISTORY_MAX_DAYS, HISTORY_MAX_COUNT;
+
+    val portable get() = portableMask and (1 shl ordinal) != 0
 
     companion object {
+        private val portableMask = RustRuntime.settingsMerge(false, 0, null)
         val portableFields: List<SettingField> = entries.filter { it.portable }
         val nonPortableFields: List<SettingField> = entries.filterNot { it.portable }
     }
+}
+
+// Only presence and retention limits cross JNI. Android keeps typed objects,
+// file grants, the hardware model and the selected sync device.
+internal fun AppUiSettings.merged(
+    dirty: Int, restore: Boolean,
+    theme: ThemePreference?, seed: AppColorSeed?, dynamic: Boolean?, vpn: VpnRouting?,
+    level: DiagnosticLevel?, name: String?, files: String?, images: String?,
+    picker: FilePickerPreference?, pull: PullSyncTarget?, prompted: Boolean?,
+    language: AppLanguage?, days: Int?, count: Int?,
+): AppUiSettings {
+    fun Any?.present() = if (this == null) 0 else 1
+    fun String?.text() = if (this != null && isBlank()) 2 else present()
+    val normalized = name?.trim()
+    val fields = intArrayOf(
+        theme.present(), seed.present(), dynamic.present(), vpn.present(), level.present(),
+        if (normalized == defaultLocalDeviceName) 2 else normalized.text(),
+        files.text(), images.text(), picker.present(), pull.present(), prompted.present(),
+        language.present(), days.present(), count.present(), days ?: 0, count ?: 0,
+    )
+    check(RustRuntime.settingsMerge(restore, dirty, fields) >= 0)
+    fun <T> bind(slot: SettingField, value: T?, current: T): T =
+        if (fields[slot.ordinal] == 0) current else checkNotNull(value)
+    return copy(
+        themePreference = bind(SettingField.THEME_PREFERENCE, theme, themePreference),
+        colorSeed = bind(SettingField.COLOR_SEED, seed, colorSeed),
+        useDynamicColor = bind(SettingField.USE_DYNAMIC_COLOR, dynamic, useDynamicColor),
+        vpnRouting = bind(SettingField.VPN_ROUTING, vpn, vpnRouting),
+        diagnosticMinLevel = bind(SettingField.DIAGNOSTIC_MIN_LEVEL, level, diagnosticMinLevel),
+        customLocalDeviceName = when (fields[SettingField.LOCAL_DEVICE_NAME.ordinal]) {
+            1 -> normalized
+            2 -> null
+            else -> customLocalDeviceName
+        },
+        fileSaveTreeUri = bind(SettingField.FILE_SAVE_TREE_URI, files, fileSaveTreeUri),
+        imageSaveTreeUri = bind(SettingField.IMAGE_SAVE_TREE_URI, images, imageSaveTreeUri),
+        filePickerPreference = bind(SettingField.FILE_PICKER, picker, filePickerPreference),
+        pullSyncTarget = bind(SettingField.PULL_SYNC_TARGET, pull, pullSyncTarget),
+        notificationPermissionPrompted = bind(SettingField.NOTIFICATION_PERMISSION_PROMPTED, prompted, notificationPermissionPrompted),
+        appLanguage = bind(SettingField.APP_LANGUAGE, language, appLanguage),
+        historyMaxDays = bind(SettingField.HISTORY_MAX_DAYS, fields[14], historyMaxDays),
+        historyMaxCount = bind(SettingField.HISTORY_MAX_COUNT, fields[15], historyMaxCount),
+    )
 }
 
 /**
@@ -92,7 +125,7 @@ class SettingsHydrationStore(
     private val onVpnRoutingChanged: (VpnRouting) -> Unit = {},
 ) {
     private val lock = Any()
-    private val dirtyFields = HashSet<SettingField>()
+    private var dirtyFields = 0
     private val _settings = MutableStateFlow(initial)
     val settings: StateFlow<AppUiSettings> = _settings.asStateFlow()
 
@@ -105,7 +138,7 @@ class SettingsHydrationStore(
 
     fun mutate(vararg fields: SettingField, transform: (AppUiSettings) -> AppUiSettings): AppUiSettings {
         synchronized(lock) {
-            dirtyFields.addAll(fields)
+            for (field in fields) dirtyFields = dirtyFields or (1 shl field.ordinal)
             val next = transform(_settings.value)
             publish(next)
             return next
@@ -136,82 +169,11 @@ class SettingsHydrationStore(
         historyMaxCount: Int? = null,
     ): AppUiSettings {
         synchronized(lock) {
-            val current = _settings.value
-            val merged = AppUiSettings(
-                themePreference = if (SettingField.THEME_PREFERENCE in dirtyFields) {
-                    current.themePreference
-                } else {
-                    themePreference ?: current.themePreference
-                },
-                colorSeed = if (SettingField.COLOR_SEED in dirtyFields) {
-                    current.colorSeed
-                } else {
-                    colorSeed ?: current.colorSeed
-                },
-                useDynamicColor = if (SettingField.USE_DYNAMIC_COLOR in dirtyFields) {
-                    current.useDynamicColor
-                } else {
-                    useDynamicColor ?: current.useDynamicColor
-                },
-                vpnRouting = if (SettingField.VPN_ROUTING in dirtyFields) {
-                    current.vpnRouting
-                } else {
-                    vpnRouting ?: current.vpnRouting
-                },
-                diagnosticMinLevel = if (SettingField.DIAGNOSTIC_MIN_LEVEL in dirtyFields) {
-                    current.diagnosticMinLevel
-                } else {
-                    diagnosticMinLevel ?: current.diagnosticMinLevel
-                },
-                defaultLocalDeviceName = current.defaultLocalDeviceName,
-                customLocalDeviceName = if (SettingField.LOCAL_DEVICE_NAME in dirtyFields) {
-                    current.customLocalDeviceName
-                } else {
-                    AppUiSettings.normalizeCustomLocalDeviceName(
-                        rawName = customLocalDeviceName,
-                        defaultName = current.defaultLocalDeviceName,
-                    ) ?: current.customLocalDeviceName
-                },
-                fileSaveTreeUri = if (SettingField.FILE_SAVE_TREE_URI in dirtyFields) {
-                    current.fileSaveTreeUri
-                } else {
-                    fileSaveTreeUri?.takeIf { it.isNotBlank() } ?: current.fileSaveTreeUri
-                },
-                imageSaveTreeUri = if (SettingField.IMAGE_SAVE_TREE_URI in dirtyFields) {
-                    current.imageSaveTreeUri
-                } else {
-                    imageSaveTreeUri?.takeIf { it.isNotBlank() } ?: current.imageSaveTreeUri
-                },
-                filePickerPreference = if (SettingField.FILE_PICKER in dirtyFields) {
-                    current.filePickerPreference
-                } else {
-                    filePickerPreference ?: current.filePickerPreference
-                },
-                pullSyncTarget = if (SettingField.PULL_SYNC_TARGET in dirtyFields) {
-                    current.pullSyncTarget
-                } else {
-                    pullSyncTarget
-                },
-                notificationPermissionPrompted = if (SettingField.NOTIFICATION_PERMISSION_PROMPTED in dirtyFields) {
-                    current.notificationPermissionPrompted
-                } else {
-                    notificationPermissionPrompted ?: current.notificationPermissionPrompted
-                },
-                appLanguage = if (SettingField.APP_LANGUAGE in dirtyFields) {
-                    current.appLanguage
-                } else {
-                    appLanguage ?: current.appLanguage
-                },
-                historyMaxDays = if (SettingField.HISTORY_MAX_DAYS in dirtyFields) {
-                    current.historyMaxDays
-                } else {
-                    historyMaxDays?.coerceAtLeast(0) ?: current.historyMaxDays
-                },
-                historyMaxCount = if (SettingField.HISTORY_MAX_COUNT in dirtyFields) {
-                    current.historyMaxCount
-                } else {
-                    historyMaxCount?.coerceAtLeast(0) ?: current.historyMaxCount
-                },
+            val merged = _settings.value.merged(
+                dirtyFields, false, themePreference, colorSeed, useDynamicColor, vpnRouting,
+                diagnosticMinLevel, customLocalDeviceName, fileSaveTreeUri, imageSaveTreeUri,
+                filePickerPreference, pullSyncTarget, notificationPermissionPrompted, appLanguage,
+                historyMaxDays, historyMaxCount,
             )
             publish(merged)
             return merged

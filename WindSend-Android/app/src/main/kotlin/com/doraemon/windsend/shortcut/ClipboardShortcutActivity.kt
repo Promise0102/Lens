@@ -7,14 +7,7 @@ import android.os.SystemClock
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.addCallback
-import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
-import androidx.compose.ui.platform.LocalAccessibilityManager
-import androidx.compose.ui.platform.LocalResources
 import androidx.core.view.doOnPreDraw
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -23,12 +16,18 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.doraemon.windsend.MainActivity
 import com.doraemon.windsend.R
 import com.doraemon.windsend.WindSendApplication
-import com.doraemon.windsend.platform.ProvideAppLocale
 import com.doraemon.windsend.runtime.AppGraph
 import com.doraemon.windsend.transfer.TransferDirection
 import com.doraemon.windsend.ui.feedback.FeedbackLaunchers
-import com.doraemon.windsend.ui.theme.WindSendTheme
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import com.doraemon.windsend.ui.rust.RustOverlayWindow
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
 
 class ClipboardShortcutActivity : ComponentActivity() {
     private lateinit var session: ShortcutSession
@@ -50,63 +49,42 @@ class ClipboardShortcutActivity : ComponentActivity() {
         val launch = graph.launches.begin(session.launch.entryPoint, started, savedInstanceState != null, session.launchOpId)
         window.decorView.doOnPreDraw { launch.onPreDraw() }
         onBackPressedDispatcher.addCallback(this) { dismiss() }
-        setContent {
-            val settings by graph.settings.collectAsState()
-            val state by session.state.collectAsState()
-            val accessibility = LocalAccessibilityManager.current
-            ProvideAppLocale(settings.appLanguage) {
-                WindSendTheme(settings.themePreference, settings.colorSeed, settings.useDynamicColor) {
-                    val result = (state as? ShortcutState.Finished)?.result
-                    val resources = LocalResources.current
-                    val feedback = remember(result, settings.saveDirectories) {
-                        result?.let { ShortcutFeedback(it, settings.saveDirectories) }
+        val overlay = RustOverlayWindow(this)
+        overlay.isCurrent = { !isFinishing && session.state.value === it }
+        setContentView(overlay)
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                combine(session.state, graph.settings, graph.activeTransfers) { state, settings, transfers ->
+                    val active = (state as? ShortcutState.Transferring)?.let { operation ->
+                        transfers[operation.device.id]?.takeIf { it.transferId == operation.owner.handle.transferId }
                     }
-                    val presentation = feedback?.presentation
-                    LaunchedEffect(state, presentation) {
-                        if (state == ShortcutState.Closed || state == ShortcutState.Background) return@LaunchedEffect finish()
-                        val timeout = when (presentation) {
-                            null, ShortcutPresentation.INTERACTIVE -> return@LaunchedEffect
-                            ShortcutPresentation.BRIEF -> accessibility?.calculateRecommendedTimeoutMillis(
-                                SUCCESS_DURATION_MS, containsText = true, containsIcons = true,
-                            ) ?: SUCCESS_DURATION_MS
-                            ShortcutPresentation.EMPTY_NOTICE -> accessibility?.calculateRecommendedTimeoutMillis(
-                                EMPTY_DURATION_MS, containsText = true, containsIcons = true,
-                            ) ?: EMPTY_DURATION_MS
-                            ShortcutPresentation.FILE_ACTIONS -> accessibility?.calculateRecommendedTimeoutMillis(
-                                FILE_ACTION_DURATION_MS, containsText = true, containsIcons = true, containsControls = true,
-                            ) ?: FILE_ACTION_DURATION_MS
-                        }
-                        delay(timeout)
+                    Triple(state, settings, active)
+                }.distinctUntilChanged().collectLatest { (state, settings, active) ->
+                    if (state == ShortcutState.Closed || state == ShortcutState.Background) {
                         finish()
+                        return@collectLatest
                     }
-                    if (state == ShortcutState.Closed || state == ShortcutState.Background) return@WindSendTheme
-                    val transfer = state as? ShortcutState.Transferring
-                    val active = if (transfer == null) null else {
-                        graph.activeTransfers.collectAsState().value[transfer.device.id]?.takeIf {
-                            it.transferId == transfer.owner.handle.transferId
-                        }
+                    val resources = overlay.theme(settings)
+                    val feedback = (state as? ShortcutState.Finished)?.let {
+                        ShortcutFeedback(it.result, settings.saveDirectories)
                     }
-                    ShortcutOverlay(
-                        shortcut = session.shortcut,
-                        state = state,
-                        active = active,
-                        onSelect = session::select,
-                        onRetry = session::retry,
-                        feedback = feedback,
-                        launchers = FeedbackLaunchers(
-                            context = this,
-                            resources = resources,
-                            onLaunched = ::dismiss,
-                            onFailure = ::toast,
-                        ),
+                    overlay.showShortcut(
+                        resources, session.shortcut, state, active, session::select, session::retry, feedback,
+                        FeedbackLaunchers(this@ClipboardShortcutActivity, resources, ::dismiss, ::toast),
                         onCopy = { session.copySaved(graph.localCopy::publish) },
                         onBackground = { handoff(HandoffTrigger.USER_REQUEST) },
                         onDismiss = ::dismiss,
                         onOpenApp = {
-                            startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            startActivity(Intent(this@ClipboardShortcutActivity, MainActivity::class.java)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                             dismiss()
                         },
                     )
+                    if (feedback != null && feedback.timeoutMillis > 0L) {
+                        delay(overlay.timeout(feedback.timeoutMillis,
+                            feedback.presentation == ShortcutPresentation.FILE_ACTIONS))
+                        if (session.state.value === state) finish()
+                    }
                 }
             }
         }
@@ -155,13 +133,6 @@ class ClipboardShortcutActivity : ComponentActivity() {
             HandoffResult.PROTECTED -> if (trigger == HandoffTrigger.USER_REQUEST) toast(R.string.shortcut_background)
         }
         finish()
-    }
-
-    private companion object {
-        // Keep plain text completion crisp (~0.9s) while giving received files time to open or share.
-        const val SUCCESS_DURATION_MS = 900L
-        const val EMPTY_DURATION_MS = 1_200L
-        const val FILE_ACTION_DURATION_MS = 3_000L
     }
 }
 

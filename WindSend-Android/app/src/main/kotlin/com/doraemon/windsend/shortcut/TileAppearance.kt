@@ -1,5 +1,6 @@
 package com.doraemon.windsend.shortcut
 
+import com.doraemon.windsend.runtime.RustRuntime
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
 import com.doraemon.windsend.R
@@ -34,9 +35,8 @@ internal data class TileAppearance(val name: String = "", val preset: TilePreset
         const val MAX_NAME_LENGTH = 18
 
         fun restore(name: String?, key: String?): TileAppearance {
-            val label = name.orEmpty().replace('\r', ' ').replace('\n', ' ').trim()
             return TileAppearance(
-                name = label.takeIf { it.codePointCount(0, it.length) <= MAX_NAME_LENGTH }.orEmpty(),
+                name = RustRuntime.shortcutLabel(name.orEmpty(), MAX_NAME_LENGTH, restore = true).orEmpty(),
                 preset = TilePreset.entries.find { it.key == key } ?: TilePreset.CLIPBOARD,
             )
         }

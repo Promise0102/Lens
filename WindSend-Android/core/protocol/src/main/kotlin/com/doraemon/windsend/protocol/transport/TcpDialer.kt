@@ -1,6 +1,7 @@
 package com.doraemon.windsend.protocol.transport
 
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
+import com.doraemon.windsend.protocol.RustProtocol
 import com.doraemon.windsend.protocol.device.DeviceEndpoint
 import com.doraemon.windsend.protocol.transfer.ConnectionMode
 import kotlinx.coroutines.CoroutineDispatcher
@@ -97,6 +98,8 @@ class TcpDialer(
         }
     }
 
+    private enum class Dial { RACE, FIRST, SECOND, REVALIDATE }
+
     private suspend fun race(
         plan: RoutePlan,
         deadline: ConnectionDeadline,
@@ -106,53 +109,55 @@ class TcpDialer(
     ): Connected {
         val firstSocket = AtomicReference<Socket>()
         val nextSocket = AtomicReference<Socket>()
-        fun closeExcept(winner: Socket?) {
-            for (slot in listOf(firstSocket, nextSocket)) {
-                slot.get()?.takeUnless { it === winner }?.let { runCatching { it.close() } }
-            }
+        fun choose(slot: Dial, success: Boolean, remaining: Int = 0) =
+            Dial.entries[RustProtocol.tcpRace(slot.ordinal, success, remaining, plan.systemFirst)]
+        fun release(winner: Dial?) {
+            val mask = RustProtocol.tcpRelease(winner?.ordinal ?: 0)
+            if (mask and 1 != 0) firstSocket.getAndSet(null)?.let { runCatching { it.close() } }
+            if (mask and 2 != 0) nextSocket.getAndSet(null)?.let { runCatching { it.close() } }
         }
         try {
             val connected = coroutineScope {
                 fun start(path: Path, slot: AtomicReference<Socket>) = async(dialDispatcher) {
                     dialCandidate(plan, path, deadline, slot::set)
                 }
-                var winner: Socket? = null
+                var winner: Dial? = null
                 val first = start(plan.first, firstSocket)
                 try {
-                    // Only the wait expires. A completed dial takes priority even if the timer
-                    // resumed the caller first. Both sockets still use the original deadline.
+                    // The timer expires only the head start. A completed dial has priority.
                     val early = withTimeoutOrNull(fallbackDelayMs) { first.await() }
                         ?: if (first.isCompleted) first.await() else null
-                    when {
-                        early?.isSuccess == true -> early.getOrThrow()
-                        deadline.remainingMillis() == 0 -> first.await().getOrThrow()
-                        plan.systemFirst && !routes.current(plan) -> first.await().getOrThrow()
-                        else -> {
-                            trace?.fallbackStarted(early?.exceptionOrNull(), deadline.remainingMillis())
-                            val second = start(plan.fallback, nextSocket)
-                            try {
-                                select<Connected> {
-                                    first.onAwait { result -> result.getOrElse { second.await().getOrThrow() } }
-                                    second.onAwait { result -> result.getOrElse { first.await().getOrThrow() } }
-                                }
-                            } finally {
-                                second.cancel()
+                    val ready = early?.isSuccess == true
+                    var decision = choose(Dial.RACE, ready, if (ready) 0 else deadline.remainingMillis())
+                    if (decision == Dial.REVALIDATE) decision = choose(Dial.REVALIDATE, routes.current(plan))
+                    if (decision == Dial.FIRST) {
+                        first.await().getOrThrow().also { winner = decision }
+                    } else {
+                        trace?.fallbackStarted(early?.exceptionOrNull(), deadline.remainingMillis())
+                        val second = start(plan.fallback, nextSocket)
+                        try {
+                            val selected = select<Dial> {
+                                first.onAwait { choose(Dial.FIRST, it.isSuccess) }
+                                second.onAwait { choose(Dial.SECOND, it.isSuccess) }
                             }
+                            val chosen = if (selected == Dial.FIRST) first else second
+                            chosen.await().getOrThrow().also { winner = selected }
+                        } finally {
+                            second.cancel()
                         }
-                    }.also { winner = it.socket }
+                    }
                 } finally {
-                    // Close before joining a loser blocked in Socket.connect. A late child observes
-                    // cancellation immediately after publishing into its own slot.
+                    // Release before joining a blocked loser. A late socket checks cancellation
+                    // immediately after publication and remains owned by its dial until then.
                     first.cancel()
-                    closeExcept(winner)
+                    release(winner)
                 }
             }
-            // Only the joined winner may update the connector's single cancellation handle.
             trackSocket(connected.socket)
             currentCoroutineContext().ensureActive()
             return connected
         } catch (err: Throwable) {
-            closeExcept(null)
+            release(null)
             throw err
         }
     }

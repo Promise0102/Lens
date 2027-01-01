@@ -1,60 +1,26 @@
 package com.doraemon.windsend.shortcut
 
-import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.remember
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.scale
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalResources
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.dp
+import android.content.res.Resources
 import com.doraemon.windsend.R
 import com.doraemon.windsend.clipboard.ClipboardOutcome
 import com.doraemon.windsend.transfer.ActiveTransferState
 import com.doraemon.windsend.transfer.TransferDirection
-import com.doraemon.windsend.ui.device.DeviceIdentity
-import com.doraemon.windsend.ui.device.TransferProgressStrip
+import com.doraemon.windsend.transfer.preparationLabel
+import com.doraemon.windsend.ui.device.transferLabels
 import com.doraemon.windsend.ui.feedback.FeedbackLaunchers
-import com.doraemon.windsend.ui.feedback.FileActionButtons
+import com.doraemon.windsend.ui.rust.OverlayContent
+import com.doraemon.windsend.ui.rust.RustOverlayWindow
+import com.doraemon.windsend.ui.rust.RustUi
+import com.doraemon.windsend.ui.rust.bit
+import com.doraemon.windsend.ui.rust.overlayPeer
 
-@Composable
-internal fun ShortcutOverlay(
+private enum class ShortcutNode {
+    Progress, Device, Transfer, Choose, Result, MessageTitle, FailedTitle, Message, Busy, NoticeTitle,
+    Cancel, Background, Files, Copy, Open, Close, Retry, Missing, Share, Peer, TransferTitle, Meter, Counts, Direction,
+}
+
+internal fun RustOverlayWindow.showShortcut(
+    resources: Resources,
     shortcut: ClipboardShortcut,
     state: ShortcutState,
     active: ActiveTransferState?,
@@ -67,169 +33,73 @@ internal fun ShortcutOverlay(
     onDismiss: () -> Unit,
     onOpenApp: () -> Unit,
 ) {
-    if (state == ShortcutState.Closed || state == ShortcutState.Background) return
-    val direction = shortcut.direction
-    val upload = direction == TransferDirection.UPLOAD
-    Box(Modifier.fillMaxSize().safeDrawingPadding(), contentAlignment = Alignment.Center) {
-        if (state !is ShortcutState.Transferring && state !is ShortcutState.Running) {
-            Box(Modifier.matchParentSize().clickable(interactionSource = null, indication = null, onClick = onDismiss))
-        }
-        Surface(
-            modifier = Modifier.padding(24.dp).widthIn(max = 360.dp).fillMaxWidth(),
-            shape = RoundedCornerShape(28.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shadowElevation = 8.dp,
-        ) {
-            Column(
-                modifier = Modifier.animateContentSize().verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                when (state) {
-                    ShortcutState.Opening, is ShortcutState.Running, is ShortcutState.Transferring -> {
-                        ProgressMark(direction, active == null)
-                        Title(stringResource(if (upload) R.string.shortcut_uploading else R.string.shortcut_downloading))
-                        when (state) {
-                            is ShortcutState.Running -> {
-                                Detail(state.device.name)
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) }
-                                    TextButton(onClick = onBackground) { Text(stringResource(R.string.share_continue_background)) }
-                                }
-                            }
-                            is ShortcutState.Transferring -> {
-                                Detail(state.device.name)
-                                if (active != null) {
-                                    TransferProgressStrip(active, onDismiss)
-                                    TextButton(onClick = onBackground) {
-                                        Text(stringResource(R.string.share_continue_background))
-                                    }
-                                }
-                            }
-                            else -> Unit
-                        }
-                    }
-                    is ShortcutState.Choose -> {
-                        Title(stringResource(if (upload) R.string.shortcut_choose_upload else R.string.shortcut_choose_download))
-                        state.devices.forEach { device ->
-                            Row(
-                                Modifier.fillMaxWidth().clickable { onSelect(device.id) }.padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) { DeviceIdentity(device) }
-                        }
-                        TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) }
-                    }
-                    is ShortcutState.Finished -> {
-                        val status = checkNotNull(feedback).status
-                        val fileActions = feedback.fileActions
-                        ResultMark(status)
-                        val message = feedback.message(LocalResources.current)
-                        when (status) {
-                            ShortcutStatus.SUCCESS, ShortcutStatus.EMPTY -> {
-                                Title(message)
-                                if (state.result !is ClipboardOutcome.Files) Detail(state.device.name)
-                            }
-                            ShortcutStatus.NOTICE -> {
-                                Title(stringResource(R.string.shortcut_notice))
-                                Detail(message)
-                            }
-                            ShortcutStatus.BUSY -> {
-                                Title(message)
-                                Detail(stringResource(R.string.shortcut_transfer_not_started))
-                                TextButton(onClick = onOpenApp) { Text(stringResource(R.string.share_open_app)) }
-                                Actions(R.string.common_retry, onRetry, onDismiss)
-                            }
-                            ShortcutStatus.FAILURE -> {
-                                Title(stringResource(if (upload) R.string.shortcut_upload_failed else R.string.shortcut_download_failed))
-                                Detail(state.device.name)
-                                Detail(message)
-                                Actions(R.string.common_retry, onRetry, onDismiss)
-                            }
-                        }
-                        if (fileActions != null) {
-                            Row {
-                                FileActionButtons(fileActions, launchers, MaterialTheme.colorScheme.primary, showLabels = true)
-                            }
-                        }
-                        if (state.copySource != null) Button(onClick = onCopy) {
-                            Text(stringResource(R.string.history_action_copy))
-                        }
-                        if (status == ShortcutStatus.NOTICE || fileActions != null) {
-                            TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_close)) }
-                        }
-                    }
-                    ShortcutState.NoDevices, ShortcutState.Removed, ShortcutState.LoadFailed -> {
-                        ResultMark(ShortcutStatus.NOTICE)
-                        Title(stringResource(direction.label))
-                        Detail(
-                            stringResource(
-                                when (state) {
-                                    ShortcutState.NoDevices -> R.string.shortcut_no_devices
-                                    ShortcutState.Removed -> R.string.shortcut_removed
-                                    else -> R.string.err_device_load_failed
-                                },
-                            ),
-                        )
-                        if (state == ShortcutState.LoadFailed) Actions(R.string.common_retry, onRetry, onDismiss)
-                        else Actions(R.string.share_open_app, onOpenApp, onDismiss)
-                    }
-                    ShortcutState.Closed, ShortcutState.Background -> Unit
-                }
+    val phase = when (state) {
+        ShortcutState.Opening -> 0
+        is ShortcutState.Running -> 1
+        is ShortcutState.Transferring -> 2
+        is ShortcutState.Choose -> 3
+        is ShortcutState.Finished -> 4
+        ShortcutState.NoDevices -> 5
+        ShortcutState.Removed -> 6
+        ShortcutState.LoadFailed -> 7
+        ShortcutState.Closed, ShortcutState.Background -> return
+    }
+    val finished = state as? ShortcutState.Finished
+    val files = feedback?.fileActions
+    val peers = (state as? ShortcutState.Choose)?.devices.orEmpty()
+    val labels = active?.let { transferLabels(resources, it) }
+    val counts = listOfNotNull(labels?.left, labels?.right).filter { it.isNotEmpty() }.joinToString(" · ")
+    val tree = RustUi.page(58, intArrayOf(phase, feedback?.status?.ordinal ?: -1,
+        (active != null).bit(), (finished?.result is ClipboardOutcome.Files).bit(), (files != null).bit(),
+        (finished?.copySource != null).bit(), (files?.share != null).bit(), peers.size, counts.isNotEmpty().bit()))
+    val upload = shortcut.direction == TransferDirection.UPLOAD
+    fun label(id: Int, callback: (() -> Unit)? = null) = OverlayContent(resources.getString(id), click = callback)
+    bind(state, tree, onDismiss) { id, index ->
+        when (ShortcutNode.entries[id]) {
+            ShortcutNode.Progress -> OverlayContent(icon = if (upload) "arrow_upward" else "arrow_downward")
+            ShortcutNode.TransferTitle -> label(if (upload) R.string.shortcut_uploading else R.string.shortcut_downloading)
+            ShortcutNode.Device -> OverlayContent(when (state) {
+                is ShortcutState.Running -> state.device.name
+                is ShortcutState.Transferring -> state.device.name
+                else -> checkNotNull(finished).device.name
+            })
+            ShortcutNode.Transfer -> {
+                val transfer = checkNotNull(active)
+                if (labels?.subtitle == 2) {
+                    val arrow = if (transfer.direction == TransferDirection.DOWNLOAD) "↓" else "↑"
+                    OverlayContent("$arrow ${transfer.currentFileName}")
+                } else label(transfer.preparationLabel)
             }
+            ShortcutNode.Counts -> OverlayContent(counts)
+            ShortcutNode.Meter -> OverlayContent(fraction = labels?.fraction)
+            ShortcutNode.Choose -> label(if (upload) R.string.shortcut_choose_upload else R.string.shortcut_choose_download)
+            ShortcutNode.Peer -> {
+                val peer = peers[index]
+                overlayPeer(resources, peer) { onSelect(peer.id) }
+            }
+            ShortcutNode.Result -> OverlayContent(icon = when (feedback?.status) {
+                ShortcutStatus.SUCCESS -> "check"
+                ShortcutStatus.FAILURE -> "close"
+                else -> "info"
+            })
+            ShortcutNode.MessageTitle, ShortcutNode.Message -> OverlayContent(checkNotNull(feedback).message(resources))
+            ShortcutNode.FailedTitle -> label(if (upload) R.string.shortcut_upload_failed else R.string.shortcut_download_failed)
+            ShortcutNode.Busy -> label(R.string.shortcut_transfer_not_started)
+            ShortcutNode.NoticeTitle -> label(R.string.shortcut_notice)
+            ShortcutNode.Files -> label(R.string.feedback_action_open) { launchers.open(checkNotNull(files).open) }
+            ShortcutNode.Share -> label(R.string.feedback_action_share) { launchers.share(checkNotNull(files?.share)) }
+            ShortcutNode.Direction -> label(shortcut.direction.label)
+            ShortcutNode.Missing -> label(when (state) {
+                ShortcutState.NoDevices -> R.string.shortcut_no_devices
+                ShortcutState.Removed -> R.string.shortcut_removed
+                else -> R.string.err_device_load_failed
+            })
+            ShortcutNode.Cancel -> label(R.string.common_cancel, onDismiss)
+            ShortcutNode.Background -> label(R.string.share_continue_background, onBackground)
+            ShortcutNode.Copy -> label(R.string.history_action_copy, onCopy)
+            ShortcutNode.Open -> label(R.string.share_open_app, onOpenApp)
+            ShortcutNode.Close -> label(R.string.common_close, onDismiss)
+            ShortcutNode.Retry -> label(R.string.common_retry, onRetry)
         }
-    }
-}
-
-@Composable
-private fun Title(text: String) {
-    Text(
-        text, style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center,
-        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-    )
-}
-
-@Composable
-private fun Detail(text: String) {
-    Text(
-        text, style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
-}
-
-@Composable
-private fun Actions(label: Int, action: () -> Unit, dismiss: () -> Unit) {
-    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        TextButton(onClick = dismiss) { Text(stringResource(R.string.common_close)) }
-        Button(onClick = action) { Text(stringResource(label)) }
-    }
-}
-
-@Composable
-private fun ProgressMark(direction: TransferDirection, spinning: Boolean) {
-    Box(Modifier.size(64.dp), contentAlignment = Alignment.Center) {
-        Icon(
-            painterResource(direction.glyph), null, modifier = Modifier.size(36.dp),
-            tint = MaterialTheme.colorScheme.primary,
-        )
-        if (spinning) CircularProgressIndicator(Modifier.fillMaxSize(), strokeWidth = 3.dp)
-    }
-}
-
-private val SuccessGreen = Color(0xFF138452)
-private const val RESULT_ANIMATION_MS = 200
-
-@Composable
-private fun ResultMark(status: ShortcutStatus) {
-    val (background, glyph) = when (status) {
-        ShortcutStatus.SUCCESS -> SuccessGreen to Icons.Outlined.Check
-        ShortcutStatus.FAILURE -> MaterialTheme.colorScheme.error to Icons.Outlined.Close
-        ShortcutStatus.BUSY, ShortcutStatus.NOTICE, ShortcutStatus.EMPTY ->
-            MaterialTheme.colorScheme.primary to Icons.Outlined.Info
-    }
-    val scale = remember(status) { Animatable(0.6f) }
-    LaunchedEffect(scale) { scale.animateTo(1f, tween(RESULT_ANIMATION_MS)) }
-    Surface(Modifier.size(64.dp).scale(scale.value), shape = CircleShape, color = background) {
-        Icon(glyph, null, modifier = Modifier.padding(12.dp), tint = Color.White)
     }
 }

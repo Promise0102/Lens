@@ -4,6 +4,7 @@ import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.platform.ProcessForegroundState
+import com.doraemon.windsend.runtime.RustRuntime
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -60,13 +61,7 @@ class TransferForegroundController(
     // membership matters, and the read must be ordered with the resulting service request.
     fun onTransferLifecycleChanged(): Unit = synchronized(serviceLock) {
         val session = reconcileSession() ?: return
-        val state = service
-        when {
-            state is ServiceState.Requested -> refreshIfNeeded(session, state, "concurrent_upload_uri_grant")
-            shouldPromoteImmediately(session.transfers) -> promote(session, "immediate_threshold")
-            state == ServiceState.Idle -> scheduleGrace(session.sessionId)
-            else -> Unit
-        }
+        handleMembership(session, leaving = false)
     }
 
     /** Finish the share Activity only if Android accepted this transfer's actual URI intent. */
@@ -95,9 +90,27 @@ class TransferForegroundController(
     /** onUserLeaveHint is the last chance to start or forward grants while still in foreground. */
     fun onUserLeavingForeground(): Unit = synchronized(serviceLock) {
         val session = reconcileSession() ?: return
-        when (val state = service) {
-            is ServiceState.Requested -> refreshIfNeeded(session, state, "user_leaving_uri_grant_refresh")
-            else -> promote(session, "user_leaving_foreground")
+        handleMembership(session, leaving = true)
+    }
+
+    private fun handleMembership(session: ForegroundTransferSession, leaving: Boolean) {
+        val state = service
+        val entries = LongArray(session.transfers.size * 3)
+        session.transfers.forEachIndexed { i, transfer ->
+            entries[i * 3] = if (transfer.startKind == TransferStartKind.FOLDER_UPLOAD) 1L else 0L
+            entries[i * 3 + 1] = transfer.totalBytes
+            entries[i * 3 + 2] = transfer.totalFiles.toLong()
+        }
+        when (RustRuntime.promotion(
+            state is ServiceState.Requested, state is ServiceState.Waiting, leaving,
+            entries, immediateFgsBytes, immediateFgsFileCount,
+        )) {
+            1 -> refreshIfNeeded(
+                session, state as ServiceState.Requested,
+                if (leaving) "user_leaving_uri_grant_refresh" else "concurrent_upload_uri_grant",
+            )
+            2 -> promote(session, if (leaving) "user_leaving_foreground" else "immediate_threshold")
+            3 -> scheduleGrace(session.sessionId)
         }
     }
 
@@ -200,14 +213,6 @@ class TransferForegroundController(
         val submittedUris = if (previous.isEmpty()) submitted.uris else previous + submitted.uris
         service = ServiceState.Requested(session.sessionId, submittedUris)
         return true
-    }
-
-    private fun shouldPromoteImmediately(transfers: Collection<ActiveTransferState>): Boolean {
-        return transfers.any { transfer ->
-            transfer.startKind == TransferStartKind.FOLDER_UPLOAD ||
-                transfer.totalBytes >= immediateFgsBytes ||
-                transfer.totalFiles >= immediateFgsFileCount
-        }
     }
 
     companion object {

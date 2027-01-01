@@ -23,11 +23,8 @@ enum class Error {
     ReadVisibility, ApplyVisibility, FrameworkInstall, CoreAccessDenied,
     CoreRestartRequired, CoreAttachTimeout, CoreEffectUnconfirmed, CoreFailure
 };
-inline bool RequiresExplicitRetry(Error error) {
-    return error == Error::FrameworkInstall || error == Error::CoreAccessDenied ||
-           error == Error::CoreRestartRequired || error == Error::CoreAttachTimeout ||
-           error == Error::CoreFailure;
-}
+extern "C" bool lens_taskbar_retry_required(Error);
+inline bool RequiresExplicitRetry(Error error) { return lens_taskbar_retry_required(error); }
 const char* ErrorName(Error);
 const char* ModeName(Mode);
 struct Appearance {

@@ -1,58 +1,28 @@
 package com.doraemon.windsend.ui.device
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.platform.LocalResources
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.unit.dp
+import android.content.Context
+import android.content.res.Resources
+import android.graphics.Canvas
+import android.graphics.Typeface
+import android.text.InputType
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import androidx.compose.material3.ColorScheme
+import androidx.core.widget.doAfterTextChanged
+import com.doraemon.windsend.ui.rust.RustUi
+import com.doraemon.windsend.ui.rust.bit
 import com.doraemon.windsend.R
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.protocol.tls.CertificateInspector
 import com.doraemon.windsend.protocol.tls.CertificateSummary
 import com.doraemon.windsend.protocol.tls.SniSelector
 import com.doraemon.windsend.protocol.tls.TlsServerIdentity
-import com.doraemon.windsend.ui.home.StatusBanner
-import com.doraemon.windsend.ui.layout.centeredMaxContentWidth
-import com.doraemon.windsend.ui.layout.withoutBottom
-import com.doraemon.windsend.ui.settings.SettingsSectionCard
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -84,282 +54,174 @@ private fun parseCertificatePem(rawPem: String): CertParseOutcome {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
-@Composable
-fun CertificateDetailScreen(
-    device: DeviceProfile?,
-    onBack: () -> Unit,
-    onSaveCertificate: (DeviceProfile, String) -> Unit,
-) {
-    if (device == null) {
-        Scaffold(
-            topBar = {
-                TopAppBar(
-                    title = { Text(stringResource(R.string.cert_detail_title)) },
-                    navigationIcon = {
-                        IconButton(onClick = onBack) {
-                            Icon(
-                                Icons.AutoMirrored.Outlined.ArrowBack,
-                                contentDescription = stringResource(R.string.common_back),
-                            )
-                        }
-                    },
-                )
-            },
-        ) { innerPadding ->
-            Column(modifier = Modifier.fillMaxSize().padding(innerPadding).padding(24.dp)) {
-                Text(stringResource(R.string.device_settings_missing))
+internal class CertificateDetailScreen(context: Context, res: Resources, colors: ColorScheme) :
+    DevicePage(context, res, colors, R.string.cert_detail_title) {
+    private val body = LinearLayout(context).apply { orientation = VERTICAL }
+    private val scroll = ScrollView(context)
+    private var peer: DeviceProfile? = null
+    private var save: (DeviceProfile, String) -> Unit = { _, _ -> }
+    private var outcome: CertParseOutcome = CertParseOutcome.Empty
+    private var editor: EditText? = null
+    private var refreshPending = false
+
+    init {
+        scroll.id = android.R.id.custom
+        scroll.addView(body, LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+        addView(scroll, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+    }
+
+    fun bind(device: DeviceProfile?, visible: Boolean, onBack: () -> Unit,
+        onSaveCertificate: (DeviceProfile, String) -> Unit) {
+        bindOwner(visible, onBack)
+        save = onSaveCertificate
+        val changed = body.childCount == 0 || device?.id != peer?.id
+        peer = device
+        if (!changed) return
+        editor = null
+        body.removeAllViews()
+        outcome = device?.let { parseCertificatePem(it.trustedCertificatePem) } ?: CertParseOutcome.Empty
+        render()
+    }
+
+    override fun confirm() = inspect(true)
+
+    private fun inspect(submit: Boolean) {
+        if (!current || peer == null) return
+        outcome = parseCertificatePem(editor?.text?.toString().orEmpty())
+        render(submit)
+    }
+
+    private fun render(submit: Boolean = false) {
+        val parsed = (outcome as? CertParseOutcome.Parsed)?.view
+        val summary = parsed?.summary
+        val names = summary?.let { it.dnsSans + it.ipSans }.orEmpty()
+        val selected = parsed?.identity?.sniHostName
+        val state = when {
+            peer == null -> -1
+            parsed != null -> 2
+            outcome is CertParseOutcome.Error -> 1
+            else -> 0
+        }
+        val now = System.currentTimeMillis()
+        val tree = RustUi.page(64, intArrayOf(state, submit.bit(),
+            summary?.let { now.compareTo(it.notBeforeEpochMs) } ?: 0,
+            summary?.let { now.compareTo(it.notAfterEpochMs) } ?: 0,
+            names.size, (selected != null).bit()))
+        if (tree[6] != 0) {
+            save(checkNotNull(peer), checkNotNull(editor).text.toString().trim())
+            finishPage()
+            return
+        }
+        // Keep focus, selection, composing span and undo history during edits.
+        // Only the first edit after a parse needs to invalidate metadata.
+        val keep = if (editor != null) 2 else 0
+        if (body.childCount > keep) body.removeViews(keep, body.childCount - keep)
+        if (keep == 0) {
+            chrome(tree)
+            val pad = px(tree[4])
+            body.setPadding(pad, pad, pad, pad)
+        }
+        val labels = intArrayOf(R.string.cert_detail_validity, R.string.cert_detail_subject,
+            R.string.cert_detail_issuer, R.string.cert_detail_serial, R.string.cert_detail_fingerprint,
+            R.string.cert_detail_domains, R.string.cert_detail_domains)
+        fun value(slot: Int): String {
+            val info = checkNotNull(summary)
+            return when (slot) {
+                0 -> {
+                    val status = res.getString(when (tree[7]) {
+                        1 -> R.string.cert_detail_status_not_yet
+                        2 -> R.string.cert_detail_status_expired
+                        else -> R.string.cert_detail_status_valid
+                    })
+                    formatCertEpoch(info.notBeforeEpochMs) + " – " + formatCertEpoch(info.notAfterEpochMs) + " (" + status + ")"
+                }
+                1 -> info.subjectDn.ifBlank { "-" }
+                2 -> info.issuerDn.ifBlank { "-" }
+                3 -> info.serialHex
+                4 -> info.sha256Fingerprint
+                6 -> res.getString(R.string.cert_detail_no_domains)
+                else -> res.getString(R.string.cert_detail_sni_selected, checkNotNull(selected))
             }
         }
-        return
-    }
-
-    val layoutDirection = LocalLayoutDirection.current
-    val resources = LocalResources.current
-    var draftPem by remember(device.id) { mutableStateOf(device.trustedCertificatePem) }
-    var parseOutcome by remember(device.id) {
-        mutableStateOf(parseCertificatePem(device.trustedCertificatePem))
-    }
-
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(stringResource(R.string.cert_detail_title)) },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            Icons.AutoMirrored.Outlined.ArrowBack,
-                            contentDescription = stringResource(R.string.common_back),
-                        )
-                    }
-                },
-                actions = {
-                    IconButton(
-                        onClick = {
-                            when (val checked = parseCertificatePem(draftPem)) {
-                                is CertParseOutcome.Parsed -> {
-                                    parseOutcome = checked
-                                    onSaveCertificate(device, draftPem.trim())
-                                    onBack()
-                                }
-
-                                CertParseOutcome.Empty -> {
-                                    parseOutcome = CertParseOutcome.Error(
-                                        resources.getString(R.string.cert_detail_empty_error),
-                                    )
-                                }
-
-                                is CertParseOutcome.Error -> {
-                                    parseOutcome = checked
-                                }
-                            }
-                        },
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Check,
-                            contentDescription = stringResource(R.string.common_save),
-                        )
-                    }
-                },
-            )
-        },
-    ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding.withoutBottom(layoutDirection))
-                .verticalScroll(rememberScrollState()),
-            contentAlignment = Alignment.TopCenter,
-        ) {
-            Column(
-                modifier = Modifier
-                    .centeredMaxContentWidth()
-                    .padding(
-                        start = 16.dp,
-                        top = 16.dp,
-                        end = 16.dp,
-                        bottom = 16.dp + innerPadding.calculateBottomPadding(),
-                    ),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                SettingsSectionCard {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = stringResource(R.string.cert_detail_pem_title),
-                                style = MaterialTheme.typography.titleMedium,
-                            )
-                            TextButton(onClick = { parseOutcome = parseCertificatePem(draftPem) }) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Refresh,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(modifier = Modifier.size(6.dp))
-                                Text(stringResource(R.string.cert_detail_parse))
-                            }
-                        }
-
-                        OutlinedTextField(
-                            value = draftPem,
-                            onValueChange = { next ->
-                                draftPem = next
-                                if (parseOutcome is CertParseOutcome.Error) {
-                                    parseOutcome = CertParseOutcome.Empty
-                                }
-                            },
-                            minLines = 5,
-                            maxLines = 10,
-                            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+        for (i in 10 + keep * 5 until tree.size step 5) {
+            val role = tree[i]
+            val slot = tree[i + 1]
+            val size = tree[i + 2].toFloat()
+            val x = px(tree[i + 3])
+            val y = px(tree[i + 4])
+            val child = when (role) {
+                0 -> label(res.getString(R.string.device_settings_missing), muted)
+                1 -> LinearLayout(context).apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                    addView(label(res.getString(R.string.cert_detail_pem_title), ink, heading = true)
+                        .apply { textSize = size }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+                    addView(Icon("refresh", R.string.cert_detail_parse).apply {
+                        setOnClickListener { inspect(false) }
+                    }, px(tree[1]), px(tree[1]))
+                }
+                2 -> newEditor(checkNotNull(peer).trustedCertificatePem, tree[8], tree[9]).also { editor = it }
+                3 -> {
+                    val message = if (slot != 0) res.getString(R.string.cert_detail_empty_error)
+                        else (outcome as CertParseOutcome.Error).message
+                    label(res.getString(R.string.cert_detail_parse_error) + ": " + message, errorTint).apply {
+                        accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
                     }
                 }
-
-                when (val current = parseOutcome) {
-                    CertParseOutcome.Empty -> Unit
-                    is CertParseOutcome.Error -> StatusBanner(
-                        containerColor = MaterialTheme.colorScheme.errorContainer,
-                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                        text = "${stringResource(R.string.cert_detail_parse_error)}: ${current.message}",
-                    )
-
-                    is CertParseOutcome.Parsed -> CertificateMetadataCard(parsed = current.view)
-                }
+                4 -> label(res.getString(R.string.cert_detail_info_title), ink, heading = true)
+                5 -> View(context).apply { setBackgroundColor(edge) }
+                6 -> label(res.getString(labels[slot]), accent)
+                7 -> label(value(slot), ink)
+                8 -> label(value(slot), ink).apply { typeface = Typeface.MONOSPACE }
+                9 -> label(names.joinToString("\n") {
+                    if (it.equals(selected, ignoreCase = true)) "★ $it" else it
+                }, ink)
+                10 -> label(value(slot), muted)
+                else -> error("Invalid certificate node")
             }
+            if (child is TextView) {
+                child.textSize = size
+                if (role == 4 || role >= 6) child.setTextIsSelectable(true)
+            }
+            child.setPadding(x, y, x, y)
+            body.addView(child, LayoutParams.MATCH_PARENT, if (role == 5) 1 else LayoutParams.WRAP_CONTENT)
         }
+        refreshPending = state > 0 || submit
     }
-}
 
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun CertificateMetadataCard(parsed: ParsedCertView) {
-    val summary = parsed.summary
-    val nowMs = System.currentTimeMillis()
-    val statusText = when {
-        nowMs < summary.notBeforeEpochMs -> stringResource(R.string.cert_detail_status_not_yet)
-        nowMs > summary.notAfterEpochMs -> stringResource(R.string.cert_detail_status_expired)
-        else -> stringResource(R.string.cert_detail_status_valid)
-    }
-    val validityRange = "${formatCertEpoch(summary.notBeforeEpochMs)} – ${formatCertEpoch(summary.notAfterEpochMs)} ($statusText)"
-    val allSans = summary.dnsSans + summary.ipSans
-
-    SettingsSectionCard {
-        SelectionContainer {
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Text(
-                    text = stringResource(R.string.cert_detail_info_title),
-                    style = MaterialTheme.typography.titleMedium,
-                )
-                CertInfoBlock(
-                    label = stringResource(R.string.cert_detail_validity),
-                    value = validityRange,
-                )
-                HorizontalDivider()
-                CertInfoBlock(
-                    label = stringResource(R.string.cert_detail_subject),
-                    value = summary.subjectDn.ifBlank { "-" },
-                )
-                HorizontalDivider()
-                CertInfoBlock(
-                    label = stringResource(R.string.cert_detail_issuer),
-                    value = summary.issuerDn.ifBlank { "-" },
-                )
-                HorizontalDivider()
-                CertInfoBlock(
-                    label = stringResource(R.string.cert_detail_serial),
-                    value = summary.serialHex,
-                    monospace = true,
-                )
-                HorizontalDivider()
-                CertInfoBlock(
-                    label = stringResource(R.string.cert_detail_fingerprint),
-                    value = summary.sha256Fingerprint,
-                    monospace = true,
-                )
-                HorizontalDivider()
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = stringResource(R.string.cert_detail_domains),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                    if (allSans.isEmpty()) {
-                        Text(
-                            text = stringResource(R.string.cert_detail_no_domains),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    } else {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            allSans.forEach { entry ->
-                                val isSelectedSni = entry.equals(parsed.identity.sniHostName, ignoreCase = true)
-                                AssistChip(
-                                    onClick = {},
-                                    label = { Text(entry) },
-                                    leadingIcon = if (isSelectedSni) {
-                                        {
-                                            Icon(
-                                                painter = painterResource(R.drawable.ic_star),
-                                                contentDescription = null,
-                                                modifier = Modifier.size(16.dp),
-                                                tint = MaterialTheme.colorScheme.primary,
-                                            )
-                                        }
-                                    } else {
-                                        null
-                                    },
-                                )
-                            }
-                        }
-                    }
-                    parsed.identity.sniHostName?.let { sni ->
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = stringResource(R.string.cert_detail_sni_selected, sni),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+    private fun newEditor(initial: String, min: Int, max: Int) = object : EditText(context) {
+        init {
+            isSaveEnabled = false
+            importantForAutofill = IMPORTANT_FOR_AUTOFILL_NO
+            background = null
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+            typeface = Typeface.MONOSPACE
+            minLines = min
+            maxLines = max
+            gravity = Gravity.START or Gravity.TOP
+            contentDescription = res.getString(R.string.cert_detail_pem_title)
+            setTextColor(ink)
+            setText(initial)
+            doAfterTextChanged {
+                if (refreshPending && this === editor) {
+                    outcome = CertParseOutcome.Empty
+                    render()
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun CertInfoBlock(
-    label: String,
-    value: String,
-    monospace: Boolean = false,
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.primary,
-        )
-        Text(
-            text = value,
-            style = if (monospace) {
-                MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
-            } else {
-                MaterialTheme.typography.bodyMedium
-            },
-        )
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            if (event.actionMasked == MotionEvent.ACTION_DOWN && (canScrollVertically(-1) || canScrollVertically(1)))
+                parent?.requestDisallowInterceptTouchEvent(true)
+            return super.onTouchEvent(event)
+        }
+        override fun onDraw(canvas: Canvas) {
+            val checkpoint = canvas.save()
+            canvas.translate(scrollX.toFloat(), scrollY.toFloat())
+            painter.draw(canvas, this, if (isFocused) accent else edge, 7, paper, accent, if (isFocused) 1f else 0f)
+            canvas.restoreToCount(checkpoint)
+            super.onDraw(canvas)
+        }
     }
 }
 

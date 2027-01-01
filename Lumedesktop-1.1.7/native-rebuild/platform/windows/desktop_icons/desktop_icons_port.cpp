@@ -6,6 +6,11 @@
 
 namespace lume::platform::windows {
 namespace {
+static_assert(VT_I4==3 && VT_DISPATCH==9 && CHILDID_SELF==0);
+static_assert(int(DesktopHit::Outside)==0 && int(DesktopHit::Blank)==1 &&
+              int(DesktopHit::Item)==2 && int(DesktopHit::Unavailable)==3);
+extern "C" bool lens_icons_hit(bool,bool,bool,DesktopHit*);
+extern "C" DesktopHit lens_icons_accessible(HRESULT,VARTYPE,bool);
 constexpr wchar_t ShellViewClass[] = L"SHELLDLL_DefView";
 constexpr wchar_t ListViewClass[] = L"SysListView32";
 
@@ -100,9 +105,11 @@ desktop_icons::Observation ObserveDesktopIcons(const DesktopIconsTarget& target)
 DesktopHit HitDesktopIcons(const DesktopIconsTarget& target, POINT screenPoint) {
     if (!ValidDesktopIconsTarget(target)) return DesktopHit::Unavailable;
     HWND hit = WindowFromPoint(screenPoint);
-    if (!hit || (!ChildOf(target.list, hit) && hit != target.shell)) return DesktopHit::Outside;
-    if (!IsWindowVisible(target.list)) return hit == target.shell ? DesktopHit::Blank : DesktopHit::Outside;
-    if (!ChildOf(target.list, hit)) return DesktopHit::Outside;
+    if (!hit) return DesktopHit::Outside;
+    const bool list=ChildOf(target.list,hit),shell=hit==target.shell;
+    if(!list&&!shell)return DesktopHit::Outside;
+    DesktopHit where=DesktopHit::Unavailable;
+    if(lens_icons_hit(list,shell,IsWindowVisible(target.list)!=FALSE,&where))return where;
     // MSAA marshals the cross-process hit test. Passing a local LVHITTESTINFO to
     // Explorer is invalid; remote buffers also cannot be freed safely on timeout.
     IAccessible* accessible = nullptr;
@@ -112,13 +119,8 @@ DesktopHit HitDesktopIcons(const DesktopIconsTarget& target, POINT screenPoint) 
     VARIANT result;
     VariantInit(&result);
     const auto status = accessible->accHitTest(screenPoint.x, screenPoint.y, &result);
-    DesktopHit classification = DesktopHit::Unavailable;
-    if (status == S_FALSE) classification = DesktopHit::Outside;
-    else if (SUCCEEDED(status)) {
-        if (result.vt == VT_I4)
-            classification = result.lVal == CHILDID_SELF ? DesktopHit::Blank : DesktopHit::Item;
-        else if (result.vt == VT_DISPATCH) classification = DesktopHit::Item;
-    }
+    const auto classification=lens_icons_accessible(status,result.vt,
+        result.vt==VT_I4&&result.lVal==CHILDID_SELF);
     VariantClear(&result);
     accessible->Release();
     return ValidDesktopIconsTarget(target) ? classification : DesktopHit::Unavailable;

@@ -42,7 +42,9 @@ void State() {
     p.ActiveAppearance().highlightColor={0xaabbcc,0};
     calendar::CalendarController controller(p,runtime,[&](const auto&){return save;});
     const auto initial=ui::CalendarPageState(controller);
-    Expect(initial==L"{\"version\":1,\"type\":\"calendar-settings\",\"calendar\":{\"enabled\":false,\"theme\":\"spacious\",\"material\":\"frosted-glass\",\"textColor\":\"#0102af80\",\"highlightColor\":\"#aabbcc00\",\"panelColor\":\"#2c2c2e\",\"locked\":true,\"running\":false},\"saved\":false,\"error\":\"\",\"materialStatus\":\"transparent-fallback\",\"loadStatus\":\"loaded\",\"result\":\"snapshot\"}","canonical calendar snapshot");
+    Expect(initial==L"{\"version\":1,\"type\":\"calendar-settings\",\"calendar\":{\"enabled\":false,\"theme\":\"spacious\",\"material\":\"frosted-glass\",\"textColor\":\"#0102af80\",\"highlightColor\":\"#aabbcc00\",\"panelColor\":\"#2c2c2e\",\"width\":400,\"height\":190,\"locked\":true,\"running\":false},\"saved\":false,\"error\":\"\",\"materialStatus\":\"transparent-fallback\",\"loadStatus\":\"loaded\",\"result\":\"snapshot\"}","canonical calendar snapshot");
+    Expect(controller.Handle({calendar::ActionType::Bounds,0,0,640,360}),"resize calendar");
+    Contains(ui::CalendarPageState(controller),L"\"width\":640,\"height\":360,");
     Contains(ui::CalendarPageState(controller,calendar::LoadStatus::Fresh),L"\"loadStatus\":\"fresh\"");
     Contains(ui::CalendarPageState(controller,calendar::LoadStatus::RecoveredBackup),L"\"saved\":false");
     Contains(ui::CalendarPageState(controller,calendar::LoadStatus::RecoveredBackup),L"\"loadStatus\":\"recovered-backup\"");
@@ -77,8 +79,11 @@ void State() {
     p.ActiveAppearance().textColor={-1,999};
     p.theme=static_cast<calendar::Theme>(99);
     calendar::CalendarController invalid(p,runtime,[](const auto&){return true;});
-    const auto safe=ui::CalendarPageState(invalid);
-    Contains(safe,L"\"theme\":\"spacious\"");Contains(safe,L"\"textColor\":\"#ffffff\"");Contains(safe,L"\"error\":\"invalid\"");
+    for(auto result:{ui::CalendarPageResult::Snapshot,ui::CalendarPageResult::Applied}) {
+        const auto safe=ui::CalendarPageState(invalid,calendar::LoadStatus::Loaded,result);
+        Contains(safe,L"\"theme\":\"spacious\"");Contains(safe,L"\"textColor\":\"#ffffff\"");Contains(safe,L"\"error\":\"invalid\"");
+        Contains(safe,L"\"width\":400,\"height\":190,");Contains(safe,L"\"saved\":false");
+    }
 }
 }
 int main() { Mapping();State();std::cout<<"calendar_page_state_test: passed\n"; }

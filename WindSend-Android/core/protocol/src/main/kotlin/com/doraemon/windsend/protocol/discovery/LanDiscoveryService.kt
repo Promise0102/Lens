@@ -5,6 +5,7 @@ import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.diagnostics.currentDiagnosticOpId
 import com.doraemon.windsend.protocol.ProtocolException
+import com.doraemon.windsend.protocol.RustProtocol
 import com.doraemon.windsend.protocol.client.ClientTimeouts
 import com.doraemon.windsend.protocol.client.MatchOutcome
 import com.doraemon.windsend.protocol.client.WindSendClient
@@ -22,6 +23,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Semaphore
@@ -336,7 +338,7 @@ class LanDiscoveryService(
         effectiveTcpTimeoutMs: Int,
         verify: suspend (String, RouteHint?) -> R?,
     ): BoundedScanResult<R> = coroutineScope {
-        val hitRef = AtomicReference<ProbeHit<R>?>(null)
+        val result = Completion<R>()
         val summaryRef = AtomicReference<TcpScanSummary?>(null)
         val tcpHits = AtomicInteger(0)
         val reachableChannel = Channel<TcpReachableHost>(Channel.UNLIMITED)
@@ -371,11 +373,9 @@ class LanDiscoveryService(
                 repeat(workerCount) {
                     launch(scanDispatcher) {
                         for (candidate in reachableChannel) {
-                            if (hitRef.get() != null) break
+                            if (!result.pending(isActive)) break
                             val verified = verify(candidate.ip, candidate.hint)
-                            if (verified != null &&
-                                hitRef.compareAndSet(null, ProbeHit(wave = candidate.wave, value = verified))
-                            ) {
+                            if (result.publish(isActive, candidate.wave, verified)) {
                                 this@supervisorScope.cancel("Discovery target found")
                                 break
                             }
@@ -389,10 +389,10 @@ class LanDiscoveryService(
         reachableChannel.close()
         val summary = summaryRef.get()
         BoundedScanResult(
-            hit = hitRef.get(),
+            hit = result.hit,
             probesStarted = summary?.probesStarted ?: tcpHits.get(),
             tcpHits = summary?.tcpHits ?: tcpHits.get(),
-            reachedDeadline = summary?.reachedDeadline ?: false,
+            reachedDeadline = result.deadline(summary?.reachedDeadline == true, producerOnly = true),
             routeRetries = summary?.routeRetries ?: 0,
         )
     }
@@ -401,7 +401,7 @@ class LanDiscoveryService(
         plan: LanProbePlan,
         probe: suspend (String) -> R?,
     ): BoundedScanResult<R> = coroutineScope {
-        val hitRef = AtomicReference<ProbeHit<R>?>(null)
+        val completion = Completion<R>()
         val semaphore = Semaphore(maxConcurrency)
         val probesStarted = AtomicInteger(0)
 
@@ -411,14 +411,12 @@ class LanDiscoveryService(
                     fun launchWave(ips: List<String>, waveName: String): List<Job> {
                         return ips.map { ip ->
                             launch(scanDispatcher) {
-                                if (hitRef.get() != null) return@launch
+                                if (!completion.pending(isActive)) return@launch
                                 semaphore.withPermit {
-                                    if (hitRef.get() != null) return@withPermit
+                                    if (!completion.pending(isActive)) return@withPermit
                                     probesStarted.incrementAndGet()
                                     val result = probe(ip)
-                                    if (result != null &&
-                                        hitRef.compareAndSet(null, ProbeHit(wave = waveName, value = result))
-                                    ) {
+                                    if (completion.publish(isActive, waveName, result)) {
                                         this@supervisorScope.cancel("Discovery target found")
                                     }
                                 }
@@ -438,7 +436,7 @@ class LanDiscoveryService(
                         } else {
                             priorityDone.await()
                         }
-                        if (hitRef.get() == null) {
+                        if (completion.pending(isActive)) {
                             launchWave(plan.remainingIps, LanTcpProber.WAVE_REMAINING)
                         }
                     }
@@ -450,11 +448,30 @@ class LanDiscoveryService(
 
         val started = probesStarted.get()
         BoundedScanResult(
-            hit = hitRef.get(),
+            hit = completion.hit,
             probesStarted = started,
             tcpHits = started,
-            reachedDeadline = !completedWithinDeadline && hitRef.get() == null,
+            reachedDeadline = completion.deadline(!completedWithinDeadline, producerOnly = false),
         )
+    }
+
+    // Rust arbitrates cancellation, publication and deadlines. JVM ownership
+    // keeps the typed result local and makes decision + publication atomic.
+    private class Completion<R : Any> {
+        @Volatile var hit: ProbeHit<R>? = null
+            private set
+
+        fun pending(active: Boolean) = RustProtocol.completion(0, active, hit != null, false) == 1
+
+        @Synchronized
+        fun publish(active: Boolean, wave: String, value: R?): Boolean {
+            if (RustProtocol.completion(1, active, hit != null, value != null) != 2) return false
+            hit = ProbeHit(wave, checkNotNull(value))
+            return true
+        }
+
+        fun deadline(expired: Boolean, producerOnly: Boolean) =
+            RustProtocol.completion(if (producerOnly) 3 else 2, false, hit != null, expired) == 3
     }
 
     private data class ProbeHit<R : Any>(

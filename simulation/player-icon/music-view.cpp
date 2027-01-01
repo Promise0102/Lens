@@ -61,7 +61,8 @@ void Save(const WidgetBitmap& pixels,const std::filesystem::path& file){
         reinterpret_cast<BYTE*>(const_cast<std::uint32_t*>(pixels.pixels.data())));
     Require(image.Save(file.c_str(),&png,nullptr)==Gdiplus::Ok,"PNG preview");
 }
-WidgetBitmap Render(float width,unsigned dpi,bool timed,bool hasCover,bool english=false,bool compact=false){
+enum class Layout { Expanded, SingleLine, ClockAndCaption };
+WidgetBitmap Render(float width,unsigned dpi,bool timed,bool hasCover,bool english=false,Layout layout=Layout::Expanded){
     constexpr float height=236;
     Frame p(GetModuleHandleW(nullptr),{});
     p.canvas=std::make_unique<WidgetCanvas>();
@@ -93,12 +94,18 @@ WidgetBitmap Render(float width,unsigned dpi,bool timed,bool hasCover,bool engli
     for(int i=0;i<250&&!p.playerIcon.Complete();++i)std::this_thread::sleep_for(std::chrono::milliseconds(2));
     Require(p.playerIcon.Image()!=nullptr,"synthetic player icon");
     p.mediaAt=GetTickCount64();p.animationChecked=p.mediaAt;p.lyricMotion=false;
-    if(compact){
-        constexpr float h=36;
-        p.expanded=false;p.height.Snap(h);m.lyrics.reset();
+    if(layout!=Layout::Expanded){
+        const bool clock=layout==Layout::ClockAndCaption;
+        const float h=clock?64.f:36.f;
+        p.expanded=false;p.height.Snap(h);
+        if(!clock)p.display.compactTimeEnabled=false;
+        p.compactLyricRow=clock;
+        Require(p.display.compactTimeEnabled==clock&&p.SingleLine()!=clock&&p.ShowingRow()==clock,
+                "clock setting selects one or two rows");
         Require(p.canvas->Begin(width,h,dpi),"compact canvas");
         p.canvas->Rounded({0,0,width,h},h/2,0x000000);
         p.Compact(width,h,1.f);
+        Require(!p.lyricText.empty(),"compact media uses the timed synthetic caption");
         WidgetBitmap out;
         Require(p.canvas->Finish(out),"compact finish");
         return out;
@@ -202,13 +209,24 @@ int wmain(int argc,wchar_t** argv){
     try{
         const std::filesystem::path dir=argv[1];
         TintRegression(dir);
-        auto thumbnail=Render(256,160,true,true,false,true);
-        auto fallback=Render(256,160,true,false,false,true);
+        auto thumbnail=Render(256,160,true,true,false,Layout::SingleLine);
+        auto fallback=Render(256,160,true,false,false,Layout::SingleLine);
         unsigned changed=0;
         for(unsigned y=11;y<48;++y)for(unsigned x=14;x<52;++x)
             if(thumbnail.pixels[y*thumbnail.width+x]!=fallback.pixels[y*fallback.width+x])++changed;
         Require(changed>800,"compact mode prefers the cover over the application badge");
         Save(thumbnail,dir/L"music-compact.png");
+        const auto pair=Render(304,160,true,true,false,Layout::ClockAndCaption);
+        unsigned top=0,bottom=0;
+        for(unsigned y=8;y<99;++y)for(unsigned x=120;x<477;++x){
+            const auto rgb=pair.pixels[y*pair.width+x]&0x00ffffff;
+            if(rgb>0x242424){
+                if(y<50)++top;
+                if(y>58)++bottom;
+            }
+        }
+        Require(top>90&&bottom>90,"default clock and lower caption are both drawn");
+        Save(pair,dir/L"music-clock-and-caption.png");
         Save(Render(540,144,true,true),dir/L"music-standard.png");
         Save(Render(350,144,true,true),dir/L"music-narrow.png");
         Save(Render(540,120,true,true,true),dir/L"music-large.png");

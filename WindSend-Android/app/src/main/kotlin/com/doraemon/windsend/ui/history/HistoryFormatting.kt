@@ -1,5 +1,7 @@
 package com.doraemon.windsend.ui.history
 
+import com.doraemon.windsend.ui.rust.RustUi
+import com.doraemon.windsend.ui.rust.bit
 import android.content.res.Resources
 import com.doraemon.windsend.R
 import com.doraemon.windsend.history.HistoryDateBucket
@@ -12,44 +14,31 @@ import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.util.Locale
 
-internal fun fileIconRes(file: HistoryFileItem?): Int {
+internal fun fileGlyph(file: HistoryFileItem?): String {
     return when {
-        file == null -> R.drawable.ic_file_present
-        file.isDirectory -> R.drawable.ic_folder
-        file.isImage -> R.drawable.ic_image
-        else -> R.drawable.ic_file_present
+        file == null -> "file_present"
+        file.isDirectory -> "folder"
+        file.isImage -> "image"
+        else -> "file_present"
     }
 }
 
 internal fun formatBatchSummary(resources: Resources, payload: HistoryFilesPayload): String {
-    if (payload.isEmpty) return resources.getString(R.string.history_type_batch)
-    if (payload.imagesOnly) {
-        return resources.getQuantityString(
-            R.plurals.history_image_count,
-            payload.totalFileCount,
-            payload.totalFileCount,
-        )
+    val roles = RustUi.page(
+        41, intArrayOf(
+            payload.isEmpty.bit(), payload.imagesOnly.bit(), payload.totalDirectoryCount, payload.totalFileCount,
+        ),
+    )
+    return roles.joinToString(" + ") { role ->
+        when (role) {
+            1 -> resources.getQuantityString(R.plurals.history_image_count, payload.totalFileCount, payload.totalFileCount)
+            2 -> resources.getQuantityString(
+                R.plurals.history_folder_count, payload.totalDirectoryCount, payload.totalDirectoryCount,
+            )
+            3 -> resources.getQuantityString(R.plurals.history_file_count, payload.totalFileCount, payload.totalFileCount)
+            else -> resources.getString(R.string.history_type_batch)
+        }
     }
-    val parts = ArrayList<String>(2)
-    if (payload.totalDirectoryCount > 0) {
-        parts.add(
-            resources.getQuantityString(
-                R.plurals.history_folder_count,
-                payload.totalDirectoryCount,
-                payload.totalDirectoryCount,
-            ),
-        )
-    }
-    if (payload.totalFileCount > 0) {
-        parts.add(
-            resources.getQuantityString(
-                R.plurals.history_file_count,
-                payload.totalFileCount,
-                payload.totalFileCount,
-            ),
-        )
-    }
-    return if (parts.isEmpty()) resources.getString(R.string.history_type_batch) else parts.joinToString(" + ")
 }
 
 internal fun formatHistoryDateBucket(resources: Resources, bucket: HistoryDateBucket): String {

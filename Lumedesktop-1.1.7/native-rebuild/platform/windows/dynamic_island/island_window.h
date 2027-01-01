@@ -19,6 +19,7 @@
 
 namespace lume::platform::windows {
 class IslandToolsData;
+struct CompactSample;
 struct IslandPresentation {
     dynamic_island::Media media;
     std::wstring time, date;
@@ -98,11 +99,12 @@ enum class IslandTimeFont : unsigned char { Default, Mono, Rounded, Serif, Digit
 enum class IslandMaterial { None, Liquid, Frosted, Acrylic };
 enum class IslandAnimationSpeed { Slow, Normal, Fast };
 enum class IslandBounce { Subtle, Normal, Bouncy };
-inline unsigned SnapIslandHoverDelay(unsigned ms) { return ms<100?100:ms>1000?1000:((ms+25)/50)*50; }
+extern "C" unsigned lens_island_snap_delay(unsigned ms) noexcept;
+inline unsigned SnapIslandHoverDelay(unsigned ms) {return lens_island_snap_delay(ms);}
 using IslandMonitor = DisplayMonitor;
 std::vector<IslandMonitor> ConnectedIslandMonitors();
 // User-facing visibility and layering choices.
-struct IslandDisplay {
+struct IslandDisplayOptions {
     int screen=-1;               // -1 follows the primary display; 0 means all; 1..64 selects a connected screen.
     bool hideFullscreen = true;  // Step aside for fullscreen apps, games and presentations.
     bool topmost = false;        // Explicitly chosen overlay above ordinary applications.
@@ -122,11 +124,9 @@ struct IslandDisplay {
     IslandCalendarStyle calendarStyle = IslandCalendarStyle::Default;
     int countdownDate = 0;       // Days since 1970-01-01; zero means unset.
     bool countdownCountUp = false;
-    std::string countdownTitle;
     bool countdownReminder = false;
     dynamic_island::CompactWidget leftWidget=dynamic_island::CompactWidget::None;
     dynamic_island::CompactWidget rightWidget=dynamic_island::CompactWidget::None;
-    std::vector<dynamic_island::ExpandedWidget> expandedWidgets{dynamic_island::ExpandedWidget::Music};
     IslandCountdownStyle countdownStyle = IslandCountdownStyle::Standard;
     std::uint32_t countdownTextColor = 0x262626;
     std::uint32_t countdownBackgroundColor = 0x2183c0;
@@ -134,6 +134,12 @@ struct IslandDisplay {
     unsigned countdownTextAlpha = 255;
     unsigned countdownBackgroundAlpha = 255;
     unsigned countdownSolidAlpha = 255;
+};
+static_assert(sizeof(IslandDisplayOptions)==88&&offsetof(IslandDisplayOptions,face)==22&&
+              offsetof(IslandDisplayOptions,countdownTextColor)==64);
+struct IslandDisplay : IslandDisplayOptions {
+    std::string countdownTitle;
+    std::vector<dynamic_island::ExpandedWidget> expandedWidgets{dynamic_island::ExpandedWidget::Music};
     std::wstring screenIdentity; // Explicit screen choices survive Windows renumbering.
 };
 inline bool operator==(const IslandDisplay& a, const IslandDisplay& b) {
@@ -174,6 +180,8 @@ public:
     using EditWidget = std::function<void(dynamic_island::ExpandedWidget,HWND)>;
     IslandWindow(HINSTANCE, Act, std::function<bool()> notificationAllowed = {}, EditWidget = {});
     ~IslandWindow();
+    IslandWindow(const IslandWindow&)=delete;
+    IslandWindow& operator=(const IslandWindow&)=delete;
     void SetToolsData(std::shared_ptr<IslandToolsData>);
     using SeekHandler=std::function<void(const dynamic_island::Media&,double)>;
     void SetSeekHandler(SeekHandler);
@@ -228,11 +236,12 @@ public:
     std::optional<performance::Snapshot> PerformanceReading() const;
     // Real current readings for the chooser, never sample/demo values.
     std::wstring CompactReadings();
+    CompactSample ReadCompactSample();
     // Verification: completes running animations immediately.
     void Settle();
 private:
     friend void RefreshIslandLink();
     struct Impl;
-    std::unique_ptr<Impl> impl_;
+    std::shared_ptr<Impl> impl_;
 };
 }

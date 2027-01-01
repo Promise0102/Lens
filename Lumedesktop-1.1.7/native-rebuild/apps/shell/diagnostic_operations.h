@@ -3,7 +3,6 @@
 #include "core/ui/page_bridge.h"
 #include <cstdint>
 #include <functional>
-#include <map>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -32,8 +31,6 @@ public:
 private:
     diagnostics::Collector& collector_;
     std::mutex mutex_;
-    std::map<std::string, std::string> pending_;
-    std::uint64_t pendingTaskbarRevision_ = 0;
 };
 
 }  // namespace lume::shell

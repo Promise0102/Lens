@@ -24,4 +24,6 @@ struct LunarDetails {
 // dates and dates outside 1900-01-01 through 2100-12-31 return empty details.
 // Holidays reproduce only the source's published schedules, never predictions.
 LunarDetails LookupLunar(Date date);
+// Countdown lookup needs only the packed date, without allocating festival lists.
+bool LunarDateMatches(int index, const char* value, std::size_t size) noexcept;
 }  // namespace lume::calendar

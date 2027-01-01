@@ -31,6 +31,11 @@ internal object IslandTargetChecks {
         assertNull(selector.find(listOf(a, b), true, true))
         assertNull(selector.find(listOf(a, b), false, false))
         assertEquals(b, selector.find(listOf(b, a), true, false))
+        assertNull(selector.find(listOf(a), true, false))
+        assertEquals(a, selector.find(listOf(a), true, false))
+        selector.choose(b.id)
+        assertNull(selector.find(emptyList(), false, false))
+        assertEquals(b, selector.find(listOf(a, b), true, false))
         selector.choose(null)
         assertNull(selector.find(listOf(b), true, false))
         selector.choose(a.id)
@@ -45,8 +50,8 @@ internal object IslandTargetChecks {
         assertFalse(a.matchesDrop(a.copy(trustedCertificatePem = "replacement")))
         assertFalse(a.matchesDrop(a.copy(onlyUseRelay = true)))
         assertFalse(a.matchesDrop(a.copy(id = "replaced")))
-        assertEquals("LumaDrop/1-files", dropDomain(true))
-        assertEquals("LumaDrop/1", dropDomain(false))
+        assertEquals(8_000L, DropProtocol.nextRetry(true, 16_000L))
+        assertEquals(20_000L, DropProtocol.nextRetry(false, 16_000L))
     }
 
     fun noPublicDnsLoopbackOrRelayTraffic() {

@@ -116,7 +116,7 @@ add_library(lume-widget-ui STATIC
 )
 target_include_directories(lume-widget-ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_definitions(lume-widget-ui PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00 WINVER=0x0A00)
-target_link_libraries(lume-widget-ui PRIVATE lume-window-surface lume-wallpaper-static-image gdiplus dwmapi user32 gdi32 comctl32 uxtheme d2d1 dwrite windowscodecs ole32 uuid imm32 msimg32 shell32)
+target_link_libraries(lume-widget-ui PRIVATE lens-rust-core lume-window-surface lume-wallpaper-static-image gdiplus dwmapi user32 gdi32 comctl32 uxtheme d2d1 dwrite windowscodecs ole32 uuid imm32 msimg32 shell32)
 lume_enable_native_warnings(lume-widget-ui)
 
 add_library(lume-native-clock STATIC
@@ -133,10 +133,10 @@ file(GLOB_RECURSE LUME_MATERIAL_SOURCES CONFIGURE_DEPENDS
   "${CMAKE_CURRENT_SOURCE_DIR}/platform/windows/material/*")
 list(FILTER LUME_MATERIAL_SOURCES EXCLUDE REGEX "/acrylic_background\\.(cpp|h)$")
 add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/LumeGlass.dll" "${CMAKE_BINARY_DIR}/LumeGlass.NOTICE"
-  BYPRODUCTS "${CMAKE_BINARY_DIR}/material-shader-bytecode.h"
+  BYPRODUCTS "${CMAKE_BINARY_DIR}/material-shader-bytecode.h" "${CMAKE_BINARY_DIR}/material_policy.obj"
   COMMAND "${LUME_POWERSHELL}" -NoProfile -ExecutionPolicy Bypass -File
     "${CMAKE_CURRENT_SOURCE_DIR}/platform/windows/material/build-material.ps1" -OutputDirectory "${CMAKE_BINARY_DIR}"
-  DEPENDS ${LUME_MATERIAL_SOURCES}
+  DEPENDS ${LUME_MATERIAL_SOURCES} "${lens_rust_root}/lens-core/src/taskbar/studio_settings.rs"
   VERBATIM)
 add_custom_target(lume-material-dll ALL DEPENDS "${CMAKE_BINARY_DIR}/LumeGlass.dll" "${CMAKE_BINARY_DIR}/LumeGlass.NOTICE")
 

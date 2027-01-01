@@ -1,56 +1,65 @@
 #pragma once
+#include "core/application_settings/bridge.h"
 #include "platform/windows/widget_ui/window_layer_policy.h"
-#include <filesystem>
-#include <string>
 
 namespace lume::shell {
-// UI-thread transient state. Only query the executable when the foreground
-// identity changes. There is no scan of installed or running applications.
+namespace game {
+using application_settings::bridge::Wide;
+struct Policy;
+struct Probe {
+    std::uint32_t (*pid)(std::uintptr_t);
+    std::uint32_t (*image)(std::uint32_t,wchar_t*,std::uint32_t);
+    bool (*same)(Wide,Wide);
+};
+struct Foreground {
+    std::uint64_t now;
+    std::uintptr_t window;
+    bool foreign,exclusive,fullscreen,capture;
+};
+extern "C" {
+Policy* lens_game_new();
+void lens_game_drop(Policy*);
+void lens_game_configure(Policy*,bool,application_settings::bridge::List,bool*);
+bool lens_game_observe(Policy*,const Probe*,const Foreground*,bool*);
+}
+inline const Probe Windows{
+    [](std::uintptr_t window) noexcept -> std::uint32_t {
+        DWORD pid=0;
+        GetWindowThreadProcessId(reinterpret_cast<HWND>(window),&pid);
+        return pid;
+    },
+    [](std::uint32_t pid,wchar_t* path,std::uint32_t capacity) noexcept -> std::uint32_t {
+        const auto process=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);
+        if (!process) return 0;
+        DWORD size=capacity;
+        if (!QueryFullProcessImageNameW(process,0,path,&size)) size=0;
+        CloseHandle(process);
+        return size;
+    },
+    [](Wide a,Wide b) noexcept {
+        return CompareStringOrdinal(a.ptr,static_cast<int>(a.size),b.ptr,static_cast<int>(b.size),TRUE)==CSTR_EQUAL;
+    }
+};
+}
+
 class BalancedGamePolicy {
 public:
+    BalancedGamePolicy() = default;
+    ~BalancedGamePolicy() { game::lens_game_drop(policy_); }
+    BalancedGamePolicy(const BalancedGamePolicy&) = delete;
+    BalancedGamePolicy& operator=(const BalancedGamePolicy&) = delete;
     void Configure(bool enabled,const std::vector<std::string>& paths) {
-        balancedEnabled=enabled;
-        if(!enabled){inFront=idle=false;resumeDesktopAt=0;}
-        gamePrograms.clear();
-        for(const auto& path:paths) gamePrograms.push_back(std::filesystem::u8path(path).wstring());
-        gameForeground=nullptr;
+        std::vector<application_settings::bridge::Str> spans;
+        game::lens_game_configure(policy_,enabled,application_settings::bridge::Paths(paths,spans),&inFront_);
     }
-    bool Observe(const platform::windows::window_layer::Context& state,ULONGLONG now) {
-        // Cancel even a pending Alt+Tab delay: a capture selects the desktop
-        // immediately. A real game regains its regular policy on the next event.
-        if(!balancedEnabled||state.captureOverlay) {
-            resumeDesktopAt=0;
-            inFront=idle=false;
-            return false;
-        }
-        inFront=balancedEnabled && state.foreignForeground &&
-            (state.exclusive || !state.fullscreen.empty() || SelectedGame(state.foreground));
-        if(inFront) resumeDesktopAt=now+2000;
-        idle=balancedEnabled && (inFront || (idle && now<resumeDesktopAt));
-        return idle;
+    bool Observe(const platform::windows::window_layer::Context& s,ULONGLONG now) {
+        const game::Foreground event{now,reinterpret_cast<std::uintptr_t>(s.foreground),s.foreignForeground,
+                                     s.exclusive,!s.fullscreen.empty(),s.captureOverlay};
+        return game::lens_game_observe(policy_,&game::Windows,&event,&inFront_);
     }
-    bool InFront() const {return inFront;}
+    bool InFront() const { return inFront_; }
 private:
-    bool SelectedGame(HWND foreground) {
-        if(gamePrograms.empty() || !foreground)return false;
-        DWORD pid=0;GetWindowThreadProcessId(foreground,&pid);
-        if(foreground==gameForeground && pid==gamePid)return selectedGame;
-        gameForeground=foreground;gamePid=pid;selectedGame=false;
-        HANDLE process=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);
-        if(process) {
-            wchar_t path[32768];DWORD size=32768;
-            if(QueryFullProcessImageNameW(process,0,path,&size))
-                selectedGame=std::any_of(gamePrograms.begin(),gamePrograms.end(),[&](const auto& game){
-                    return CompareStringOrdinal(game.c_str(),-1,path,static_cast<int>(size),TRUE)==CSTR_EQUAL;
-                });
-            CloseHandle(process);
-        }
-        return selectedGame;
-    }
-    bool balancedEnabled=true,idle=false,inFront=false,selectedGame=false;
-    HWND gameForeground=nullptr;
-    DWORD gamePid=0;
-    ULONGLONG resumeDesktopAt=0;
-    std::vector<std::wstring> gamePrograms;
+    game::Policy* policy_=game::lens_game_new();
+    bool inFront_=false;
 };
 }

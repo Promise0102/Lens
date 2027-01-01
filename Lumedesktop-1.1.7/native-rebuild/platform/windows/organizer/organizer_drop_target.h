@@ -37,7 +37,7 @@ public:
     static bool DropOnShelf(HWND shelf, POINT screen, const std::vector<std::string>& paths);
 private:
     struct Impl;
-    std::unique_ptr<Impl> impl_;
+    std::shared_ptr<Impl> impl_;
 };
 // Creates or refreshes %LOCALAPPDATA%\Lume\shell-items\<name>.lnk pointing at a
 // shell location given by parsing name (for example "::{645FF040-...}" for the

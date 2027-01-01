@@ -2,6 +2,7 @@
 #include "core/ui/page_bridge.h"
 #include "core/ui/wallpaper_page_protocol.h"
 #include <windows.h>
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -10,7 +11,7 @@
 #include <vector>
 
 namespace lume::platform::windows {
-// Owns only the presentation window and WebView lifetime. Business state stays in Shell.
+// Production uses the Rust manager. The WebView harness is verification-only.
 class WebViewPageWindow final {
 public:
     using CommandHandler = std::function<std::wstring(ui::PageCommand)>;
@@ -44,8 +45,10 @@ public:
     bool PageReady() const;
     HWND Handle() const;
 private:
-    struct State;
-    std::shared_ptr<State> state_;
+    // Handle and RequestClose may be used off the UI thread.
+    std::atomic<HWND> handle_{nullptr};
+    struct Verification;
+    std::shared_ptr<Verification> state_;
     WallpaperHandler wallpaperHandler_;
     WallpaperDropHandler wallpaperDropHandler_;
     MusicDropHandler musicDropHandler_;

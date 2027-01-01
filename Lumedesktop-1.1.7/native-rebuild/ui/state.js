@@ -1,5 +1,6 @@
 import {initialIslandState,reduceIslandState,unavailableIslandState} from './island-state.js';
-import {dockAnimationDurationDefault,dockReflectionDefaults,dockSummonModeDefault,dockSummonShortcutDefault} from './dock.js';
+import {dockSnapshot} from './dock.js';
+import {dockModel} from './home-model.js';
 import {initialSystemFeatureState,reduceSystemFeatureState,unavailableSystemFeatureState} from './system-feature-state.js';
 import {localizedItem} from './catalog.js';
 export {taskbarDisplayedPreferences} from './system-feature-state.js';
@@ -65,7 +66,7 @@ export const initialState = () => ({
   ...initialSystemFeatureState(),
   radial:{enabled:false,running:false,visible:false,material:"liquid-glass",shortcutCode:9},
   radialStatus:"loading",radialError:"",radialLoadStatus:"fresh",radialMaterialStatus:"inactive",
-  dock:{enabled:false,running:false,material:"liquid-glass",reflection:false,...dockReflectionDefaults,screen:1,screenCount:1,showRunning:true,runningPreview:false,animation:false,animateRestore:true,animateLaunch:true,animateClose:true,animationDuration:dockAnimationDurationDefault,showStartMenu:true,launchpadEnabled:true,edge:'bottom',systemTray:false,showNotificationArea:true,summonEnabled:false,summonMode:dockSummonModeDefault,summonShortcutCode:dockSummonShortcutDefault,summonHotkeyRegistered:false,iconScale:100,position:50,positionMode:'center',positionOffset:0,bottomOffset:0,iconSpacing:10,launchpadScale:100,launchpadIconScale:100,pinned:0,added:0},
+  dock:{...dockModel.defaults},
   dockStatus:"loading",dockError:"",dockLoadStatus:"fresh",dockMaterialStatus:"inactive",
   ...initialIslandState(),
   status: "loading",
@@ -146,17 +147,7 @@ export function reduce(state, event) {
       return { ...state, status: "unavailable" };
     case "host": {
       const m = event.message;
-      if(m.type==="dock-state") {
-        const failed=!!m.error||m.loadStatus==="failed";
-        const pending=state.dockStatus==="saving"&&m.result==="snapshot"&&!failed;
-        const {enabled,running,material,reflection,systemTray,iconScale,position,bottomOffset,iconSpacing,pinned,added}=m;
-        return {...state,dock:{enabled,running,material,reflection,screen:m.screen??1,screenCount:m.screenCount??1,...(m.screenNames?{screenNames:m.screenNames}:{}),
-          reflectionRatio:m.reflectionRatio??dockReflectionDefaults.reflectionRatio,
-          reflectionTransparency:m.reflectionTransparency??dockReflectionDefaults.reflectionTransparency,
-          showRunning:m.showRunning??true,runningPreview:m.runningPreview??false,animation:m.animation??false,animateRestore:m.animateRestore??true,animateLaunch:m.animateLaunch??true,animateClose:m.animateClose??true,animationDuration:m.animationDuration??dockAnimationDurationDefault,showStartMenu:m.showStartMenu??true,launchpadEnabled:m.launchpadEnabled??true,edge:m.edge??'bottom',systemTray,showNotificationArea:m.showNotificationArea??true,summonEnabled:m.summonEnabled??false,summonMode:m.summonMode??dockSummonModeDefault,summonShortcutCode:m.summonShortcutCode??dockSummonShortcutDefault,summonHotkeyRegistered:m.summonHotkeyRegistered??false,iconScale,position,positionMode:m.positionMode??'center',positionOffset:m.positionOffset??0,bottomOffset,iconSpacing,launchpadScale:m.launchpadScale??100,launchpadIconScale:m.launchpadIconScale??100,pinned,added},
-          dockError:m.error,dockLoadStatus:m.loadStatus,dockMaterialStatus:m.materialStatus,
-          dockStatus:pending?"saving":failed?"error":m.saved?"saved":m.loadStatus==="recovered"?"recovered":"idle"};
-      }
+      if(m.type==="dock-state")return dockSnapshot(state,m);
       if(m.type==="radial-state") {
         const failed=!!m.error||m.loadStatus==="failed";
         const pending=state.radialStatus==="saving"&&m.result==="snapshot"&&!failed;
@@ -241,7 +232,7 @@ export function searchCatalog(items, query) {
   return items.filter(item=>{
     const display=localizedItem(item);
     return [display.title, display.description, item.title, item.description, item.id,
-        ...(item.id==="clipboard"?["剪切板","剪貼簿","粘贴","粘貼","貼上","paste","滚轮","ctrl+v"]:[])]
+        ...(item.aliases??[])]
       .some(field=>typeof field==="string" && field.toLocaleLowerCase().includes(q));
   });
 }

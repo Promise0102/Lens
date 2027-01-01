@@ -527,6 +527,7 @@
     <string name="diagnostics_title">诊断日志</string>
     <string name="diagnostics_self_check">运行脱敏自检</string>
     <string name="diagnostics_self_check_recorded">已记录自检追踪（敏感字段已脱敏）</string>
+    <string name="history_refresh">刷新传输历史</string>
     <string name="diagnostics_refresh">刷新事件</string>
     <string name="diagnostics_clear_logs">清空日志</string>
     <string name="diagnostics_export">导出诊断包</string>

@@ -30,6 +30,20 @@
 namespace lume::platform::windows::control_center {
 namespace {
 using winrt::com_ptr;
+
+struct TrayPort {
+    void* context;
+    bool (*visible)(void*) noexcept;
+    bool (*invoke)(void*) noexcept;
+    ULONGLONG (*clock)() noexcept;
+    void (*sleep)(unsigned) noexcept;
+};
+enum class TrayResult { Ready,Unavailable,Unconfirmed };
+extern "C" {
+bool lens_tray_visible(RECT,RECT) noexcept;
+POINT lens_tray_position(POINT,TrayPlacement,RECT,int,int) noexcept;
+TrayResult lens_tray_request(const TrayPort*) noexcept;
+}
 namespace Radios = winrt::Windows::Devices::Radios;
 
 // --- radios ---------------------------------------------------------------
@@ -363,10 +377,9 @@ bool VisibleTrayWindow(HWND window) {
         COLORREF key=0;BYTE alpha=255;DWORD flags=0;
         if (GetLayeredWindowAttributes(window,&key,&alpha,&flags) && (flags&LWA_ALPHA) && !alpha) return false;
     }
-    RECT bounds{},intersection{};MONITORINFO monitor{sizeof(monitor)};
+    RECT bounds{};MONITORINFO monitor{sizeof(monitor)};
     return GetWindowRect(window,&bounds) && GetMonitorInfoW(MonitorFromWindow(window,MONITOR_DEFAULTTONEAREST),&monitor) &&
-        IntersectRect(&intersection,&bounds,&monitor.rcMonitor) &&
-        intersection.right-intersection.left>8 && intersection.bottom-intersection.top>8;
+        lens_tray_visible(bounds,monitor.rcMonitor);
 }
 HWND VisibleOverflow() {
     for (const auto* name : {L"TopLevelWindowForOverflowXamlIsland",L"NotifyIconOverflowWindow"}) {
@@ -481,41 +494,39 @@ bool OpenTrayOverflow(POINT anchor, TrayPlacement placement) {
     const auto finish=[started](bool ok,const char* stage){diag::Log("control-center-tray",std::string(stage)+(ok?" success":" failed")+" elapsed-ms="+std::to_string(GetTickCount64()-started));return ok;};
     const HWND tray=FindWindowW(L"Shell_TrayWnd",nullptr);
     if(!tray)return finish(false,"taskbar-missing");
-    HWND overflow=VisibleOverflow();
-    bool invoked=false;
-    if(!overflow){
-        if(const HWND chevron=Win10Chevron())
-            invoked=SendMessageTimeoutW(chevron,BM_CLICK,0,0,SMTO_ABORTIFHUNG,500,nullptr)!=0;
-        else {
+    struct Request { HWND tray,overflow; } request{tray,nullptr};
+    const TrayPort port{&request,
+        [](void* data) noexcept {
+            auto& current=*static_cast<Request*>(data);
+            current.overflow=VisibleOverflow();
+            return current.overflow!=nullptr;
+        },
+        [](void* data) noexcept {
+            if(const HWND chevron=Win10Chevron())
+                return SendMessageTimeoutW(chevron,BM_CLICK,0,0,SMTO_ABORTIFHUNG,500,nullptr)!=0;
             const HRESULT apartment=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
-            if(SUCCEEDED(apartment)||apartment==RPC_E_CHANGED_MODE){
-                {
-                    const auto invoke=Win11Chevron(tray);
-                    invoked=invoke&&SUCCEEDED(invoke->Invoke());
-                }
-                if(SUCCEEDED(apartment))CoUninitialize();
-            }
-        }
-        // Explorer may have finished opening during Invoke; do not sleep first.
-        if(invoked){
-            const auto deadline=GetTickCount64()+1200;
-            while(!(overflow=VisibleOverflow())&&GetTickCount64()<deadline)Sleep(12);
-        }
-    }
-    if(!overflow)return finish(false,invoked?"tray-open-unconfirmed":"overflow-button-unavailable");
+            if(FAILED(apartment)&&apartment!=RPC_E_CHANGED_MODE)return false;
+            bool invoked=false;
+            try {
+                const auto invoke=Win11Chevron(static_cast<Request*>(data)->tray);
+                invoked=invoke&&SUCCEEDED(invoke->Invoke());
+            } catch (...) {}
+            if(SUCCEEDED(apartment))CoUninitialize();
+            return invoked;
+        },
+        []() noexcept { return GetTickCount64(); },
+        [](unsigned ms) noexcept { Sleep(ms); }};
+    const auto result=lens_tray_request(&port);
+    if(result!=TrayResult::Ready)
+        return finish(false,result==TrayResult::Unconfirmed?"tray-open-unconfirmed":"overflow-button-unavailable");
+    const HWND overflow=request.overflow;
     RECT bounds{};
     if(!GetWindowRect(overflow, &bounds))return finish(false,"overflow-bounds");
     const int width = bounds.right - bounds.left, height = bounds.bottom - bounds.top;
     MONITORINFO monitor{sizeof(monitor)};
     if(width<=0||height<=0||!GetMonitorInfoW(MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST), &monitor))return finish(false,"overflow-monitor");
-    const auto& work = monitor.rcMonitor;
-    const int desiredLeft = placement == TrayPlacement::Left ? anchor.x - width :
-        placement == TrayPlacement::Right ? anchor.x : anchor.x - width / 2;
-    const int desiredTop = placement == TrayPlacement::Above ? anchor.y - height :
-        placement == TrayPlacement::Below ? anchor.y : anchor.y - height / 2;
-    const int left = std::clamp(desiredLeft, static_cast<int>(work.left), std::max(static_cast<int>(work.left),static_cast<int>(work.right) - width));
-    const int top = std::clamp(desiredTop,static_cast<int>(work.top),std::max(static_cast<int>(work.top),static_cast<int>(work.bottom)-height));
-    if(!SetWindowPos(overflow, HWND_TOPMOST, left, top, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE))return finish(false,"overflow-position");
+    const auto position=lens_tray_position(anchor,placement,monitor.rcMonitor,width,height);
+    if(!SetWindowPos(overflow,HWND_TOPMOST,position.x,position.y,0,0,SWP_NOSIZE|SWP_NOACTIVATE))return finish(false,"overflow-position");
     SetForegroundWindow(overflow);
     return finish(VisibleTrayWindow(overflow),"overflow-visible");
 }

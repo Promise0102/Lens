@@ -1,5 +1,6 @@
 #include "core/ui/page_bridge.h"
 #include "core/ui/system_feature_page_commands.h"
+#include "tests/unit/support/page_command_contract.h"
 
 #include <cstdlib>
 #include <iostream>
@@ -15,6 +16,47 @@ void Expect(bool value, const char* message) {
         std::cerr << "FAIL: " << message << '\n';
         std::exit(1);
     }
+}
+
+void TestCommandContract() {
+    using namespace lume::ui::testing;
+    const auto verify = [](const std::wstring& text, C command, R route) {
+        const auto decoded = ParsePageCommand(text);
+        if (decoded != command || lume::ui::ParsePageJson(L"\"" + text + L"\"") != command ||
+            lume::ui::lens_page_route(command) != route) {
+            std::wcerr << L"Wire contract mismatch for " << text << L" expected "
+                       << int(command) << L" got " << int(decoded) << L'\n';
+            std::exit(1);
+        }
+    };
+    for (const auto& item : FixedCommands) {
+        verify(item.message, item.command, item.route);
+        Expect(ParsePageCommand(std::wstring(item.message) + L"|") == C::Invalid, "reject trailing payload");
+    }
+    for (const auto& item : NumericCommands) {
+        const std::wstring prefix = item.prefix;
+        const auto parse = [&](int n) { return ParsePageCommand(prefix + std::to_wstring(n)); };
+        Expect(int(item.last) - int(item.first) == item.high - item.low, "native numeric interval");
+        const bool radial = item.first == C::RadialShortcutFirst;
+        const bool dock = item.first == C::DockSummonShortcutFirst;
+        // Shortcut ranges contain reserved VK values at the boundaries.
+        if (radial) Expect(parse(1) == C::Invalid, "reserved radial key");
+        if (radial || dock) Expect(parse(4095) == C::Invalid, "reserved shortcut at upper bound");
+        for (int n : {radial ? 8 : item.low, radial || dock ? 4066 : item.high}) {
+            verify(prefix + std::to_wstring(n), static_cast<C>(int(item.first) + n - item.low), item.route);
+        }
+        const bool compact = item.first == C::IslandCompactFaceFirst || item.first == C::IslandCompactTimeFontFirst;
+        Expect(parse(item.low - 1) == C::Invalid && parse(item.high + (compact ? 2 : 1)) == C::Invalid,
+               "reject out-of-range number");
+        Expect(ParsePageCommand(prefix + L"01") == C::Invalid, "reject leading zero");
+    }
+    verify(L"v1|weather|city|geo-1279433", C::WeatherSearchCityFirst, R::Weather);
+    Expect(ParsePageCommand(L"v1|weather|city|geo-01279433") == C::Invalid, "noncanonical catalog id");
+    Expect(ParsePageCommand(L"v1|dynamicIsland|calendarStyle|chinese-almanacx") == C::Invalid,
+           "one character above longest message");
+    const auto name = lume::ui::ParseOrganizerRenamePageJson(
+        L"\"v1|organizer|rename|01234567-89ab-cdef-0123-456789abcdef|e588867ce7b1bbf09f8eb5\"");
+    Expect(name && name->title == u8"分|类🎵", "hex title keeps delimiter and supplementary Unicode");
 }
 
 void TestExactVersionedCommands() {
@@ -285,6 +327,7 @@ void TestCanonicalJsonMessages() {
 }  // namespace
 
 int main() {
+    TestCommandContract();
     TestExactVersionedCommands();
     TestMalformedAndUnversionedMessages();
     TestCanonicalJsonMessages();

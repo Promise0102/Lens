@@ -63,7 +63,7 @@ internal object TransferHistoryMapper {
         val items = ArrayList<HistoryFileItem>(minOf(result.fileCount + plan.emptyDirectories.size, maxItems))
 
         // A one-file folder can lose every directory when it is saved to MediaStore.
-        val standalone = plan.isStandaloneFile && result.fileCount == 1
+        val standalone = plan.standalone(result.fileCount)
         for (saved in result.savedItems) {
             if (items.size >= maxItems) break
             items.add(

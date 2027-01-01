@@ -1,13 +1,12 @@
+param([string]$BuildDir)
 # Offline pixel test. No Lens process, real player, input desktop or icon service.
 $ErrorActionPreference='Stop'
 $root=(Resolve-Path -LiteralPath "$PSScriptRoot\..\..").Path
 if(Test-Path -LiteralPath "$root\toolchain\env.ps1"){. "$root\toolchain\env.ps1"}
 $native=(Resolve-Path -LiteralPath "$root\Lumedesktop-1.1.7\native-rebuild").Path
-$lib=(Resolve-Path -LiteralPath "$root\Lumedesktop-1.1.7\build-artifacts\native-rebuild\release").Path
-$entry=Select-String -LiteralPath "$lib\build.ninja" -Pattern '^build (?:Lens|LumaDesk)\.exe:' -Context 0,5
-$line=$entry.Context.PostContext|Where-Object {$_ -match '^  LINK_LIBRARIES = '}|Select-Object -First 1
-if(!$line){throw 'The project release library list is missing.'}
-$refs=($line -replace '^  LINK_LIBRARIES = ','').Trim() -split '\s+'
+if(!$BuildDir){$BuildDir="$root\Lumedesktop-1.1.7\build-artifacts\native-rebuild\release"}
+$lib=(Resolve-Path -LiteralPath $BuildDir).Path
+$refs=& "$PSScriptRoot\..\host-libs.ps1" -BuildDir $lib
 $res=(Resolve-Path -LiteralPath "$lib\CMakeFiles\LumeShell.dir\platform\windows\dynamic_island\island_assets.rc.res").Path
 $tmp=Join-Path ([IO.Path]::GetTempPath()) ('Lens-Columns-'+[guid]::NewGuid().ToString('N'))
 $inc=Join-Path $tmp 'platform\windows\dynamic_island'
@@ -25,7 +24,7 @@ Copy-Item -LiteralPath "$native\ui\assets\notifications\chat-blue.png","$native\
 Get-ChildItem -LiteralPath "$native\ui\assets\notifications" -Filter 'ai-*.png' | Copy-Item -Destination $icons
 Push-Location -LiteralPath $lib
 try{
-    & cl.exe @flags "/Fo:$tmp\" "/Fe:$tmp\columns.exe" "$PSScriptRoot\columns.cpp" "$native\platform\windows\dynamic_island\notification_icon.cpp" "$native\core\dynamic_island\island_model.cpp" /link /OPT:REF /SUBSYSTEM:CONSOLE $res @refs
+    & cl.exe @flags "/Fo:$tmp\" "/Fe:$tmp\columns.exe" "$PSScriptRoot\columns.cpp" "$native\core\dynamic_island\island_model.cpp" /link /OPT:REF /SUBSYSTEM:CONSOLE $res @refs
     if($LASTEXITCODE){throw 'Native history view fixture build failed'}
     Push-Location -LiteralPath $tmp
     try{

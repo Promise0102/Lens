@@ -13,6 +13,30 @@ import java.io.ByteArrayOutputStream
 
 class SyncFrameCodecAndDomainTest {
     @Test
+    fun roundTripsResumedSessionsAndEmbeddedNullsWithoutTruncatingUnicode() {
+        val session = "机|🗂️\u0000"
+        val caps = SyncCapabilities.defaultV1(htmlMode = SyncHtmlMode.PLAIN_TEXT_FALLBACK)
+        val frames = listOf(
+            SyncFrameHead.Subscribe(
+                request = SubscribeRequest.Resume(session, "token|\u0000", 3L, ReplayRequirements.Empty),
+                capabilities = caps,
+            ),
+            SyncFrameHead.SubscribeAck(
+                sessionId = session, accepted = SubscribeAccepted.Resume("rotated🗂️", 4L), capabilities = caps,
+            ),
+            SyncFrameHead.Close(SyncCloseCode.USER_STOPPED, "停止\u0000同步"),
+            SyncFrameHead.Event(Long.MAX_VALUE, ClipboardPayloadKind.TEXT_BUNDLE, Int.MAX_VALUE),
+        )
+        for (frame in frames) {
+            val json = SyncFrameCodec.encodeHeadJson(frame)
+            assertEquals(frame, SyncFrameCodec.decodeHeadJson(json))
+        }
+        val text = ClipboardPayload.Text(TextBundle(session, "<span>🗂️</span>"))
+        val body = ClipboardPayloadCodec.encodeBody(text)
+        assertEquals(text, ClipboardPayloadCodec.decodeBody(text.kind, body))
+    }
+
+    @Test
     fun `text normalization removes single BOM normalizes newlines and applies NFC`() {
         val raw = "\uFEFFA\r\nB\rCe\u0301"
         assertEquals("A\nB\nC\u00E9", TextBundle.normalizePlainText(raw))

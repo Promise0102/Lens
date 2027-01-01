@@ -2,7 +2,6 @@
 
 #include <cstdint>
 #include <vector>
-#include <optional>
 
 namespace lume::ui {
 
@@ -26,13 +25,13 @@ public:
     void Close() noexcept;
 
 private:
-    enum class Phase { Cold, Active, Cleaning, Hidden, Closed };
-    Phase phase_ = Phase::Cold;
-    std::uint32_t generation_ = 0;
-    bool suspendRequested_ = false;
-    bool cleanupAcknowledged_ = false;
-    unsigned suspendAttempts_ = 0;
-    std::optional<std::uint32_t> inFlight_;
+    // Plain storage for lens_core::pages::lifecycle. No COM state crosses this boundary.
+    struct State {
+        std::uint32_t phase = 0, generation = 0, attempts = 0, inFlight = 0;
+        bool pending = false, acknowledged = false;
+    } state_;
+    enum class Event : std::uint32_t { Ready, Hidden, Visible, Cleanup, Timeout, Failure, Success, Close };
+    std::vector<Action> Step(Event, std::uint32_t generation = 0) noexcept;
 };
 
 }  // namespace lume::ui

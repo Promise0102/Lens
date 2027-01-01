@@ -29,6 +29,48 @@
 #include <thread>
 
 namespace lume::platform::windows {
+// Synchronous UI-thread ABI in rust/lens-shell/src/manager/host.rs.
+// Services and their UTF-16 views stay owned by this instance of Run.
+struct LensManagerHost;
+struct ManagerBridge;
+struct ManagerServices {
+    ManagerBridge* context;
+    bool (*start)(ManagerBridge*);
+    int (*poll)(ManagerBridge*,const wchar_t**,size_t*);
+    void (*log)(ManagerBridge*,const char*);
+    void (*paintError)(HDC,RECT,const wchar_t*,size_t,float);
+    void (*round)(HWND,float);
+    void (*glass)(ManagerBridge*,HWND,float,bool,bool);
+    void (*selected)();
+    void (*restack)();
+    void (*wake)(ManagerBridge*);
+    void (*visibility)(ManagerBridge*,bool);
+    int (*parse)(const wchar_t*,size_t);
+    void (*page)(ManagerBridge*,int);
+    void (*application)(ManagerBridge*,const wchar_t*,size_t);
+};
+static_assert(sizeof(ManagerServices)==14*sizeof(void*));
+static_assert(LumeMaterialStatusChangedMessage==WM_APP+0x5a0 &&
+    static_cast<int>(ui::PageCommand::Ready)==1 && static_cast<int>(ui::PageCommand::Drag)==5 &&
+    static_cast<int>(ui::PageCommand::MusicDropFiles)==10 && static_cast<int>(ui::PageCommand::ManagerHome)==5908212);
+
+struct ManagerSession;
+extern "C" {
+ManagerSession* lens_manager_session_new();
+void lens_manager_session_free(ManagerSession*);
+bool lens_manager_session_visibility(ManagerSession*,bool,bool);
+bool lens_manager_session_message(ManagerSession*,const wchar_t*,size_t,bool);
+const wchar_t* lens_manager_session_next(ManagerSession*);
+int lens_manager_run(const LensManagerHost**, const ManagerServices*, WebViewPageWindow*, HINSTANCE,
+    const wchar_t*, RECT, unsigned, int, UINT, const char*, size_t);
+LRESULT lens_manager_proc(const LensManagerHost*, HWND, UINT, WPARAM, LPARAM);
+bool lens_manager_ready(const LensManagerHost*);
+bool lens_manager_scale(const LensManagerHost*, int);
+void lens_manager_post(const LensManagerHost*, const wchar_t*, size_t);
+void lens_manager_material(const LensManagerHost*, const char*, size_t);
+void lens_manager_covered(const LensManagerHost*, bool);
+void lens_manager_present(const LensManagerHost*);
+}
 using namespace webview_detail;
 namespace {
 constexpr const wchar_t* kClassName = lume::window_ids::ManagerClass;
@@ -167,6 +209,22 @@ ComPtr<IStream> ReadMusicFont(const std::wstring& directory, std::wstring_view f
 }
 
 namespace {
+// A modal callback can enter a different manager. Each borrowed Rust host
+// is discoverable only by its owner, on its own thread and inside its Run.
+struct ManagerBinding {
+    static inline thread_local ManagerBinding* current=nullptr;
+    ManagerBinding* previous=current;
+    const WebViewPageWindow* owner;
+    const LensManagerHost* host=nullptr;
+    explicit ManagerBinding(const WebViewPageWindow* window):owner(window){current=this;}
+    ~ManagerBinding(){current=previous;}
+};
+const LensManagerHost* Native(const WebViewPageWindow* owner) {
+    for(auto* entry=ManagerBinding::current;entry;entry=entry->previous)
+        if(entry->owner==owner)return entry->host;
+    return nullptr;
+}
+
 struct UiIntegrityTask {
     std::atomic<bool> done{false};
     UiIntegrityResult result;
@@ -179,7 +237,7 @@ std::shared_ptr<UiIntegrityTask> StartIntegrityTask(const std::filesystem::path&
     auto& slot=active[verification?1:0];
     auto task=slot.lock();
     // Reopening during slow I/O reuses the sole in-flight check. The worker
-    // owns only paths/results, never a window, COM interface or State pointer.
+    // owns only paths/results, never a window, COM interface or host pointer.
     if(task&&!task->done.load())return task;
     task=std::make_shared<UiIntegrityTask>();
     auto manifest=BuiltUiManifest();
@@ -191,12 +249,122 @@ std::shared_ptr<UiIntegrityTask> StartIntegrityTask(const std::filesystem::path&
     slot=task;
     return task;
 }
+
+std::shared_ptr<UiIntegrityTask> CheckResources(bool verification) {
+    const auto profile=ProfileDirectory(verification);
+    const auto cache=profile.empty()?std::filesystem::path{}:
+        profile.parent_path()/L"UiRecovery"/BuiltUiIdentity();
+    return StartIntegrityTask(ExecutableDirectory(),cache,verification);
 }
 
-struct WebViewPageWindow::State : std::enable_shared_from_this<State> {
+void DrawFailure(HDC target, RECT rect, const std::wstring& error, float radius) {
+    RoundedWindowPaint buffer(target,rect.right,rect.bottom);
+    auto dc=buffer.Dc();
+    FillRect(dc, &rect, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
+    InflateRect(&rect, -40, -50);
+    direct_write::Style style;
+    style.flags = DT_LEFT | DT_WORDBREAK | DT_NOPREFIX;
+    direct_write::Draw(dc,error,rect,RGB(225,225,225),style);
+    buffer.Present(radius);
+}
+
+void ApplyGlass(WidgetMaterialRuntime& glass, HWND hwnd, float radius, bool frosted, bool reduced) {
+    if(!hwnd){glass.Detach();return;}
+    LumeMaterialParameters p{};
+    p.size=sizeof(p);p.owner=hwnd;
+    p.frosted=frosted?1u:0u;
+    p.opticalProfile=1;p.lightForeground=1;
+    p.studioScope=glass_scope::None;
+    p.cornerRadius=radius;
+    p.reducedMotion=reduced?1u:0u;
+    if(glass.State()==WidgetMaterialState::Detached)glass.Attach(p);
+    else if(!glass.Update(p))glass.Detach();
+}
+}
+
+// No browser, deferred messages or JavaScript callbacks are constructed for
+// an ordinary launch. The Rust host decides when to invoke these adapters.
+struct ManagerBridge {
+    WebViewPageWindow& owner;
+    WebViewPageWindow::CommandHandler handler;
+    WebViewPageWindow::ApplicationCommandHandler application;
+    WebViewPageWindow::VisibilityHandler visibility;
+    std::function<void()> wake;
+    std::shared_ptr<UiIntegrityTask> check{};
+    WidgetMaterialRuntime glass{};
+    ULONGLONG startupAt=GetTickCount64();
+    bool failed=false;
+
+    void Abort() noexcept {
+        failed=true;
+        owner.RequestClose();
+    }
+
+    ManagerServices Services() {
+        return {
+            this,
+            [](ManagerBridge* self) noexcept {
+                try { self->check=CheckResources(false);return true; }
+                catch(...) { return false; }
+            },
+            [](ManagerBridge* self,const wchar_t** text,size_t* length) noexcept {
+                if(!self->check)return -1;
+                if(!self->check->done.load())return 0;
+                const auto& result=self->check->result;
+                if(result.directory.empty()){
+                    *text=result.failedFile.data();*length=result.failedFile.size();
+                    return -1;
+                }
+                try {
+                    const auto* stage=result.recovered?"ui-recovered":"ui-verified";
+                    diag::Log("webview-startup",std::string(stage)+" elapsedMs="+std::to_string(GetTickCount64()-self->startupAt));
+                    diag::Log("webview-startup",std::string(stage)+" files="+
+                        std::to_string(BuiltUiManifest().size())+" damaged="+std::to_string(result.damaged));
+                } catch(...) {}
+                *text=result.directory.c_str();*length=result.directory.native().size();
+                return 1;
+            },
+            [](ManagerBridge* self,const char* stage) noexcept {
+                try {diag::Log("webview-startup",std::string(stage)+" elapsedMs="+std::to_string(GetTickCount64()-self->startupAt));}
+                catch(...) {}
+            },
+            [](HDC target,RECT rect,const wchar_t* text,size_t len,float radius) noexcept {
+                try { DrawFailure(target,rect,std::wstring(text,len),radius); }
+                catch(...) { DrawTextW(target,text,static_cast<int>(len),&rect,DT_LEFT|DT_WORDBREAK|DT_NOPREFIX); }
+            },
+            [](HWND hwnd,float radius) noexcept {ConfigureRoundedWindow(hwnd,radius,true);},
+            [](ManagerBridge* self,HWND hwnd,float radius,bool frosted,bool reduced) noexcept {
+                try { ApplyGlass(self->glass,hwnd,radius,frosted,reduced); }
+                catch(...) { self->glass.Detach(); }
+            },
+            []() noexcept {desktop_level::ManagerSelected();},
+            []() noexcept {desktop_level::RequestAll();},
+            [](ManagerBridge* self) noexcept {
+                try { if(self->wake)self->wake(); } catch(...) { self->Abort(); }
+            },
+            [](ManagerBridge* self,bool visible) noexcept {
+                try { if(self->visibility)self->visibility(visible); } catch(...) { self->Abort(); }
+            },
+            [](const wchar_t* data,size_t len) noexcept {
+                // ParsePageJson calls the shared Rust allowlist with the native city catalogue.
+                return static_cast<int>(ui::ParsePageJson({data,len}));
+            },
+            [](ManagerBridge* self,int command) noexcept {
+                try { if(self->handler)self->owner.Post(self->handler(static_cast<ui::PageCommand>(command))); }
+                catch(...) { self->Abort(); }
+            },
+            [](ManagerBridge* self,const wchar_t* data,size_t len) noexcept {
+                try { if(self->application)self->application({data,len}); }
+                catch(...) { self->Abort(); }
+            },
+        };
+    }
+};
+
+struct WebViewPageWindow::Verification : std::enable_shared_from_this<Verification> {
     HWND hwnd = nullptr;
     HMODULE loader = nullptr;
-    bool closing = false, ready = false, fullscreen = false, verification = false, ending = false;
+    bool closing = false, ready = false, fullscreen = false, ending = false;
     int result = 0;
     RECT windowed{};
     RECT windowedWorkArea{};
@@ -233,6 +401,14 @@ struct WebViewPageWindow::State : std::enable_shared_from_this<State> {
     std::string backgroundMaterial="none";
     WidgetMaterialRuntime glass;
     bool transparentPage=false;
+    std::unique_ptr<ManagerSession,decltype(&lens_manager_session_free)> session{
+        lens_manager_session_new(),lens_manager_session_free};
+
+    void NotifyHostVisibility(bool visible) {
+        if(!closing&&lens_manager_session_visibility(session.get(),visible,gameCovered)) {
+            if(const auto callback=visibilityHandler)callback(visible);
+        }
+    }
 
     void SyncBackdrop(bool hidden=false) {
         // The WebView paints the foreground only. Keep this lease separate from
@@ -240,19 +416,10 @@ struct WebViewPageWindow::State : std::enable_shared_from_this<State> {
         const bool visible=!hidden&&hwnd&&ready&&transparentPage&&!closing&&!gameCovered&&
                            IsWindowVisible(hwnd)&&!IsIconic(hwnd);
         if(!visible||backgroundMaterial=="none"){glass.Detach();return;}
-        LumeMaterialParameters p{};
-        p.size=sizeof(p);p.owner=hwnd;
-        // Acrylic layers its own tint and grain over live frost. System acrylic
-        // switches to opaque grey when the manager loses foreground activation.
-        p.frosted=backgroundMaterial=="liquid-glass"?0u:1u;
-        p.opticalProfile=1;p.lightForeground=1;
-        p.studioScope=glass_scope::None;
-        p.cornerRadius=fullscreen?.01f:static_cast<float>(34*Zoom());
         BOOL animation=TRUE;
         SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&animation,0);
-        p.reducedMotion=animation?0u:1u;
-        if(glass.State()==WidgetMaterialState::Detached)glass.Attach(p);
-        else if(!glass.Update(p))glass.Detach();
+        ApplyGlass(glass,hwnd,fullscreen?.01f:static_cast<float>(34*Zoom()),
+            backgroundMaterial!="liquid-glass",!animation);
     }
     bool suspendInFlight = false, gameCovered = false;
     bool sleeping=false, rebuilding=false;
@@ -317,7 +484,7 @@ struct WebViewPageWindow::State : std::enable_shared_from_this<State> {
     EventRegistrationToken fontResourceToken{};
     bool fontResourceRegistered = false, fontFilterRegistered = false;
 
-    ~State() { Close(); if (loader) FreeLibrary(loader); }
+    ~Verification() { Close(); if (loader) FreeLibrary(loader); }
     void Close() {
         if (closing) return;
         closing = true;
@@ -326,6 +493,7 @@ struct WebViewPageWindow::State : std::enable_shared_from_this<State> {
         wallpaperDrops.clear();
         musicDrops.clear();
         applicationCommands.clear();
+        session.reset();
         ReleaseBrowser();
         handler = {};
         wallpaperHandler = {};
@@ -365,7 +533,7 @@ struct WebViewPageWindow::State : std::enable_shared_from_this<State> {
     }
     void Startup(const char* stage){
         diag::Log("webview-startup",std::string(stage)+" elapsedMs="+std::to_string(GetTickCount64()-startupAt));
-        if(verification)std::cout<<"webview-startup "<<stage<<" elapsedMs="<<GetTickCount64()-startupAt<<'\n';
+        std::cout<<"webview-startup "<<stage<<" elapsedMs="<<GetTickCount64()-startupAt<<'\n';
     }
     void Fail(const wchar_t* description, HRESULT code,
         const wchar_t* hint=L"请检查 Microsoft Edge WebView2 Runtime 和安装包内的 ui 目录。") {
@@ -374,7 +542,7 @@ struct WebViewPageWindow::State : std::enable_shared_from_this<State> {
         wchar_t hex[24]{};
         swprintf(hex, 24, L" (0x%08lX)", static_cast<unsigned long>(code));
         error = std::wstring(description) + hex + L"\n"+hint+L"\n按 Alt+F4 关闭窗口。";
-        if(verification)std::cerr<<"WebView startup failed hr=0x"<<std::hex<<static_cast<unsigned long>(code)<<std::dec<<'\n';
+        std::cerr<<"WebView startup failed hr=0x"<<std::hex<<static_cast<unsigned long>(code)<<std::dec<<'\n';
         Startup("failed");
         if (controller) controller->put_IsVisible(FALSE);
         if (hwnd) {
@@ -383,13 +551,21 @@ struct WebViewPageWindow::State : std::enable_shared_from_this<State> {
             // before closing the controller, keeping the native error UI alive.
             PostMessageW(hwnd, kReleaseFailedBrowser, 0, 0);
             InvalidateRect(hwnd, nullptr, TRUE);
-            if (verification) PostMessageW(hwnd, WM_CLOSE, 0, 0);
-            else { ShowWindow(hwnd, SW_SHOWNORMAL); UpdateWindow(hwnd); }
+            PostMessageW(hwnd, WM_CLOSE, 0, 0);
         }
     }
     void Post(const std::wstring& json) {
-        if(idleList && json.find(L"\"type\":\"navigate\"")!=json.npos)CancelIdle();
-        if (!closing && view && !json.empty()) view->PostWebMessageAsJson(json.c_str());
+        if(closing||json.empty())return;
+        const bool waiting=rebuilding&&!ready;
+        // A single requested, cached clip must never enter the browser,
+        // deferred session replies, or a replacement renderer.
+        if(json.front()==L'@')return;
+        if((waiting||idleList)&&
+           lens_manager_session_message(session.get(),json.data(),json.size(),waiting)) {
+            CancelIdle();
+        }
+        if(waiting)return;
+        if (view) view->PostWebMessageAsJson(json.c_str());
     }
     void NotifyWindow() {
         Post(fullscreen ? L"{\"version\":1,\"type\":\"window\",\"fullscreen\":true}" : L"{\"version\":1,\"type\":\"window\",\"fullscreen\":false}");
@@ -477,7 +653,7 @@ struct WebViewPageWindow::State : std::enable_shared_from_this<State> {
                     if(action.visible)KillTimer(hwnd,kCleanupTimeout);
                     else SetTimer(hwnd,kCleanupTimeout,2000,nullptr);
                 }
-                if (!action.visible && !gameCovered && visibilityHandler) visibilityHandler(false);
+                if (!action.visible) NotifyHostVisibility(false);
                 Post(std::wstring(L"{\"version\":1,\"type\":\"visibility\",\"visible\":")+
                     (action.visible ? L"true" : L"false")+L",\"generation\":"+
                     std::to_wstring(action.generation)+L"}");
@@ -496,7 +672,7 @@ struct WebViewPageWindow::State : std::enable_shared_from_this<State> {
                 if (controller) controller->put_IsVisible(TRUE);
                 break;
             case Type::RequestStateSync:
-                if (visibilityHandler) visibilityHandler(true);
+                NotifyHostVisibility(true);
                 break;
             }
         }
@@ -569,6 +745,7 @@ struct WebViewPageWindow::State : std::enable_shared_from_this<State> {
         if (closing || !error.empty() || command == ui::PageCommand::Invalid) return;
         using C = ui::PageCommand;
         switch (command) {
+        case C::ManagerHome: return;
         case C::Minimize: ShowWindow(hwnd, SW_MINIMIZE); return;
         case C::ToggleFullscreen: PostMessageW(hwnd, kFullscreenMessage, 0, 0); return;
         case C::Close: PostMessageW(hwnd, WM_CLOSE, 0, 0); return;
@@ -580,26 +757,35 @@ struct WebViewPageWindow::State : std::enable_shared_from_this<State> {
         case C::MusicDropFiles: return;
         case C::Ready:
             if(ready)return;
-            ready = true; lifecycle.OnReady(); KillTimer(hwnd, kStartupTimeout); InvalidateRect(hwnd,nullptr,TRUE); NotifyWindow(); break;
+            ready = true;
+            lifecycle.OnReady();
+            KillTimer(hwnd, kStartupTimeout); InvalidateRect(hwnd,nullptr,TRUE); NotifyWindow();
+            break;
         default: break;
         }
         // Close can run inside a native modal editor and clear handler. Keep both
-        // the active callback and State alive until the invocation has unwound.
+        // the active callback and verification host alive until the invocation has unwound.
         const auto keepAlive=shared_from_this();
         const auto callback=handler;
         if (callback) Post(callback(command));
         // The page sends ready only after its first-view assets and layout are
         // prepared. Keep the native loading surface offscreen until then.
         if(command==C::Ready&&!closing&&hwnd) {
+            while(!closing) {
+                const auto* reply=lens_manager_session_next(session.get());
+                if(!reply)break;
+                Post(reply);
+            }
+            if(closing||!hwnd)return;
             Startup("page-ready");
             const bool returning=std::exchange(rebuilding,false);
             if(!returning)ShowWindow(hwnd,SW_SHOWNORMAL);
             SyncBackdrop();
             UpdateWindow(hwnd);
             if(gameCovered||IsIconic(hwnd))UpdateVisibility(IsIconic(hwnd)!=FALSE);
-            else if(returning && visibilityHandler)visibilityHandler(true);
+            else if(returning)NotifyHostVisibility(true);
         }
-        if(command==C::Ready && verification && !closing && view && !verificationReadyScript.empty()) {
+        if(command==C::Ready && !closing && view && !verificationReadyScript.empty()) {
             const auto script=std::move(verificationReadyScript);
             view->ExecuteScript(script.c_str(),nullptr);
         }
@@ -703,7 +889,9 @@ struct WebViewPageWindow::State : std::enable_shared_from_this<State> {
                 LPWSTR source = nullptr, data = nullptr;
                 const bool trusted = SUCCEEDED(args->get_Source(&source)) && IsPageUrl(source);
                 if (trusted && SUCCEEDED(args->get_WebMessageAsJson(&data)) && data) {
-                    const auto command=ui::ParsePageJson(data);
+                    // Bound the whole message before any protocol inspects it.
+                    const std::wstring_view input(data,wcsnlen(data,8193));
+                    const auto command=ui::ParsePageJson(input);
                     // WebView2 forbids modal loops inside an event callback.
                     // Finish the COM event before dispatching any native command.
                     if(command==ui::PageCommand::WallpaperDropZoneLocal ||
@@ -715,7 +903,7 @@ struct WebViewPageWindow::State : std::enable_shared_from_this<State> {
                     else if(command!=ui::PageCommand::Invalid)PostMessageW(self->hwnd,kPageCommandMessage,static_cast<WPARAM>(command),0);
                     else {
                         bool handled=false;
-                        if(const auto lifecycleCommand=ui::ParseLifecyclePageJson(data)) {
+                        if(const auto lifecycleCommand=ui::ParseLifecyclePageJson(input)) {
                             handled=true;
                             if(lifecycleCommand->action!=ui::LifecycleAction::Cleanup)
                                 self->AllowIdle(*lifecycleCommand);
@@ -724,15 +912,14 @@ struct WebViewPageWindow::State : std::enable_shared_from_this<State> {
                                     lifecycleCommand->generation,0)) handled=false;
                         }
                         if(self->wallpaperHandler&&self->wallpaperCommands.size()<32) {
-                            if(!handled) if(const auto wallpaper=ui::ParseWallpaperPageJson(data)) {
+                            if(!handled) if(const auto wallpaper=ui::ParseWallpaperPageJson(input)) {
                                 handled=true;
                                 self->wallpaperCommands.push_back(*wallpaper);
                                 if(!PostMessageW(self->hwnd,kWallpaperCommandMessage,0,0))self->wallpaperCommands.pop_back();
                             }
                         }
-                        const auto length=wcsnlen(data,8193);
-                        if(!handled&&self->applicationHandler&&self->applicationCommands.size()<16&&length<=8192) {
-                            self->applicationCommands.emplace_back(data,length);
+                        if(!handled&&self->applicationHandler&&self->applicationCommands.size()<16&&input.size()<=8192) {
+                            self->applicationCommands.emplace_back(input);
                             if(!PostMessageW(self->hwnd,kApplicationCommandMessage,0,0))self->applicationCommands.pop_back();
                         }
                     }
@@ -766,7 +953,7 @@ struct WebViewPageWindow::State : std::enable_shared_from_this<State> {
             });
         hr = view->add_NavigationCompleted(completed.Get(), &completedToken);
         if (FAILED(hr)) { Fail(L"无法监听页面加载", hr); return; } completedRegistered = true;
-        Layout(); controller->put_IsVisible(TRUE);
+        Layout(); controller->put_IsVisible(!gameCovered&&!IsIconic(hwnd));
         std::wstring location=kPageUrl;
         if(rebuilding&&resumeList){
             location+=resumeList->action==ui::LifecycleAction::IdleWidgets?L"#resume-widgets-":L"#resume-home-";
@@ -777,12 +964,8 @@ struct WebViewPageWindow::State : std::enable_shared_from_this<State> {
         if (FAILED(hr)) Fail(L"无法打开 Lens", hr);
     }
     void Initialize() {
-        const auto directory = ExecutableDirectory();
         Startup("integrity-check");
-        const auto profile = ProfileDirectory(verification);
-        const auto cache=profile.empty()?std::filesystem::path{}:
-            profile.parent_path()/L"UiRecovery"/BuiltUiIdentity();
-        try{integrityTask=StartIntegrityTask(directory,cache,verification);}
+        try{integrityTask=CheckResources(true);}
         catch(...){Fail(L"无法启动界面文件检查",E_FAIL);return;}
         if(!SetTimer(hwnd,kIntegrityPoll,50,nullptr)){
             integrityTask.reset();Fail(L"无法等待界面文件检查",HRESULT_FROM_WIN32(GetLastError()));return;
@@ -793,9 +976,9 @@ struct WebViewPageWindow::State : std::enable_shared_from_this<State> {
         if(closing||!integrityTask||!integrityTask->done.load())return;
         const auto integrity=integrityTask->result;integrityTask.reset();KillTimer(hwnd,kIntegrityPoll);
         const auto directory=ExecutableDirectory();
-        const auto profile=ProfileDirectory(verification);
+        const auto profile=ProfileDirectory(true);
         if(integrity.directory.empty()){
-            if(verification)std::cerr<<"UI integrity failed: "<<std::filesystem::path(integrity.failedFile).u8string()
+            std::cerr<<"UI integrity failed: "<<std::filesystem::path(integrity.failedFile).u8string()
                 <<" damaged="<<integrity.damaged<<'\n';
             const auto description=L"界面文件损坏或缺失："+integrity.failedFile;
             Fail(description.c_str(),HRESULT_FROM_WIN32(ERROR_CRC),
@@ -843,13 +1026,27 @@ struct WebViewPageWindow::State : std::enable_shared_from_this<State> {
 };
 
 LRESULT CALLBACK WebViewPageWindow::WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
-    auto* state = reinterpret_cast<State*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
-    if (message == WM_NCCREATE) {
-        state = static_cast<State*>(reinterpret_cast<CREATESTRUCTW*>(lparam)->lpCreateParams);
-        state->hwnd = hwnd; SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(state));
+    auto* owner = reinterpret_cast<WebViewPageWindow*>(GetWindowLongPtrW(hwnd,GWLP_USERDATA));
+    if (message==WM_NCCREATE) {
+        owner=static_cast<WebViewPageWindow*>(reinterpret_cast<CREATESTRUCTW*>(lparam)->lpCreateParams);
+        if (!owner) return FALSE;
+        SetWindowLongPtrW(hwnd,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(owner));
+        if(GetWindowLongPtrW(hwnd,GWLP_USERDATA)!=reinterpret_cast<LONG_PTR>(owner))return FALSE;
+        owner->handle_=hwnd;
     }
-    if (!state) return DefWindowProcW(hwnd, message, wparam, lparam);
+    if (!owner) return DefWindowProcW(hwnd,message,wparam,lparam);
+    if (message==WM_NCDESTROY) {
+        SetWindowLongPtrW(hwnd,GWLP_USERDATA,0);
+        owner->handle_=nullptr;
+    }
+    if (const auto* host=Native(owner)) return lens_manager_proc(host,hwnd,message,wparam,lparam);
+
+    // Only the explicit verification harness accepts browser messages.
+    auto* state=owner->state_.get();
+    if (!state) return DefWindowProcW(hwnd,message,wparam,lparam);
+    if (message==WM_NCCREATE) state->hwnd=hwnd;
     switch (message) {
+    case LumeMaterialStatusChangedMessage: return 0;
     case WM_SIZE:
         if (state->resizingInterface) { state->Layout(); return 0; }
         state->UpdateVisibility(wparam==SIZE_MINIMIZED);
@@ -937,31 +1134,53 @@ LRESULT CALLBACK WebViewPageWindow::WindowProc(HWND hwnd, UINT message, WPARAM w
             }
             EndPaint(hwnd,&paint);return 0;
         }
-        RoundedWindowPaint buffer(target,rect.right,rect.bottom);auto dc=buffer.Dc();
-        FillRect(dc, &rect, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
-        InflateRect(&rect, -40, -50);
-        direct_write::Style style;
-        style.flags = DT_LEFT | DT_WORDBREAK | DT_NOPREFIX;
-        direct_write::Draw(dc, state->error, rect, RGB(225, 225, 225), style);
-        RECT client{};GetClientRect(hwnd,&client);
         const double dpi=static_cast<double>(GetDpiForWindow(hwnd))/96.0;
-        const auto zoom=state->Zoom();
-        buffer.Present(state->fullscreen?0.f:static_cast<float>(34*zoom*dpi));
+        DrawFailure(target,rect,state->error,state->fullscreen?0.f:static_cast<float>(34*state->Zoom()*dpi));
         EndPaint(hwnd, &paint); return 0;
     }
     case kReleaseFailedBrowser: if (!state->error.empty()) state->Close(); return 0;
     case WM_CLOSE: state->Close(); DestroyWindow(hwnd); return 0;
     case WM_DESTROY: state->Close(); if(!state->ending)PostQuitMessage(state->result); return 0;
-    case WM_NCDESTROY: state->hwnd = nullptr; SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0); break;
+    case WM_NCDESTROY: state->hwnd = nullptr; break;
     }
     return DefWindowProcW(hwnd, message, wparam, lparam);
 }
 
 int WebViewPageWindow::Run(HINSTANCE instance,CommandHandler handler,bool verification,
     const std::wstring& verificationReadyScript,unsigned verificationRasterDpi) {
+    if(Native(this)||state_)return 1;
     const auto initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     if (FAILED(initialized)) return 1;
-    state_ = std::make_shared<State>(); state_->handler = std::move(handler); state_->verification = verification;
+    WNDCLASSEXW windowClass{}; windowClass.cbSize = sizeof(windowClass);
+    windowClass.hInstance = instance; windowClass.lpfnWndProc = WindowProc; windowClass.lpszClassName = kClassName;
+    windowClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    windowClass.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(IDI_LUME_APP)); windowClass.hIconSm = windowClass.hIcon;
+    if (!RegisterClassExW(&windowClass) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) { CoUninitialize(); return 1; }
+    const HMONITOR primary = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO monitor{}; monitor.cbSize = sizeof(monitor); GetMonitorInfoW(primary, &monitor);
+    // The window opens on the primary monitor, at that monitor's DPI; the
+    // system DPI differs when scaling changed since sign-in or on mixed-DPI setups.
+    UINT monitorDpi = 96, unusedDpi = 96;
+    if (FAILED(GetDpiForMonitor(primary, MDT_EFFECTIVE_DPI, &monitorDpi, &unusedDpi)) || !monitorDpi) monitorDpi = GetDpiForSystem();
+    if(!verification) {
+        int result=1;
+        {
+            ManagerBridge bridge{*this,std::move(handler),applicationHandler_,visibilityHandler_,wakeHandler_};
+            const auto services=bridge.Services();
+            ManagerBinding binding(this);
+            result=lens_manager_run(&binding.host,&services,this,instance,kClassName,monitor.rcWork,
+                monitorDpi,interfaceScale_,wakeHandler_?wakeMessage_:0,backgroundMaterial_.data(),backgroundMaterial_.size());
+            handle_=nullptr;
+            if(bridge.failed)result=1;
+        }
+        CoUninitialize();
+        return result;
+    }
+    if(verificationRasterDpi&&verificationRasterDpi!=96&&verificationRasterDpi!=120&&
+       verificationRasterDpi!=144&&verificationRasterDpi!=192) {
+        CoUninitialize();return 1;
+    }
+    state_ = std::make_shared<Verification>(); state_->handler=std::move(handler);
     state_->wallpaperHandler=wallpaperHandler_;
     state_->wallpaperDropHandler=wallpaperDropHandler_;
     state_->musicDropHandler=musicDropHandler_;
@@ -971,26 +1190,8 @@ int WebViewPageWindow::Run(HINSTANCE instance,CommandHandler handler,bool verifi
     state_->applicationHandler=applicationHandler_;
     state_->visibilityHandler=visibilityHandler_;
     state_->backgroundMaterial=backgroundMaterial_;
-    if(verification) {
-        state_->verificationReadyScript=verificationReadyScript;
-        if(verificationRasterDpi) {
-            if(verificationRasterDpi!=96&&verificationRasterDpi!=120&&verificationRasterDpi!=144&&verificationRasterDpi!=192) {
-                state_.reset();CoUninitialize();return 1;
-            }
-            state_->verificationRasterDpi=verificationRasterDpi;
-        }
-    }
-    WNDCLASSEXW windowClass{}; windowClass.cbSize = sizeof(windowClass);
-    windowClass.hInstance = instance; windowClass.lpfnWndProc = WindowProc; windowClass.lpszClassName = kClassName;
-    windowClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    windowClass.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(IDI_LUME_APP)); windowClass.hIconSm = windowClass.hIcon;
-    if (!RegisterClassExW(&windowClass) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) { state_.reset(); CoUninitialize(); return 1; }
-    const HMONITOR primary = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
-    MONITORINFO monitor{}; monitor.cbSize = sizeof(monitor); GetMonitorInfoW(primary, &monitor);
-    // The window opens on the primary monitor, at that monitor's DPI; the
-    // system DPI differs when scaling changed since sign-in or on mixed-DPI setups.
-    UINT monitorDpi = 96, unusedDpi = 96;
-    if (FAILED(GetDpiForMonitor(primary, MDT_EFFECTIVE_DPI, &monitorDpi, &unusedDpi)) || !monitorDpi) monitorDpi = GetDpiForSystem();
+    state_->verificationReadyScript=verificationReadyScript;
+    state_->verificationRasterDpi=verificationRasterDpi;
     const unsigned openDpi = state_->verificationRasterDpi ? state_->verificationRasterDpi : monitorDpi;
     const double scale = static_cast<double>(openDpi)/96.0;
     const auto& area = monitor.rcWork;
@@ -1015,10 +1216,11 @@ int WebViewPageWindow::Run(HINSTANCE instance,CommandHandler handler,bool verifi
     state_->referenceHeight=static_cast<int>(std::lround(bounds.height*scale));
     state_->referenceDpi=static_cast<int>(openDpi);
     const auto scaled=ui::ScaleManagerWindowBounds({0,0,state_->referenceWidth,state_->referenceHeight},interfaceScale_);
-    HWND hwnd = CreateWindowExW(WS_EX_APPWINDOW, kClassName, L"Lens", WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX,
+    const DWORD style=WS_POPUP|WS_SYSMENU|WS_MINIMIZEBOX;
+    HWND hwnd = CreateWindowExW(WS_EX_APPWINDOW, kClassName, L"Lens",style,
         area.left + static_cast<int>(std::lround(bounds.x*scale)), area.top + static_cast<int>(std::lround(bounds.y*scale)),
-        scaled.width,scaled.height,nullptr,nullptr,instance,state_.get());
-    if (!hwnd) { state_.reset(); CoUninitialize(); return 1; }
+        scaled.width,scaled.height,nullptr,nullptr,instance,this);
+    if (!hwnd) { handle_=nullptr; state_.reset(); CoUninitialize(); return 1; }
     state_->Layout();
     state_->Initialize();
     MSG message{};
@@ -1035,6 +1237,7 @@ int WebViewPageWindow::Run(HINSTANCE instance,CommandHandler handler,bool verifi
     state_->ending=true;
     state_->Close();
     if(state_->hwnd)DestroyWindow(state_->hwnd);
+    handle_=nullptr;
     state_.reset(); CoUninitialize();
     return result;
 }
@@ -1065,7 +1268,7 @@ void WebViewPageWindow::ConfigureVisibility(VisibilityHandler handler) {
     visibilityHandler_=std::move(handler);
 }
 bool WebViewPageWindow::SetInterfaceScale(int percent) {
-    if (percent<50 || percent>75) return false;
+    if (!lens_manager_scale(Native(this),percent)) return false;
     if (state_ && state_->hwnd && !state_->SetScale(percent)) return false;
     interfaceScale_=percent;
     return true;
@@ -1073,21 +1276,34 @@ bool WebViewPageWindow::SetInterfaceScale(int percent) {
 void WebViewPageWindow::SetBackgroundMaterial(std::string_view material) {
     if(backgroundMaterial_==material)return;
     backgroundMaterial_=material;
+    if(const auto* host=Native(this))lens_manager_material(host,backgroundMaterial_.data(),backgroundMaterial_.size());
     if(state_){
         state_->backgroundMaterial=backgroundMaterial_;
         state_->SyncBackdrop();
     }
 }
 void WebViewPageWindow::SetGameCovered(bool covered) {
+    if(const auto* host=Native(this)){lens_manager_covered(host,covered);return;}
     if(!state_ || !state_->hwnd || state_->gameCovered==covered)return;
     state_->gameCovered=covered;
     state_->UpdateVisibility(IsIconic(state_->hwnd)!=FALSE);
 }
-void WebViewPageWindow::RequestClose() { if (state_ && state_->hwnd) PostMessageW(state_->hwnd, WM_CLOSE, 0, 0); }
-HWND WebViewPageWindow::Handle() const { return state_?state_->hwnd:nullptr; }
-bool WebViewPageWindow::PageReady() const {return state_&&state_->ready&&!state_->closing;}
-void WebViewPageWindow::Post(const std::wstring& message) { if (state_) state_->Post(message); }
+void WebViewPageWindow::RequestClose() {
+    if (const auto hwnd=Handle()) PostMessageW(hwnd, WM_CLOSE, 0, 0);
+}
+HWND WebViewPageWindow::Handle() const {
+    return handle_.load();
+}
+bool WebViewPageWindow::PageReady() const {
+    if(const auto* host=Native(this))return lens_manager_ready(host);
+    return state_&&state_->ready&&!state_->closing;
+}
+void WebViewPageWindow::Post(const std::wstring& message) {
+    if(const auto* host=Native(this))lens_manager_post(host,message.data(),message.size());
+    else if(state_)state_->Post(message);
+}
 void WebViewPageWindow::Present() {
+    if(const auto* host=Native(this)){lens_manager_present(host);return;}
     if (!state_ || !state_->hwnd || (!state_->ready&&!state_->sleeping&&!state_->rebuilding&&state_->error.empty())) return;
     state_->CancelIdle();
     ShowWindow(state_->hwnd, IsIconic(state_->hwnd) ? SW_RESTORE : SW_SHOW);

@@ -16,6 +16,38 @@ using desktop_icons::Change;
 using desktop_icons::Preferences;
 constexpr ULONGLONG Never = std::numeric_limits<ULONGLONG>::max();
 std::atomic_uint activeWorkers{0};
+struct Commit {
+    desktop_icons::Policy policy;
+    Preferences preferences;
+    DesktopIconsError error;
+    ULONGLONG retryAfter;
+    bool refresh;
+};
+struct VisibilityContext {
+    DesktopIconsTarget target;
+    HANDLE cancel;
+    DesktopIconsCallbacks* callbacks;
+};
+struct VisibilityHost {
+    VisibilityContext* context;
+    desktop_icons::Observation (*observe)(VisibilityContext*);
+    bool (*set)(VisibilityContext*,bool);
+    bool (*save)(VisibilityContext*,const Preferences*);
+    bool (*cancelled)(VisibilityContext*);
+    ULONGLONG (*now)();
+};
+struct Targets {std::size_t count=0;DesktopIconsTarget items[8]{};};
+struct TargetDiff {int previous[8];bool retired[8],watch;};
+static_assert(sizeof(Commit)==64 && sizeof(VisibilityHost)==48 && sizeof(Targets)==200 && sizeof(TargetDiff)==44);
+static_assert(int(DesktopIconsError::Visibility)==3 && int(DesktopIconsError::Save)==4 && int(DesktopIconsError::Rollback)==5);
+extern "C" {
+bool lens_icons_commit(Commit*,const VisibilityHost*,Change,bool);
+bool lens_icons_command(Preferences*,const Preferences*,bool);
+bool lens_icons_raw(const Preferences*,bool,bool,bool,bool);
+ULONGLONG lens_icons_wake(ULONGLONG,ULONGLONG,bool,DWORD);
+DWORD lens_icons_wait(ULONGLONG,ULONGLONG,ULONGLONG);
+TargetDiff lens_icons_diff(const Targets*,const Targets*,bool);
+}
 bool Same(const Preferences& a, const Preferences& b) {
     return a.enabled == b.enabled && a.enableAutoHide == b.enableAutoHide &&
         a.autoHideDelay == b.autoHideDelay && a.showIconsOnAnyInput == b.showIconsOnAnyInput &&
@@ -134,31 +166,30 @@ struct DesktopIconsRuntime::Impl {
     }
     bool Apply(Desktop& desktop, Change change, bool saveManual = false) {
         if (change == Change::None) return true;
-        const auto before = ObserveDesktopIcons(desktop.target);
-        const auto beforePolicy = desktop.policy;
         desktop.touched = true; // Also undo a queued request if acknowledgement fails.
-        const auto result = SetDesktopIconsVisible(desktop.target, desktop_icons::MakesVisible(change), cancel);
-        if (result != DesktopVisibilityResult::Applied) {
-            if (!Cancelled()) error = DesktopIconsError::Visibility;
-            retryAfter = GetTickCount64() + 1000;
-            return false;
+        VisibilityContext context{desktop.target,cancel,&callbacks};
+        const VisibilityHost host{
+            &context,
+            [](VisibilityContext* c) noexcept {return ObserveDesktopIcons(c->target);},
+            [](VisibilityContext* c,bool visible) noexcept {
+                return SetDesktopIconsVisible(c->target,visible,c->cancel)==DesktopVisibilityResult::Applied;
+            },
+            [](VisibilityContext* c,const Preferences* p) noexcept {
+                try{return c->callbacks->save && c->callbacks->save(*p);}catch(...){return false;}
+            },
+            [](VisibilityContext* c) noexcept {return c->cancel&&WaitForSingleObject(c->cancel,0)==WAIT_OBJECT_0;},
+            []() noexcept {return GetTickCount64();}
+        };
+        Commit next{desktop.policy,preferences,error,retryAfter,false};
+        const bool ok=lens_icons_commit(&next,&host,change,saveManual);
+        desktop.policy=next.policy;
+        error=next.error;
+        retryAfter=next.retryAfter;
+        if(next.refresh){
+            preferences=next.preferences;
+            for(auto& other:desktops)other.policy.Configure(preferences);
         }
-        desktop.policy.Confirm(change, ObserveDesktopIcons(desktop.target));
-        if (saveManual) {
-            auto next = preferences;
-            next.manuallyHidden = desktop.policy.Settings().manuallyHidden;
-            if (!Save(next)) {
-                const bool restored = before.available &&
-                    SetDesktopIconsVisible(desktop.target, before.visible, cancel) == DesktopVisibilityResult::Applied;
-                if (restored) desktop.policy = beforePolicy;
-                error = restored ? DesktopIconsError::Save : DesktopIconsError::Rollback;
-                return false;
-            }
-            preferences = next;
-            for (auto& other : desktops) other.policy.Configure(preferences);
-            error = DesktopIconsError::None;
-        } else if (error == DesktopIconsError::Visibility) error = DesktopIconsError::None;
-        return true;
+        return ok;
     }
     bool Restore(Desktop& desktop) {
         if (!desktop.touched || !ValidDesktopIconsTarget(desktop.target)) return true;
@@ -168,33 +199,21 @@ struct DesktopIconsRuntime::Impl {
         rescan = false;
         auto found = discover();
         if (found.size() > 8) { error = DesktopIconsError::Startup; return false; }
+        Targets current,valid;
+        for(const auto& desktop:desktops)current.items[current.count++]=desktop.target;
+        for(const auto& target:found)if(ValidDesktopIconsTarget(target))valid.items[valid.count++]=target;
+        const auto plan=lens_icons_diff(&current,&valid,!hooks.empty());
         std::vector<Desktop> next;
-        bool different = false;
-        for (const auto& target : found) {
-            if (!ValidDesktopIconsTarget(target)) continue;
-            if (std::any_of(next.begin(), next.end(), [&](const auto& item) { return item.target.list == target.list; })) continue;
-            auto previous = std::find_if(desktops.begin(), desktops.end(), [&](const auto& item) {
-                return item.target.shell == target.shell && item.target.list == target.list &&
-                       item.target.process == target.process && item.target.thread == target.thread;
-            });
-            if (previous != desktops.end()) next.push_back(*previous);
-            else {
-                different = true;
-                next.push_back({target, desktop_icons::Policy(preferences), false});
-            }
+        for(std::size_t i=0;i<valid.count;++i){
+            const auto previous=plan.previous[i];
+            if(previous>=0)next.push_back(desktops[static_cast<std::size_t>(previous)]);
+            else if(previous==-1)next.push_back({valid.items[i],desktop_icons::Policy(preferences),false});
         }
-        for (auto& prior : desktops) {
-            const bool remains = std::any_of(next.begin(), next.end(), [&](const auto& item) {
-                return item.target.list == prior.target.list && item.target.process == prior.target.process &&
-                       item.target.thread == prior.target.thread && item.target.shell == prior.target.shell;
-            });
-            if (!remains) {
-                different = true;
-                if (!Restore(prior)) { error = DesktopIconsError::Rollback; return false; }
-            }
+        for(std::size_t i=0;i<desktops.size();++i){
+            if(plan.retired[i]&&!Restore(desktops[i])){error=DesktopIconsError::Rollback;return false;}
         }
-        desktops = std::move(next);
-        if ((different || (hooks.empty() && !desktops.empty())) && !WatchTargets()) return false;
+        desktops=std::move(next);
+        if(plan.watch&&!WatchTargets())return false;
         for (auto& desktop : desktops) {
             // Only apply a persisted manual state when the target is first attached.
             if (!desktop.touched && !Apply(desktop, desktop.policy.Attached(ObserveDesktopIcons(desktop.target))))
@@ -205,10 +224,10 @@ struct DesktopIconsRuntime::Impl {
     }
     void Refresh() {
         const auto now = GetTickCount64();
-        due = desktops.empty() ? now + 1000 : Never;
+        due = lens_icons_wake(now,retryAfter,!desktops.empty(),0);
         for (auto& desktop : desktops) {
             auto observation = ObserveDesktopIcons(desktop.target);
-            if (!observation.available) { rescan = true; due = std::min(due, now + 1000); continue; }
+            if (!observation.available) { rescan = true; due = std::min(due,lens_icons_wake(now,retryAfter,false,0)); continue; }
             if (now >= retryAfter) {
                 const auto change = desktop.policy.Tick(observation);
                 if (change != Change::None) {
@@ -217,7 +236,7 @@ struct DesktopIconsRuntime::Impl {
                 }
             }
             if (const auto delay = desktop.policy.NextWake(observation))
-                due = std::min(due, std::max(now + *delay, retryAfter));
+                due = std::min(due,lens_icons_wake(now,retryAfter,true,*delay));
         }
         Publish();
     }
@@ -228,15 +247,12 @@ struct DesktopIconsRuntime::Impl {
         const bool anyAutoHidden = std::any_of(desktops.begin(), desktops.end(),
             [](const auto& desktop) { return desktop.policy.AutoHidden(); });
         Input input;
-        if (raw.header.dwType == RIM_TYPEKEYBOARD) {
-            if (!anyAutoHidden || !preferences.showIconsOnAnyInput) return;
-            input.keyboard = true;
-        } else if (raw.header.dwType == RIM_TYPEMOUSE) {
-            input.leftDown = (raw.data.mouse.usButtonFlags & RI_MOUSE_LEFT_BUTTON_DOWN) != 0;
-            input.action = raw.data.mouse.usButtonFlags != 0;
-            if (!input.leftDown && (!anyAutoHidden || !preferences.showIconsOnAnyInput)) return;
-            if (!GetCursorPos(&input.point)) return;
-        } else return;
+        input.keyboard=raw.header.dwType==RIM_TYPEKEYBOARD;
+        const bool mouse=raw.header.dwType==RIM_TYPEMOUSE;
+        input.leftDown=mouse&&(raw.data.mouse.usButtonFlags&RI_MOUSE_LEFT_BUTTON_DOWN)!=0;
+        input.action=mouse&&raw.data.mouse.usButtonFlags!=0;
+        if(!lens_icons_raw(&preferences,anyAutoHidden,input.keyboard,mouse,input.leftDown))return;
+        if(mouse&&!GetCursorPos(&input.point))return;
         input.time = static_cast<std::uint32_t>(GetMessageTime());
         if (inputCount == inputs.size()) { inputCount = 0; clicks.Reset(); return; }
         inputs[inputCount++] = input;
@@ -280,9 +296,8 @@ struct DesktopIconsRuntime::Impl {
         if (!pending) return;
         auto next = pending->preferences;
         // A page setting change cannot overwrite a newer manual click saved by the worker.
-        next.manuallyHidden = preferences.manuallyHidden;
         bool saved = false;
-        if (!Cancelled() && next.enabled && desktop_icons::Valid(next)) {
+        if (lens_icons_command(&next,&preferences,Cancelled())) {
             if (Save(next)) {
                 preferences = next;
                 for (auto& desktop : desktops) desktop.policy.Configure(next);
@@ -372,9 +387,7 @@ struct DesktopIconsRuntime::Impl {
                 ProcessInputs();
                 if (rescan || inputCount) continue;
                 const auto now = GetTickCount64();
-                const auto nextDue = std::min(due, rescanDue);
-                const DWORD delay = nextDue == Never ? INFINITE :
-                    static_cast<DWORD>(std::min<ULONGLONG>(nextDue > now ? nextDue - now : 0, 60000));
+                const DWORD delay=lens_icons_wait(now,due,rescanDue);
                 if (MsgWaitForMultipleObjectsEx(2, waits, delay, QS_ALLINPUT, MWMO_INPUTAVAILABLE) == WAIT_FAILED)
                     throw DesktopIconsError::Startup;
             }

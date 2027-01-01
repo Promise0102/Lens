@@ -1,6 +1,7 @@
 package com.doraemon.windsend.ui.history
 
-import com.doraemon.windsend.history.HistoryContentType
+import com.doraemon.windsend.ui.rust.bit
+import com.doraemon.windsend.ui.rust.RustUi
 import com.doraemon.windsend.history.HistoryDirection
 import com.doraemon.windsend.history.HistoryDirectionFilter
 import com.doraemon.windsend.history.HistoryPeerOption
@@ -26,12 +27,16 @@ internal sealed interface HistoryDetailPrimaryAction {
 
 internal data class HistoryDownloadCopy(val item: SavedDownloadItem, val incomingOpId: String?)
 
+internal enum class DetailButton { Primary, Share, Copy, Resend, Delete }
+
 internal data class HistoryDetailActionPlan(
     val primaryAction: HistoryDetailPrimaryAction?,
-    val showSeparateResendButton: Boolean,
-    val supportsShare: Boolean,
+    val buttons: List<DetailButton>,
     val downloadCopy: HistoryDownloadCopy? = null,
-)
+) {
+    val showSeparateResendButton get() = DetailButton.Resend in buttons
+    val supportsShare get() = DetailButton.Share in buttons
+}
 
 /**
  * Single source of truth for direction-aware action eligibility across list cards, overflow menus,
@@ -42,60 +47,38 @@ internal object HistoryActionPolicy {
         entry: TransferHistoryEntry,
         textContent: HistoryTextContent? = entry.cachedFullText,
     ): HistoryDetailActionPlan {
-        val supportsShare = supportsSystemShare(entry)
-        return when (entry.contentType) {
-            HistoryContentType.TEXT -> HistoryDetailActionPlan(
-                primaryAction = (textContent as? HistoryTextContent.Readable)?.let {
-                    HistoryDetailPrimaryAction.CopyText(it)
-                },
-                showSeparateResendButton = textContent is HistoryTextContent.Complete,
-                supportsShare = textContent is HistoryTextContent.Complete,
-            )
-
-            HistoryContentType.IMAGE, HistoryContentType.FILE -> HistoryDetailActionPlan(
-                primaryAction = if (entry.contentType == HistoryContentType.IMAGE) {
-                    HistoryDetailPrimaryAction.PreviewImage
-                } else {
-                    HistoryDetailPrimaryAction.OpenFile
-                },
-                showSeparateResendButton = true,
-                supportsShare = supportsShare,
-                downloadCopy = entry.standaloneDownload?.let { HistoryDownloadCopy(it, entry.diagnosticOpId) },
-            )
-
-            HistoryContentType.BATCH -> if (entry.direction == HistoryDirection.INCOMING) {
-                HistoryDetailActionPlan(
-                    primaryAction = HistoryDetailPrimaryAction.OpenSavedFolder,
-                    showSeparateResendButton = true,
-                    supportsShare = supportsShare,
-                )
-            } else {
-                HistoryDetailActionPlan(
-                    primaryAction = HistoryDetailPrimaryAction.ResendToDevice,
-                    showSeparateResendButton = false,
-                    supportsShare = supportsShare,
-                )
-            }
-        }
+        val download = entry.standaloneDownload
+        val flags = flags(entry) or
+            (if (textContent is HistoryTextContent.Readable) 4 else 0) or
+            (if (textContent is HistoryTextContent.Complete) 8 else 0) or
+            (if (download != null) 16 else 0)
+        val plan = RustUi.page(7, intArrayOf(entry.contentType.dbValue, flags))
+        val buttons = plan.drop(1).map { DetailButton.entries[it] }
+        return HistoryDetailActionPlan(
+            primaryAction = when (plan[0]) {
+                1 -> (textContent as? HistoryTextContent.Readable)?.let { HistoryDetailPrimaryAction.CopyText(it) }
+                2 -> HistoryDetailPrimaryAction.OpenFile
+                3 -> HistoryDetailPrimaryAction.PreviewImage
+                4 -> HistoryDetailPrimaryAction.OpenSavedFolder
+                5 -> HistoryDetailPrimaryAction.ResendToDevice
+                else -> null
+            },
+            buttons = buttons,
+            downloadCopy = if (DetailButton.Copy in buttons && download != null) {
+                HistoryDownloadCopy(download, entry.diagnosticOpId)
+            } else null,
+        )
     }
 
-    /**
-     * Android's system share sheet cannot share empty directory entries; only entries containing
-     * text or at least one file item expose the Share action.
-     */
-    fun supportsSystemShare(entry: TransferHistoryEntry): Boolean {
-        return when (entry.contentType) {
-            HistoryContentType.TEXT -> true
-            HistoryContentType.IMAGE,
-            HistoryContentType.FILE,
-            HistoryContentType.BATCH,
-            -> entry.filesPayload.totalFileCount > 0
-        }
-    }
+    internal fun flags(entry: TransferHistoryEntry): Int =
+        (if (entry.direction == HistoryDirection.INCOMING) 1 else 0) or
+            (if (entry.filesPayload.totalFileCount > 0) 2 else 0)
 
-    fun supportsOpenSavedFolder(entry: TransferHistoryEntry): Boolean {
-        return entry.contentType == HistoryContentType.BATCH && entry.direction == HistoryDirection.INCOMING
-    }
+    fun supportsSystemShare(entry: TransferHistoryEntry) =
+        RustUi.history(entry.contentType.dbValue, flags(entry)) and 64 != 0
+
+    fun supportsOpenSavedFolder(entry: TransferHistoryEntry) =
+        RustUi.history(entry.contentType.dbValue, flags(entry)) and 7 == 4
 }
 
 /**
@@ -141,26 +124,19 @@ internal object HistoryReloadPlanner {
         previousManualRefreshTick: Int,
         currentManualRefreshTick: Int,
     ): HistoryLoadTrigger {
-        if (isInitialLoad) return HistoryLoadTrigger.INITIAL
-        if (currentManualRefreshTick != previousManualRefreshTick) return HistoryLoadTrigger.MANUAL_REFRESH
-        if (currentFilter != previousFilter) return HistoryLoadTrigger.FILTER_CHANGE
-        return HistoryLoadTrigger.REPOSITORY_CHANGE
+        val nodes = RustUi.page(21, intArrayOf(
+            isInitialLoad.bit(), (currentManualRefreshTick != previousManualRefreshTick).bit(),
+            (currentFilter != previousFilter).bit(),
+        ))
+        return HistoryLoadTrigger.entries[nodes[0]]
     }
 
-    fun shouldShowPullSpinner(trigger: HistoryLoadTrigger): Boolean {
-        return trigger == HistoryLoadTrigger.MANUAL_REFRESH
-    }
+    fun plan(trigger: HistoryLoadTrigger, loaded: Int, firstVisible: Int) =
+        RustUi.page(21, intArrayOf(trigger.ordinal, loaded, HistoryQuery.DEFAULT_PAGE_SIZE, firstVisible))
 
-    fun computeFetchLimit(trigger: HistoryLoadTrigger, loadedEntryCount: Int): Int {
-        return when (trigger) {
-            HistoryLoadTrigger.INITIAL,
-            HistoryLoadTrigger.FILTER_CHANGE,
-            HistoryLoadTrigger.MANUAL_REFRESH,
-            -> HistoryQuery.DEFAULT_PAGE_SIZE
+    fun shouldShowPullSpinner(trigger: HistoryLoadTrigger) = plan(trigger, 0, 0)[1] != 0
 
-            HistoryLoadTrigger.REPOSITORY_CHANGE -> loadedEntryCount.coerceAtLeast(HistoryQuery.DEFAULT_PAGE_SIZE)
-        }
-    }
+    fun computeFetchLimit(trigger: HistoryLoadTrigger, loadedEntryCount: Int) = plan(trigger, loadedEntryCount, 0)[0]
 
     /**
      * Drops a stale device filter once every record for that peer has been deleted or cleared so

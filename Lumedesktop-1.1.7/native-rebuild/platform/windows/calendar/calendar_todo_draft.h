@@ -21,6 +21,5 @@ class CalendarTodoDraft final {
     std::optional<todo::Schedule> previous_;
     bool reminderChanged_ = false;
     std::optional<todo::Recurrence> originalRecurrence_;
-    std::optional<todo::Millis> Resolve(const todo::LocalDateTime &, bool start) const;
 };
 }

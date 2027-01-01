@@ -1,92 +1,8 @@
 import { t } from "./localization.js";
 
-export const modules = [
-  {
-    id: "taskbar",
-    title: "任务栏美化",
-    description: "任务栏透明",
-    toggle: true,
-  },
-  {
-    id: "icons",
-    title: "图标隐藏",
-    description: "双击桌面隐藏图标",
-    toggle: true,
-  },
-  {
-    id: "minimize",
-    title: "macOS 最小化动画",
-    description: "窗口流畅缩小",
-    toggle: true,
-    hidden: true, // Temporarily keep the feature and preferences, but omit its entry.
-  },
-  {
-    id: "dock",
-    title: "Dock栏美化",
-    description: "启动台与常用应用",
-    toggle: true,
-  },
-  {
-    id: "dynamicIsland",
-    title: "灵动岛",
-    description: "音乐播放信息与控制",
-    toggle: true,
-  },
-  {
-    id: "radial",
-    title: "轮盘菜单",
-    description: "快速使用截图等桌面工具",
-    toggle: true,
-    hidden: true, // Temporarily keep the feature and preferences, but omit its entry.
-  },
-  {
-    id: "widgets",
-    title: "桌面组件",
-    description: "时间、日历、天气、黄历、性能、音乐与音频频谱",
-  },
-  {
-    id: "organizer",
-    title: "图标收纳",
-    description: "按分类新建独立窗口，收纳快捷方式、文件和文件夹",
-    toggle: true,
-  },
-  {
-    id: "middleClose",
-    title: "中键关闭窗口",
-    description: "中键点击任务栏或 Dock 图标，关闭对应窗口",
-    toggle: true,
-  },
-  {
-    id: "mifi",
-    title: "WiFi 小窗",
-    description: "网络类型、频段、温度和最近三条短信",
-    toggle: true,
-  },
-  {
-    id: "systemGlass",
-    title: "系统玻璃",
-    description: "ZenDesktop 玻璃效果，独立控制资源管理器、开始、搜索、设置、通知和快速设置",
-    toggle: true,
-  },
-  {
-    id: "link",
-    title: "互联",
-    description: "安卓文件互传、共享剪贴板、进度与 Codex 提醒",
-    toggle: true,
-  },
-  {
-    id: "bongoCat",
-    title: "BongoCat 桌宠",
-    description: "在桌面显示互动小猫",
-    toggle: true,
-  },
-  {
-    id: "clipboard",
-    title: "剪贴板",
-    description: "长按 Ctrl+V，滚动滚轮或按 V 选择历史文本",
-    toggle: true,
-  },
-];
+import home from "./home-model.js";
+
+export const modules = home.catalogOrder.map(id => home.modules.find(item => item.id === id));
 export const widgets = [
   {
     id: "clock",
@@ -133,20 +49,7 @@ export const widgets = [
 ];
 
 const englishItems = {
-  bongoCat: ["BongoCat desktop pet", "Show an interactive cat on your desktop."],
-  clipboard: ["Clipboard", "Hold Ctrl+V, then scroll or press V to select a recent clip."],
-  link: ["Link", "Android file transfer, shared clipboard, progress and Codex alerts."],
-  systemGlass: ["System glass", "ZenDesktop effects for Explorer, Start, Search, Settings, notifications and Quick Settings."],
-  middleClose: ["Middle-click to close", "Middle-click a taskbar or Dock icon to close its window."],
-  mifi: ["WiFi mini window", "Shows the network type, band, temperature and three most recent text messages."],
   todayTodo:["Today’s tasks","Manage today’s tasks on your desktop: complete, edit or delete them."],
-  taskbar: ["Taskbar appearance", "Transparent taskbar"],
-  icons: ["Icon hiding", "Double-click the desktop to hide icons"],
-  minimize: ["macOS minimize animation", "Smooth window minimizing"],
-  dock: ["Dock", "Launchpad and favourite apps"],
-  dynamicIsland: ["Dynamic Island", "Music playback information and controls"],
-  radial: ["Radial menu", "Quick access to screenshot and desktop tools"],
-  widgets: ["Desktop widgets", "Clock, calendar, weather, almanac, performance, music and audio spectrum"],
   notes: ["Notes", "Show a sticky note on your desktop; open it to write and manage Markdown notes."],
   clock: ["Clock", "Display the time on your desktop in three styles: Style 1, Style 2 and Style 3."],
   calendar: ["Calendar", "Display a monthly calendar on your desktop with today highlighted."],
@@ -158,13 +61,12 @@ const englishItems = {
   moments: ["Moments", "Put your own photos and videos on the desktop; several take turns."],
   countdown: ["Countdown", "Count down to a day or up from one: a holiday, a birthday, an anniversary."],
   spectrum: ["Audio spectrum", "Show a colourful audio spectrum of whatever your computer is playing."],
-  organizer: ["Icon organizer", "Group shortcuts, files and folders in separate desktop windows."],
 };
 
 // Translate only built-in catalog entries. Search and host/user records stay untouched.
 export function localizedItem(item) {
   const original = [...modules, ...widgets].find(entry => entry.id === item.id);
-  const english = englishItems[item.id];
+  const english = original?.english ?? englishItems[item.id];
   if (!original || !english || item.title !== original.title || item.description !== original.description) return item;
   return { ...item, title: t(item.title, english[0]), description: t(item.description, english[1]) };
 }

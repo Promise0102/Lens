@@ -1,0 +1,19 @@
+[package]
+name = "lumalink-android"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license-file = "../../WindSend-Android/LICENSE"
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+hmac = "0.13"
+jni = { version = "0.21.1", default-features = false }
+regex = { version = "1", default-features = false, features = ["std", "unicode-gencat", "unicode-perl"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+zeroize = "1"

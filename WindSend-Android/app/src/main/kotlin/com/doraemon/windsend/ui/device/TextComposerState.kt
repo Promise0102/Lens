@@ -24,7 +24,9 @@ internal class TextComposerState(
     private val deviceId: String,
     private val drafts: ComposerDrafts,
 ) {
-    private val draft: ComposerDraft? get() = drafts[deviceId]
+    private var bound: ComposerDraft? = null
+    private val draft get() = bound?.takeIf { drafts[deviceId] === it }
+    fun owns(editor: ComposerDraft) = editor === draft
 
     var characterCount by mutableIntStateOf(0)
         private set
@@ -38,11 +40,14 @@ internal class TextComposerState(
 
     fun attach(editor: ComposerDraft) {
         drafts.attach(deviceId, editor)
+        bound = editor
         characterCount = editor.content.length
     }
 
-    fun detach() {
-        drafts.detach(deviceId)
+    fun detach(editor: ComposerDraft? = bound) {
+        if (bound !== editor) return
+        drafts.detach(deviceId, editor)
+        bound = null
         characterCount = 0
     }
 

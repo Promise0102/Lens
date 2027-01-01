@@ -1,81 +1,46 @@
 #include "apps/shell/control_center_appearance.h"
+#include "core/application_settings/bridge.h"
 #include "platform/windows/control_center/control_center_window.h"
 #include "platform/windows/local_settings_file_store.h"
-#include "vendor/nlohmann/json.hpp"
 #include <filesystem>
 
 namespace lume::shell {
 namespace {
-using Json = nlohmann::json;
-using Center = platform::windows::ControlCenterWindow;
-using Material = Center::Material;
-std::optional<Material> CustomMaterial(std::string_view key) {
-    if (key == "liquid-glass") return Material::Liquid;
-    if (key == "frosted-glass") return Material::Frosted;
-    if (key == "acrylic") return Material::Acrylic;
-    if (key == "none") return Material::None;
-    return std::nullopt;
-}
-bool ValidChoice(std::string_view key) {
-    return key == "follow" || CustomMaterial(key).has_value();
-}
-bool VersionOne(const Json& data) {
-    return data.is_object() && data.contains("version") && data["version"].is_number_integer() &&
-           data["version"] == 1;
+using namespace application_settings::bridge;
+using widget::bridge::Files;
+using Center=platform::windows::ControlCenterWindow;
+extern "C" {
+void lens_center_appearance_load(CenterChoice*,const Files*,Str);
+void lens_center_appearance_state(const CenterChoice*,Writer);
+int lens_center_appearance_change(CenterChoice*,const Files*,Str,Wide);
 }
 }
 
 ControlCenterAppearance::ControlCenterAppearance(const std::string& dockPreferencesPath) {
     if (!dockPreferencesPath.empty()) {
-        path_ = (std::filesystem::u8path(dockPreferencesPath).parent_path() /
-                 L"control-center-appearance.json").u8string();
-        platform::windows::LocalSettingsFileStore files;
-        std::string text;
-        if (files.ReadBounded(path_,4096,text)) {
-            const auto data = Json::parse(text,nullptr,false);
-            if (VersionOne(data) && data.contains("material") && data["material"].is_string()) {
-                const auto& value = data["material"].get_ref<const std::string&>();
-                if (ValidChoice(value)) material_ = value;
-            }
-        }
+        path_=(std::filesystem::u8path(dockPreferencesPath).parent_path()/L"control-center-appearance.json").u8string();
     }
+    platform::windows::LocalSettingsFileStore files;
+    const auto port=widget::bridge::Port(files);
+    lens_center_appearance_load(&choice_,&port,Text(path_));
     Apply();
 }
-
 void ControlCenterAppearance::Apply() const {
-    Center::SetMaterialOverride(CustomMaterial(material_));
+    std::optional<Center::Material> material;
+    if (choice_.id>=0) material=static_cast<Center::Material>(choice_.id);
+    Center::SetMaterialOverride(material);
 }
-
-bool ControlCenterAppearance::Save(const std::string& value) const {
-    if (path_.empty()) return false;
-    platform::windows::LocalSettingsFileStore files;
-    const std::string temporary = path_ + ".tmp";
-    const Json data{{"version",1},{"material",value}};
-    if (files.Write(temporary,data.dump()) && files.Rename(temporary,path_)) return true;
-    files.Remove(temporary);
-    return false;
-}
-
 std::wstring ControlCenterAppearance::State() const {
-    const auto data = Json{{"version",1},{"type","controlCenter-state"},{"material",material_},
-                           {"error",saveFailed_ ? "save" : ""}}.dump();
-    return std::wstring(data.begin(),data.end());
+    std::wstring text;
+    lens_center_appearance_state(&choice_,To(&text));
+    return text;
 }
-
 std::optional<std::wstring> ControlCenterAppearance::HandleMessage(std::wstring_view message) {
-    if (message.size()>512 || message.find(L"\"controlCenter\"")==std::wstring_view::npos) return {};
-    const auto data=Json::parse(message.begin(),message.end(),nullptr,false);
-    if (!VersionOne(data) || data.size()!=3 || !data.contains("scope") || data["scope"]!="controlCenter" ||
-        !data.contains("action") || !data["action"].is_string()) return {};
-    const auto& action = data["action"].get_ref<const std::string&>();
-    if (action=="snapshot") return State();
-    if (!ValidChoice(action)) return {};
-    saveFailed_ = !Save(action);
-    if (!saveFailed_) {
-        material_ = action;
-        Apply();
-    }
+    platform::windows::LocalSettingsFileStore files;
+    const auto port=widget::bridge::Port(files);
+    const int result=lens_center_appearance_change(&choice_,&port,Text(path_),Borrow(message));
+    if (!result) return {};
+    if (result==2) Apply();
     return State();
 }
 }
-

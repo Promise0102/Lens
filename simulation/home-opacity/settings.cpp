@@ -1,4 +1,5 @@
 #include "apps/shell/home_backdrop_session.h"
+#include "apps/shell/desktop_ffi.h"
 #include "vendor/nlohmann/json.hpp"
 #include <windows.h>
 #include <filesystem>
@@ -7,6 +8,8 @@
 #include <stdexcept>
 
 using lume::shell::HomeBackdropSession;
+// A settings fixture must never launch the desktop or access its singleton.
+extern "C" LensOwnedDesktop lens_native_create_desktop(HINSTANCE,LensStartup) noexcept { std::abort(); }
 using Json=nlohmann::json;
 namespace fs=std::filesystem;
 namespace {

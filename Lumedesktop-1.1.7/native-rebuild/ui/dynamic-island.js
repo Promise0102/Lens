@@ -6,7 +6,7 @@ import {expandedWidgetPicker,syncExpandedWidgetPicker,validExpandedLayout,expand
 import {todoBoardMarkup} from './todo-board.js';
 import {islandNotificationsPage,syncIslandNotifications} from './island-notifications.js';
 import {islandToolsPage} from './island-tools.js';
-import {islandTime,syncIslandTime} from './island-time.js';
+import {islandTime,syncIslandTime,timeControls,timeKeyCount,validTimeChoices} from './island-time.js';
 import {islandStyles,syncIslandStyles} from './island-styles.js';
 
 // Focus remains hidden; music, the calendar, to-dos, clock, performance and countdown
@@ -21,10 +21,6 @@ const releasedLayout=code=>{
 const releaseState=state=>({...state,dynamicIsland:{...state.dynamicIsland,
   expandedLayout:releasedLayout(state.dynamicIsland.expandedLayout)}});
 
-const timeKeys=['compactFace','compactTimeFont'];
-const timeKeyCount=m=>timeKeys.filter(key=>Object.hasOwn(m,key)).length+Number(Object.hasOwn(m,'compactTimeEnabled'));
-const validTimeChoices=m=>(!Object.hasOwn(m,'compactTimeEnabled')||typeof m.compactTimeEnabled==='boolean')&&
-  timeKeys.every(key=>!Object.hasOwn(m,key)||(Number.isInteger(m[key])&&m[key]>=0&&m[key]<=6));
 export function validIslandState(m) {
   const keys=['version','type','enabled','running','locked','expanded','focusing','finished','remaining',
     'hideFullscreen','topmost','hover','autoHide','size','material','loadStatus','error','result','saved'];
@@ -253,7 +249,8 @@ export function syncIslandControls(root,state) {
     syncSettingsControlBusy(control,inactive);
     control.toggleAttribute('data-island-pending',state.dynamicIslandStatus==='saving'&&inactive);
   };
-  syncIslandTime(root,p,button=>syncBusy(button,disabled||p.compactTimeEnabled===false));
+  const time=timeControls(p,disabled);
+  syncIslandTime(root,p,button=>syncBusy(button,time.choicesDisabled));
   const home=root.querySelector('[data-island-home]');
   if(home) {
     const summary=home.querySelector('[data-island-component-summary]');
@@ -292,7 +289,7 @@ export function syncIslandControls(root,state) {
     syncExpandedWidgetPicker(home,state);
   }
   const behavior=behaviorToggles();
-  for(const [action,value] of [['toggle',p.enabled],['compactTimeEnabled',p.compactTimeEnabled??true],...behavior.map(([key])=>[key,p[key]])]) {
+  for(const [action,value] of [['toggle',p.enabled],['compactTimeEnabled',time.enabled],...behavior.map(([key])=>[key,p[key]])]) {
     root.querySelectorAll(`[data-action="dynamicIsland-${action}"]`).forEach(button=>{
       button.classList.toggle('checked',value);button.setAttribute('aria-checked',String(value));
       syncBusy(button);

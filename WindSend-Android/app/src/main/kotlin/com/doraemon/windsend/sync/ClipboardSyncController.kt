@@ -21,6 +21,7 @@ import com.doraemon.windsend.protocol.sync.SyncProtocolConstants
 import com.doraemon.windsend.protocol.sync.SyncQueueEnqueueResult
 import com.doraemon.windsend.protocol.sync.TextBundle
 import com.doraemon.windsend.protocol.transfer.ConnectionMode
+import com.doraemon.windsend.runtime.RustRuntime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -40,7 +41,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
-import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Coordinates one live continuous clipboard sync session for a single paired device.
@@ -66,9 +67,10 @@ internal class ClipboardSyncController(
     private val nowEpochMs: () -> Long = System::currentTimeMillis,
     private val page: ClipboardSyncPage = ClipboardSyncPage(),
 ) {
-    private enum class OnFocus { PRIME, CATCH_UP, READY }
+    private val onFocus = AtomicInteger(PRIME)
 
-    private val onFocus = AtomicReference(OnFocus.PRIME)
+    private fun focusEvent(event: Int): Int = onFocus.getAndUpdate { RustRuntime.focus(it, event) }
+
     private val controllerScope = CoroutineScope(SupervisorJob(parentScope.coroutineContext[Job]) + Dispatchers.Default)
     private val lifecycleMutex = Mutex()
     private val captureMutex = Mutex()
@@ -108,7 +110,7 @@ internal class ClipboardSyncController(
                 ensureForegroundSessionLocked()
                 // Only subscribe to Android's public clipboard events. Android may
                 // withhold these outside a focused window. No synthetic focus.
-                if (onFocus.get() != OnFocus.PRIME) attachForegroundWatcherLocked()
+                if (onFocus.get() != PRIME) attachForegroundWatcherLocked()
             }
         }
         return true
@@ -161,12 +163,16 @@ internal class ClipboardSyncController(
     }
 
     private fun requestCatchUp() {
-        onFocus.compareAndSet(OnFocus.READY, OnFocus.CATCH_UP)
+        focusEvent(LOST_FOCUS)
     }
 
-    private fun hasReadAccess(current: SyncClipboardVisit): Boolean =
-        page.clipboardAccess === current && !disposed.get() && !isPausedByUser &&
-            ((isScreenForeground && isWindowFocused) || (_background.value && unlocked()))
+    private fun hasReadAccess(current: SyncClipboardVisit): Boolean {
+        val background = _background.value
+        return DropProtocol.clipboardAccess(
+            page.clipboardAccess === current, disposed.get(), isPausedByUser,
+            isScreenForeground, isWindowFocused, background, background && unlocked(),
+        )
+    }
 
     private fun reconcileForeground() {
         if (isPausedByUser || disposed.get() || !isScreenForeground) return
@@ -177,38 +183,39 @@ internal class ClipboardSyncController(
                 ensureForegroundSessionLocked()
                 // Android can deliver ON_RESUME before clipboard reads are available.
                 if (!hasReadAccess(current)) return@launch
-                if (onFocus.get() == OnFocus.PRIME) {
+                if (onFocus.get() == PRIME) {
                     val primed = current.whileActive {
                         captureMutex.withLock { localAdapter.primeBaseline(effectiveMaxImageBytes()) }
                     } ?: return@launch
                     if (!hasReadAccess(current)) return@launch
-                    if (primed) onFocus.set(OnFocus.READY)
+                    if (primed) focusEvent(PRIMED)
                 }
                 attachForegroundWatcherLocked()
                 if (!hasReadAccess(current)) return@launch
-                onFocus.compareAndSet(OnFocus.CATCH_UP, OnFocus.READY)
+                focusEvent(CONSUME) == CATCH_UP
             }
             if (catchUp) runLocalClipboardCapture(current, ClipboardObservationSource.FOREGROUND_CATCH_UP)
         }
     }
 
     private suspend fun ensureForegroundSessionLocked() {
-        val current = activeSession
-        val currentState = current?.state?.value
-        if (current == null) {
-            appendStatusNotice(SyncStatusNoticeKind.SESSION_OPENED)
-            spawnSessionLocked()
-        } else if (currentState != null &&
-            currentState.status == ClipboardSyncStatus.CLOSED &&
-            currentState.closeCode?.allowsFreshSessionRecovery == true
-        ) {
-            appendStatusNotice(
-                kind = SyncStatusNoticeKind.SESSION_EXPIRED_RECOVERING,
-                closeCode = currentState.closeCode,
-            )
-            spawnSessionLocked()
+        val state = activeSession?.state?.value
+        when (sessionAction(state, manual = false)) {
+            1 -> {
+                appendStatusNotice(SyncStatusNoticeKind.SESSION_OPENED)
+                spawnSessionLocked()
+            }
+            2 -> {
+                appendStatusNotice(SyncStatusNoticeKind.SESSION_EXPIRED_RECOVERING, closeCode = state?.closeCode)
+                spawnSessionLocked()
+            }
         }
     }
+
+    private fun sessionAction(state: ClipboardSyncSessionState?, manual: Boolean) = RustRuntime.session(
+        state != null, state?.status == ClipboardSyncStatus.CLOSED,
+        state?.closeCode?.allowsFreshSessionRecovery == true, manual,
+    )
 
     fun toggleRunning(shouldRun: Boolean) {
         if (disposed.get()) return
@@ -227,7 +234,7 @@ internal class ClipboardSyncController(
         controllerScope.launch(start = CoroutineStart.UNDISPATCHED) {
             lifecycleMutex.withLock {
                 if (disposed.get()) return@withLock
-                onFocus.set(OnFocus.PRIME)
+                focusEvent(RESET)
                 if (shouldRun) {
                     if (isPausedByUser) return@withLock
                     appendStatusNotice(SyncStatusNoticeKind.SESSION_RESUMED)
@@ -254,12 +261,12 @@ internal class ClipboardSyncController(
         controllerScope.launch {
             lifecycleMutex.withLock {
                 if (disposed.get() || isPausedByUser || activeSession !== session) return@withLock
-                if (session == null || session.state.value.status == ClipboardSyncStatus.CLOSED) {
+                if (sessionAction(session?.state?.value, manual = true) != 3) {
                     appendStatusNotice(SyncStatusNoticeKind.SESSION_RESUMED)
                     spawnSessionLocked()
                     if (isScreenForeground) reconcileForeground()
                 } else {
-                    session.reconnectNow()
+                    checkNotNull(session).reconnectNow()
                 }
             }
         }
@@ -408,7 +415,7 @@ internal class ClipboardSyncController(
             localAdapter.observeForegroundChanges {
                 val current = page.clipboardAccess ?: return@observeForegroundChanges
                 if (!hasReadAccess(current)) return@observeForegroundChanges
-                if (onFocus.get() == OnFocus.PRIME) {
+                if (onFocus.get() == PRIME) {
                     reconcileForeground()
                 } else {
                     controllerScope.launch {
@@ -434,7 +441,8 @@ internal class ClipboardSyncController(
     ): LocalClipboardCapture? {
         if (!hasReadAccess(current)) return null
         val captured = current.whileActive { localAdapter.captureLocalChange(source, effectiveMaxImageBytes()) }
-        return captured.takeIf { page.clipboardAccess === current && !isPausedByUser && !disposed.get() }
+        // A provider read can outlive focus, an unlock or a page change.
+        return captured.takeIf { hasReadAccess(current) }
     }
 
     private suspend fun runLocalClipboardCapture(current: SyncClipboardVisit, source: ClipboardObservationSource) {
@@ -502,7 +510,7 @@ internal class ClipboardSyncController(
                         eventId = entry.eventId,
                     ),
                 )
-                if (!_background.value) historyRecorder.recordOutgoing(currentDevice, payload)
+                if (recordPolicy() and HISTORY != 0) historyRecorder.recordOutgoing(currentDevice, payload)
             }
 
             is SyncQueueEnqueueResult.Rejected -> {
@@ -516,18 +524,24 @@ internal class ClipboardSyncController(
         return result
     }
 
-    private fun canSync(session: ClipboardSyncSession): Boolean =
-        !disposed.get() && !isPausedByUser && activeSession === session
+    private fun canSync(session: ClipboardSyncSession, visit: Boolean = true): Boolean {
+        val background = _background.value
+        return RustRuntime.access(
+            activeSession === session, disposed.get(), isPausedByUser, background, background && unlocked(), visit,
+        )
+    }
+
+    private fun recordPolicy(): Int =
+        RustRuntime.record(_background.value, isScreenForeground, failed = false, skipped = false, image = false)
 
     private suspend fun handleInboundEvent(event: InboundSyncEvent) {
         // Closing joins the old reader before installing its successor.
         val session = activeSession ?: return
         if (!canSync(session)) return
-        if (_background.value && !unlocked()) return
         val access = page.clipboardAccess
         val outcome = access?.whileActive {
             localAdapter.applyRemotePayload(event.payload, event.negotiatedHtmlMode) {
-                access === page.clipboardAccess && canSync(session) && (!_background.value || unlocked())
+                canSync(session, visit = access === page.clipboardAccess)
             }
         } ?: RemoteClipboardApplyOutcome.Skipped
         if (!canSync(session)) return
@@ -555,30 +569,22 @@ internal class ClipboardSyncController(
                 eventId = event.eventId,
             ),
         )
-        if (!_background.value) historyRecorder.recordIncoming(currentDevice, event, outcome)
+        if (recordPolicy() and HISTORY != 0) {
+            historyRecorder.recordIncoming(currentDevice, event, outcome)
+        }
     }
 
     private fun applySessionState(next: ClipboardSyncSessionState) {
         val prevStatus = lastObservedSessionStatus
         lastObservedSessionStatus = next.status
 
-        val uiPhase = if (isPausedByUser) {
-            ClipboardSyncUiPhase.PAUSED
-        } else {
-            when (next.status) {
-                ClipboardSyncStatus.CONNECTING -> ClipboardSyncUiPhase.CONNECTING
-                ClipboardSyncStatus.SUBSCRIBING -> ClipboardSyncUiPhase.SUBSCRIBING
-                ClipboardSyncStatus.ACTIVE -> ClipboardSyncUiPhase.ACTIVE
-                ClipboardSyncStatus.RECONNECTING -> ClipboardSyncUiPhase.RECONNECTING
-                ClipboardSyncStatus.CLOSING -> ClipboardSyncUiPhase.CLOSING
-                ClipboardSyncStatus.CLOSED -> ClipboardSyncUiPhase.CLOSED
-            }
-        }
-
+        val (phase, notice) = RustRuntime.syncTransition(
+            prevStatus?.ordinal ?: -1, next.status.ordinal, isPausedByUser, next.transportMode == ConnectionMode.RELAY,
+        )
         _uiState.update { state ->
             state.copy(
                 sessionId = next.sessionId,
-                phase = uiPhase,
+                phase = ClipboardSyncUiPhase.entries[phase],
                 transportMode = next.transportMode,
                 outboundAckUpTo = next.outboundAckUpTo,
                 inboundAckUpTo = next.inboundAckUpTo,
@@ -591,50 +597,27 @@ internal class ClipboardSyncController(
             )
         }
 
-        if (prevStatus != next.status && !isPausedByUser) {
-            when (next.status) {
-                ClipboardSyncStatus.ACTIVE -> {
-                    val notice = if (next.transportMode == ConnectionMode.RELAY) {
-                        SyncStatusNoticeKind.SESSION_ACTIVE_RELAY
-                    } else {
-                        SyncStatusNoticeKind.SESSION_ACTIVE_DIRECT
-                    }
-                    appendStatusNotice(notice)
-                }
-
-                ClipboardSyncStatus.RECONNECTING -> {
-                    appendStatusNotice(
-                        kind = SyncStatusNoticeKind.SESSION_RECONNECTING,
-                        closeCode = next.closeCode,
-                        errorKind = next.lastErrorKind,
-                        diagnosticOpId = next.lastDiagnosticOpId,
-                    )
-                }
-
-                ClipboardSyncStatus.CLOSED -> {
-                    appendStatusNotice(
-                        kind = SyncStatusNoticeKind.SESSION_CLOSED,
-                        closeCode = next.closeCode,
-                        errorKind = next.lastErrorKind,
-                        detail = next.lastErrorMessage,
-                        diagnosticOpId = next.lastDiagnosticOpId,
-                    )
-                    diagnostics.record(
-                        level = DiagnosticLevel.INFO,
-                        stage = DiagnosticStage.CLIPBOARD,
-                        event = "sync.ui.session_closed",
-                        opId = next.lastDiagnosticOpId,
-                        sessionId = next.sessionId,
-                        deviceId = currentDevice.id,
-                        errorKind = next.lastErrorKind,
-                    )
-                }
-
-                ClipboardSyncStatus.CONNECTING,
-                ClipboardSyncStatus.SUBSCRIBING,
-                ClipboardSyncStatus.CLOSING,
-                -> Unit
+        val kind = SyncStatusNoticeKind.entries.getOrNull(notice) ?: return
+        when (kind) {
+            SyncStatusNoticeKind.SESSION_RECONNECTING -> appendStatusNotice(
+                kind, next.closeCode, next.lastErrorKind, diagnosticOpId = next.lastDiagnosticOpId,
+            )
+            SyncStatusNoticeKind.SESSION_CLOSED -> {
+                appendStatusNotice(
+                    kind, next.closeCode, next.lastErrorKind, detail = next.lastErrorMessage,
+                    diagnosticOpId = next.lastDiagnosticOpId,
+                )
+                diagnostics.record(
+                    level = DiagnosticLevel.INFO,
+                    stage = DiagnosticStage.CLIPBOARD,
+                    event = "sync.ui.session_closed",
+                    opId = next.lastDiagnosticOpId,
+                    sessionId = next.sessionId,
+                    deviceId = currentDevice.id,
+                    errorKind = next.lastErrorKind,
+                )
             }
+            else -> appendStatusNotice(kind)
         }
     }
 
@@ -661,12 +644,23 @@ internal class ClipboardSyncController(
     }
 
     private fun appendTimelineItem(item: ClipboardSyncTimelineItem) {
-        if (_background.value && !isScreenForeground) return
+        if (recordPolicy() and TIMELINE == 0) return
         _uiState.update { state ->
             state.copy(
                 timeline = ClipboardSyncTimelinePolicy.appendBounded(state.timeline, item),
             )
         }
+    }
+
+    private companion object {
+        const val PRIME = 0
+        const val CATCH_UP = 2
+        const val RESET = 0
+        const val PRIMED = 1
+        const val LOST_FOCUS = 2
+        const val CONSUME = 3
+        const val TIMELINE = 1
+        const val HISTORY = 2
     }
 
     private fun effectiveMaxImageBytes(): Int {

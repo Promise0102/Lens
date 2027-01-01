@@ -3,7 +3,8 @@
 #include "platform/windows/moments/moments_player.h"
 #include "platform/windows/widget_ui/LumeWidgetMenu.h"
 #include "platform/windows/widget_ui/widget_corner.h"
-#include "vendor/nlohmann/json.hpp"
+#include "core/widget/widget_bridge.h"
+#include "platform/windows/widget_ui/widget_paint.h"
 #include <shellapi.h>
 #include <shobjidl.h>
 #include <windowsx.h>
@@ -15,74 +16,40 @@ namespace lume::shell {
 using namespace platform::windows;
 namespace {
 constexpr UINT_PTR kTick=0x7103;
-// 样式一 is the 400x190 strip by default, 样式二 the 190x190 square by default. Either can be
-// resized afterwards; the picture always fills the window.
+using widget_paint::Wide;
+using widget_paint::Borrow;
+using widget::bridge::Files;
+using widget::bridge::Text;
+using widget::bridge::Str;
+using Paths=std::vector<std::wstring>;
 constexpr int kStyles=2;
-constexpr bool IsSquare(int style){return style==2;}
-constexpr int kDefaultInterval=8,kShortestInterval=3,kLongestInterval=600;
-struct Stored {
-    std::vector<std::wstring> items;
-    int style=1;
-    int interval=kDefaultInterval;  // Seconds a photo stays when there are several.
-    bool shuffle=false;
+struct List {
+    Paths* ctx;
+    bool (*push)(Paths*,Wide);
+    bool (*same)(Wide,Wide);
 };
-std::string Utf8(const std::wstring& text){
-    if(text.empty())return {};
-    const int size=WideCharToMultiByte(CP_UTF8,0,text.data(),static_cast<int>(text.size()),nullptr,0,nullptr,nullptr);
-    std::string out(static_cast<std::size_t>(std::max(0,size)),'\0');
-    if(size>0)WideCharToMultiByte(CP_UTF8,0,text.data(),static_cast<int>(text.size()),out.data(),size,nullptr,nullptr);
-    return out;
+List Output(Paths& items){
+    return {&items,[](Paths* out,Wide v) noexcept {
+        try{out->emplace_back(v.ptr,v.size);return true;}catch(...){return false;}
+    },[](Wide a,Wide b) noexcept {
+        return CompareStringOrdinal(a.ptr,static_cast<int>(a.size),b.ptr,static_cast<int>(b.size),TRUE)==CSTR_EQUAL;
+    }};
 }
-std::wstring Wide(const std::string& text){
-    if(text.empty())return {};
-    const int size=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,text.data(),static_cast<int>(text.size()),nullptr,0);
-    std::wstring out(static_cast<std::size_t>(std::max(0,size)),L'\0');
-    if(size>0)MultiByteToWideChar(CP_UTF8,0,text.data(),static_cast<int>(text.size()),out.data(),size);
-    return out;
-}
-bool SamePath(const std::wstring& a,const std::wstring& b){
-    return CompareStringOrdinal(a.c_str(),static_cast<int>(a.size()),b.c_str(),static_cast<int>(b.size()),TRUE)==CSTR_EQUAL;
-}
-Stored Load(settings::IFileStore& files,const std::string& path){
-    Stored stored;std::string text;
-    if(path.empty()||!files.ReadBounded(path,256*1024,text))return stored;
-    const auto json=nlohmann::json::parse(text,nullptr,false);
-    if(!json.is_object())return stored;
-    const auto number=[&](const char* key,int low,int high,int& out){
-        const auto found=json.find(key);
-        if(found!=json.end()&&found->is_number_integer()&&*found>=low&&*found<=high)out=found->get<int>();
-    };
-    number("style",1,kStyles,stored.style);number("interval",kShortestInterval,kLongestInterval,stored.interval);
-    if(const auto found=json.find("shuffle");found!=json.end()&&found->is_boolean())stored.shuffle=found->get<bool>();
-    if(const auto found=json.find("items");found!=json.end()&&found->is_array())for(const auto& item:*found){
-        if(!item.is_string()||stored.items.size()>=MomentsSession::Limit)continue;
-        auto file=Wide(item.get<std::string>());
-        if(!file.empty()&&file.size()<32768&&MomentsSupported(file))stored.items.push_back(std::move(file));
-    }
-    return stored;
-}
-bool Save(settings::IFileStore& files,const std::string& path,const Stored& stored){
-    if(path.empty())return true;
-    auto items=nlohmann::json::array();
-    for(const auto& item:stored.items)items.push_back(Utf8(item));
-    const nlohmann::json json{{"version",1},{"style",stored.style},{"interval",stored.interval},{"shuffle",stored.shuffle},{"items",std::move(items)}};
-    const auto pending=path+".tmp";
-    if(files.Write(pending,json.dump())&&files.Rename(pending,path))return true;
-    files.Remove(pending);return false;
-}
-// A JSON string literal of UTF-16 text.
-std::wstring Quoted(const std::wstring& text){
-    std::wstring out=L"\"";
-    for(const wchar_t ch:text){
-        if(ch==L'"'||ch==L'\\'){out+=L'\\';out+=ch;}
-        else if(ch<0x20){wchar_t code[8]{};swprintf_s(code,L"\\u%04x",static_cast<unsigned>(ch));out+=code;}
-        else out+=ch;
-    }
-    return out+L"\"";
-}
-std::wstring FileName(const std::wstring& path){
-    const auto slash=path.find_last_of(L"\\/");
-    return slash==std::wstring::npos?path:path.substr(slash+1);
+struct Size {unsigned width,height;float radius;};
+struct Image {WidgetCanvas& canvas;std::shared_ptr<const WidgetBitmap> frame;};
+extern "C" {
+void* lens_moments_new(const Files*,Str,List);
+void lens_moments_free(void*);
+void lens_moments_extra(const void*,widget_paint::Writer);
+std::size_t lens_moments_index(const void*);
+int lens_moments_style(const void*);
+int lens_moments_edit(void*,const Files*,Str,ui::PageCommand,const Wide*,std::size_t,List);
+bool lens_moments_tick(void*,unsigned,bool,unsigned,unsigned);
+void lens_moments_size(void*,float,float);
+void lens_moments_present(const void*,unsigned,float,Size*);
+void lens_moments_draw(void*,const widget_paint::Canvas*,bool,bool,Image*,void(*)(Image*,const WidgetRect*));
+bool lens_moments_hit(const void*,float,float);
+unsigned lens_moments_event(void*,unsigned,float,float);
 }
 // The system's file chooser, for several photos and videos at once.
 std::vector<std::wstring> ChooseFiles(HWND owner){
@@ -133,28 +100,29 @@ struct MomentsSession::Impl{
             if(hwnd&&!pending.exchange(true)&&!PostMessageW(hwnd,NativeWidgetWindow::UpdateMessage,0,0))pending=false;
         }),
         shell(instance,std::move(path),std::move(notify),std::move(settings),files,Ports()),
-        filePath(shell.Path().empty()?std::string{}:shell.Path()+".media"),stored(Load(shell.Files(),filePath)),
+        filePath(shell.Path().empty()?std::string{}:shell.Path()+".media"),
+        filesPort(widget::bridge::Port(shell.Files())),
+        model(lens_moments_new(&filesPort,Text(filePath),Output(items)),lens_moments_free),
         random(static_cast<unsigned>(GetTickCount64())),cover(CoverPath()){}
+    int Style()const{return lens_moments_style(model.get());}
+    std::size_t Current()const{return lens_moments_index(model.get());}
+    bool Add(const Paths& paths){return Edit(ui::PageCommand::MomentsAdd,paths)>0;}
     WidgetShellPorts Ports(){
         WidgetShellPorts ports;
         ports.type="moments";ports.windowTitle=L"Lens 时光";
-        ports.enable=ui::PageCommand::MomentsEnable;ports.disable=ui::PageCommand::MomentsDisable;
-        ports.liquid=ui::PageCommand::MomentsLiquidGlass;ports.frosted=ui::PageCommand::MomentsFrostedGlass;ports.none=ui::PageCommand::MomentsMaterialNone;ports.acrylic=ui::PageCommand::MomentsAcrylic;
-        ports.reset=ui::PageCommand::MomentsReset;
-        ports.scaleFirst=ui::PageCommand::MomentsScaleFirst;ports.scaleLast=ui::PageCommand::MomentsScaleLast;
-        ports.defaultWidth=[this]{return IsSquare(stored.style)?WidgetShell::Square:400;};
         ports.dropFiles=true;
         ports.draw=[this](WidgetCanvas& canvas,float w,float h){Draw(canvas,w,h);};
         ports.menu=[this](HWND owner,POINT point,const widget::Preferences& prefs,bool canCreate){
-            return LumeWidgetMenu::ShowPanel(owner,point,{},L"时光样式",kStyleNames,stored.style,prefs.frosted,prefs.locked,canCreate?L"新建时光":nullptr,prefs.transparent,true,prefs.acrylic);
+            return LumeWidgetMenu::ShowPanel(owner,point,{},L"时光样式",kStyleNames,Style(),prefs.frosted,prefs.locked,canCreate?L"新建时光":nullptr,prefs.transparent,true,prefs.acrylic);
         };
         ports.command=[this](UINT command){
             if(command>=LumeWidgetMenu::PanelStyleCommand&&command<LumeWidgetMenu::PanelStyleCommand+kStyles){
-                const bool ok=ApplyStyle(static_cast<int>(command-LumeWidgetMenu::PanelStyleCommand)+1);shell.Notify_(!ok);
+                const auto code=static_cast<int>(ui::PageCommand::MomentsStyleFirst)+static_cast<int>(command-LumeWidgetMenu::PanelStyleCommand);
+                shell.Notify_(Edit(static_cast<ui::PageCommand>(code))<=0);
             }
         };
-        ports.square=[this]{return IsSquare(stored.style);};
-        ports.interactiveAt=[this](float x,float y){return stored.items.empty()&&ButtonShown()&&OnAdd(x,y);};
+        ports.square=[this]{return Style()==2;};
+        ports.interactiveAt=[this](float x,float y){return lens_moments_hit(model.get(),x,y);};
         ports.event=[this](HWND hwnd,UINT message,WPARAM w,LPARAM l){return Event(hwnd,message,w,l);};
         ports.update=[this]{pending=false;shell.Paint();};
         ports.visible=[this](bool shown){visible=shown;if(shown)Present();else Rest();};
@@ -162,55 +130,29 @@ struct MomentsSession::Impl{
             const HWND hwnd=shell.Handle();
             target=on?hwnd:nullptr;
             if(hwnd){if(on)SetTimer(hwnd,kTick,1000,nullptr);else KillTimer(hwnd,kTick);}
-            if(on){elapsed=0;Present();}else Rest();
+            if(on){lens_moments_event(model.get(),0,0,0);Present();}else Rest();
         };
-        ports.extra=[this]{return Extra();};
-        ports.resetOwn=[this]{
-            auto next=stored;next.interval=kDefaultInterval;next.shuffle=false;
-            return Store(next);
-        };
+        ports.extra=[this]{std::wstring s;lens_moments_extra(model.get(),widget_paint::To(&s));return s;};
+        ports.resetOwn=[this]{return Edit(ui::PageCommand::MomentsReset)>0;};
         return ports;
     }
-    // The button of an empty widget, in the middle.
-    WidgetRect AddButton()const{return {(width-136)/2,(height-30)/2,136,30};}
-    bool OnAdd(float x,float y)const{
-        const auto r=AddButton();
-        return x>=r.x&&y>=r.y&&x<r.x+r.width&&y<r.y+r.height;
-    }
     void Draw(WidgetCanvas& canvas,float w,float h){
-        width=w;height=h;
-        Present();  // The size or the corner may have changed.
-        const auto frame=player.Frame();
-        if(frame)canvas.ImageFrame(frame,{0,0,w,h});
-        if(stored.items.empty()){
-            // Over the cover the button comes with the pointer; without a
-            // cover it is all there is.
-            covered=frame!=nullptr;
-            if(!ButtonShown())return;
-            const auto r=AddButton();
-            if(covered)canvas.Rounded(r,r.height/2,0x000000,pressed?.7f:hover?.6f:.48f);
-            else canvas.Rounded(r,r.height/2,0xffffff,pressed?.3f:hover?.22f:.14f);
-            canvas.Text(L"添加照片或视频",{r.x,r.y+6,r.width,r.height-12},12,0xffffff,.95f,true,WidgetTextAlign::Center);
-            return;
-        }
-        if(frame)return;
-        if(player.Failed())canvas.Text(L"无法显示这个文件",{8,(h-18)/2,w-16,18},12,0xffffff,.8f,false,WidgetTextAlign::Center);
+        lens_moments_size(model.get(),w,h);
+        Present();
+        Image image{canvas,player.Frame()};
+        const auto port=widget_paint::Port(canvas);
+        lens_moments_draw(model.get(),&port,image.frame!=nullptr,player.Failed(),&image,
+            [](Image* i,const WidgetRect* r) noexcept {
+                try{i->canvas.ImageFrame(i->frame,*r);}catch(...){}
+            });
     }
-    bool ButtonShown()const{return !covered||inside||pressed;}
-    // Nothing is decoded while the widget is closed or out of view.
-    void Rest(){player.Stop();requested={};}
-    // Asks the player for the file on show at the widget's size in pixels.
+    void Rest(){player.Stop();}
     void Present(){
         const HWND hwnd=shell.Handle();
-        if(!hwnd||!visible||(stored.items.empty()&&cover.empty())){Rest();return;}
-        if(index>=stored.items.size())index=0;
-        const float scale=static_cast<float>(std::max(48u,GetDpiForWindow(hwnd)))/96;
-        const float corner=std::min(widget_corner::Resolve(shell.GlassScope(),22.f),std::min(width,height)/2);
-        Wanted next{stored.items.empty()?cover:stored.items[index],static_cast<unsigned>(std::max(1L,std::lround(width*scale))),
-            static_cast<unsigned>(std::max(1L,std::lround(height*scale))),corner*scale};
-        if(next.path==requested.path&&next.width==requested.width&&next.height==requested.height&&next.radius==requested.radius)return;
-        requested=next;
-        player.Show(next.path,next.width,next.height,next.radius);
+        if(!hwnd||!visible||(items.empty()&&cover.empty())){Rest();return;}
+        Size size{};
+        lens_moments_present(model.get(),GetDpiForWindow(hwnd),widget_corner::Resolve(shell.GlassScope(),22.f),&size);
+        player.Show(items.empty()?cover:items[Current()],size.width,size.height,size.radius);
     }
     std::optional<LRESULT> Event(HWND hwnd,UINT message,WPARAM w,LPARAM l){
         if(message==WM_TIMER){if(w!=kTick)return {};Tick(1);return 0;}
@@ -229,135 +171,56 @@ struct MomentsSession::Impl{
             if(!shell.Busy()&&Add(paths))shell.Notify_();
             return 0;
         }
-        // An empty widget has one button; with pictures the whole of it is for dragging.
-        if(!stored.items.empty())return {};
         if(message!=WM_LBUTTONDOWN&&message!=WM_LBUTTONUP&&message!=WM_MOUSEMOVE&&message!=WM_MOUSELEAVE&&
            message!=WM_CAPTURECHANGED&&message!=WM_LBUTTONDBLCLK)return {};
         const float scale=96.f/static_cast<float>(std::max(48u,GetDpiForWindow(hwnd)));
-        const bool over=message!=WM_MOUSELEAVE&&message!=WM_CAPTURECHANGED&&
-            OnAdd(static_cast<float>(GET_X_LPARAM(l))*scale,static_cast<float>(GET_Y_LPARAM(l))*scale);
-        if(message==WM_MOUSEMOVE||message==WM_MOUSELEAVE){
-            const bool entered=message==WM_MOUSEMOVE;
-            if(over!=hover||entered!=inside){hover=over;inside=entered;shell.Paint();}
-            return {};
-        }
-        if(message==WM_CAPTURECHANGED){if(pressed){pressed=false;shell.Paint();}return {};}
-        if(message==WM_LBUTTONDOWN||message==WM_LBUTTONDBLCLK){
-            if(!over||!ButtonShown())return {};
-            pressed=true;SetCapture(hwnd);shell.Paint();return 0;
-        }
-        if(!pressed)return {};
-        pressed=false;
-        if(GetCapture()==hwnd)ReleaseCapture();
-        shell.Paint();
-        if(over){
+        const auto effects=lens_moments_event(model.get(),message,GET_X_LPARAM(l)*scale,GET_Y_LPARAM(l)*scale);
+        if(effects&2)SetCapture(hwnd);
+        if((effects&4)&&GetCapture()==hwnd)ReleaseCapture();
+        if(effects&1)shell.Paint();
+        if(effects&8){
             const auto chosen=ChooseFiles(hwnd);
             if(!shell.Busy()&&Add(chosen))shell.Notify_();
         }
-        return 0;
+        if(effects&16)return 0;
+        return {};
     }
-    // Once a second while the widget runs: with several files, on to the next
-    // when a photo has had its time or a video has played through.
     void Tick(unsigned seconds){
-        if(!shell.Running()||!visible||stored.items.size()<2)return;
-        elapsed+=seconds;
-        if(index>=stored.items.size())index=0;
-        const bool over=player.Failed()?elapsed>=2:MomentsIsVideo(stored.items[index])?player.Plays()>0:elapsed>=static_cast<unsigned>(stored.interval);
-        if(!over)return;
-        const auto count=stored.items.size();
-        if(stored.shuffle){
-            // Any of the others.
-            const auto step=std::uniform_int_distribution<std::size_t>(1,count-1)(random);
-            index=(index+step)%count;
-        }else index=(index+1)%count;
-        elapsed=0;Present();
+        if(shell.Running()&&visible&&lens_moments_tick(model.get(),seconds,player.Failed(),player.Plays(),random()))Present();
     }
-    std::wstring Extra()const{
-        std::wstring items=L"[";
-        for(std::size_t i=0;i<stored.items.size();++i){
-            if(i)items+=L',';
-            items+=L"{\"name\":"+Quoted(FileName(stored.items[i]))+L",\"video\":"+(MomentsIsVideo(stored.items[i])?L"true":L"false")+L"}";
-        }
-        return L",\"style\":\""+std::to_wstring(stored.style)+L"\",\"interval\":"+std::to_wstring(stored.interval)+
-            L",\"shuffle\":"+(stored.shuffle?L"true":L"false")+L",\"items\":"+items+L"]";
-    }
-    bool Store(const Stored& next){
-        if(!Save(shell.Files(),filePath,next)){shell.SetError(L"save");return false;}
-        stored=next;shell.SetError({});return true;
-    }
-    bool ApplyStyle(int style){
-        if(style==stored.style)return true;
-        const bool shape=IsSquare(style)!=IsSquare(stored.style);
-        auto next=stored;next.style=style;
-        if(!Store(next))return false;
-        if(shape)return shell.Refit();
-        shell.Paint();return true;
-    }
-    // The list changed: show what is on show now.
-    void Listed(){
-        if(index>=stored.items.size())index=0;
-        elapsed=0;hover=pressed=false;
-        Present();shell.Paint();
-    }
-    bool Add(const std::vector<std::wstring>& paths){
-        auto next=stored;bool added=false;
-        for(const auto& path:paths){
-            if(next.items.size()>=Limit)break;
-            if(path.empty()||!MomentsSupported(path))continue;
-            bool known=false;
-            for(const auto& item:next.items)if(SamePath(item,path)){known=true;break;}
-            if(known)continue;
-            next.items.push_back(path);added=true;
-        }
-        if(!added)return false;
-        // The first of the new ones is shown at once.
-        const auto first=stored.items.size();
-        if(!Store(next))return false;
-        index=first;Listed();return true;
-    }
-    bool Remove(std::size_t which){
-        if(which>=stored.items.size())return false;
-        auto next=stored;next.items.erase(next.items.begin()+static_cast<std::ptrdiff_t>(which));
-        if(!Store(next))return false;
-        if(which<index)--index;
-        Listed();return true;
+    int Edit(ui::PageCommand command,const Paths& choices={}){
+        std::vector<Wide> names;
+        for(const auto& path:choices)names.push_back(Borrow(path));
+        Paths next;
+        const int effect=lens_moments_edit(model.get(),&filesPort,Text(filePath),command,names.data(),names.size(),Output(next));
+        if(effect==-2)shell.SetError(L"save");
+        if(effect>=1&&effect<=3)shell.SetError({});
+        if(effect==2){items=std::move(next);Present();shell.Paint();}
+        if(effect==3&&!shell.Refit())return -1;
+        return effect;
     }
     std::optional<std::wstring> HandlePage(ui::PageCommand command,HWND owner){
         using C=ui::PageCommand;
         if(shell.Busy())return {};
-        const auto in=[&](C first,C last){return command>=first&&command<=last;};
-        const auto offset=[&](C first){return static_cast<int>(command)-static_cast<int>(first);};
-        if(in(C::MomentsStyleFirst,C::MomentsStyleLast))return shell.State(true,ApplyStyle(offset(C::MomentsStyleFirst)+1));
         if(command==C::MomentsAdd){
             if(!owner||!IsWindow(owner))return shell.State();
             const auto chosen=ChooseFiles(owner);
             if(shell.Busy()||chosen.empty())return shell.State();
             return shell.State(true,Add(chosen));
         }
-        if(in(C::MomentsRemoveFirst,C::MomentsRemoveLast))return shell.State(true,Remove(static_cast<std::size_t>(offset(C::MomentsRemoveFirst))));
-        auto next=stored;
-        if(command==C::MomentsClear){
-            if(stored.items.empty())return shell.State();
-            next.items.clear();
-            const bool saved=Store(next);if(saved)Listed();
-            return shell.State(true,saved);
-        }
-        if(in(C::MomentsIntervalFirst,C::MomentsIntervalLast))next.interval=kShortestInterval+offset(C::MomentsIntervalFirst);
-        else if(command==C::MomentsShuffleOn||command==C::MomentsShuffleOff)next.shuffle=command==C::MomentsShuffleOn;
-        else return shell.HandlePage(command);
-        return shell.State(true,Store(next));
+        if(command==C::MomentsReset)return shell.HandlePage(command);
+        const auto result=Edit(command);
+        if(!result)return shell.HandlePage(command);
+        return result==5?shell.State():shell.State(true,result>0);
     }
-    struct Wanted { std::wstring path; unsigned width=0,height=0; float radius=0; };
     std::atomic<HWND> target{nullptr};std::atomic<bool> pending{false};
     MomentsPlayer player;  // Before the shell: the window goes first, then the player's thread.
-    float width=400,height=190;
-    bool visible=true,hover=false,pressed=false;
-    // An empty widget: whether the cover is on show, and the pointer over it.
-    bool covered=false,inside=false;
-    std::size_t index=0;unsigned elapsed=0;
-    Wanted requested;
+    bool visible=true;
     WidgetShell shell;
-    std::string filePath;Stored stored;
+    std::string filePath;
+    Files filesPort;
+    Paths items;
+    std::unique_ptr<void,decltype(&lens_moments_free)> model;
     std::mt19937 random;
     std::wstring cover;
 };
@@ -375,7 +238,7 @@ bool MomentsSession::Running()const{return impl_->shell.Running();}
 HWND MomentsSession::Handle()const{return impl_->shell.Handle();}
 const widget::Preferences& MomentsSession::Snapshot()const{return impl_->shell.Preferences();}
 bool MomentsSession::Add(const std::vector<std::wstring>& paths){return !impl_->shell.Busy()&&impl_->Add(paths);}
-const std::vector<std::wstring>& MomentsSession::Items()const{return impl_->stored.items;}
-std::size_t MomentsSession::Current()const{return impl_->index<impl_->stored.items.size()?impl_->index:0;}
+const std::vector<std::wstring>& MomentsSession::Items()const{return impl_->items;}
+std::size_t MomentsSession::Current()const{return impl_->Current();}
 void MomentsSession::TickForTest(unsigned seconds){impl_->Tick(seconds);}
 }

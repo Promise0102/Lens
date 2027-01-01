@@ -13,11 +13,11 @@ public:
     IslandPreviewRenderer(const IslandPreviewRenderer&)=delete;
     IslandPreviewRenderer& operator=(const IslandPreviewRenderer&)=delete;
     WidgetBitmap Render(const IslandPreviewFrame&,const IslandDisplay&,const std::wstring& wallpaper);
+    static std::string SampleCover();
     static std::string PngDataUrl(const WidgetBitmap&);
     static std::string JpegDataUrl(const WidgetBitmap&);
     static bool WritePng(const WidgetBitmap&,const std::wstring& path);
 private:
-    struct Impl;
-    std::unique_ptr<Impl> impl_;
+    void* impl_=nullptr;
 };
 }

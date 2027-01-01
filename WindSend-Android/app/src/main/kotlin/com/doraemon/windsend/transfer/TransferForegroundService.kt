@@ -14,6 +14,7 @@ import androidx.core.net.toUri
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
+import com.doraemon.windsend.runtime.RustRuntime
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -46,7 +47,11 @@ class TransferForegroundService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val sessionId = intent?.getStringExtra(EXTRA_SESSION_ID)
-        if (sessionId == null || flags and START_FLAG_REDELIVERY != 0) {
+        val action = RustRuntime.serviceStart(
+            sessionId != null, flags and START_FLAG_REDELIVERY != 0,
+            ((intent?.flags ?: 0) and Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0,
+        )
+        if (action == 0) {
             // Transfer jobs are process-local. A redelivery can only retire its own start,
             // even if the user already began another upload in the new process.
             val stopped = stopSelfResult(startId)
@@ -59,15 +64,11 @@ class TransferForegroundService : Service() {
             )
             return START_NOT_STICKY
         }
-        lifecycle.start(ForegroundSessionId(sessionId), startId)
+        lifecycle.start(ForegroundSessionId(checkNotNull(sessionId)), startId)
         // On Android 17 a non-sticky start can lose its StartItem before teardown, leaving
         // its URI grants behind. Keep only grant-bearing starts until stopSelfResult releases
         // their owners. Revoking by URI would also affect unrelated readers of the same file.
-        return if (intent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0) {
-            START_REDELIVER_INTENT
-        } else {
-            START_NOT_STICKY
-        }
+        return if (action == 2) START_REDELIVER_INTENT else START_NOT_STICKY
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {

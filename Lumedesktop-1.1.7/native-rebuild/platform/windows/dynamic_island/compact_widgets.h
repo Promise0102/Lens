@@ -1,5 +1,6 @@
 #pragma once
 #include "core/dynamic_island/compact_widgets.h"
+#include "core/dynamic_island/island_ffi.h"
 #include "core/dynamic_island/island_model.h"
 #include "core/performance/performance_metrics.h"
 #include "platform/windows/widget_ui/widget_canvas.h"
@@ -22,6 +23,23 @@ struct CompactValue {
     std::uint32_t color=0x8abfff;
     bool available=false;
 };
+// Borrows weather strings and the static lunar-date label synchronously.
+struct CompactBytes { const char* data;std::size_t size; };
+struct CompactSample {
+    SYSTEMTIME time;
+    std::uint64_t now,sampled;
+    CompactBytes lunar;
+    dynamic_island::ffi::Text condition,sunrise,sunset;
+    double battery,disk,cpu,memory,download,upload,humidity,wind,direction,uv,pressure,visibility,apparent,precipitation;
+    int high,low,temperature;
+    unsigned files;
+    bool english,plugged,hasBattery,weather,range,metrics;
+};
+static_assert(sizeof(CompactSample)==232 && offsetof(CompactSample,battery)==96 &&
+    static_cast<unsigned>(dynamic_island::CompactWidget::Count)==31);
+CompactSample CollectCompact(const CompactData&,const dynamic_island::Weather&,
+    const std::optional<performance::Snapshot>&,bool english,bool lunar);
+std::wstring EncodeCompact(const CompactSample&);
 CompactValue ReadCompact(dynamic_island::CompactWidget,const CompactData&,const dynamic_island::Weather&,
     const std::optional<performance::Snapshot>&,bool english=false);
 void DrawCompact(WidgetCanvas&,dynamic_island::CompactWidget,WidgetRect,const CompactData&,

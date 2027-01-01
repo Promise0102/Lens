@@ -15,15 +15,11 @@ struct Settings {
     bool autoStart = true;      // The next phase starts by itself.
     bool sound = true;          // A system sound when a phase ends.
 };
-constexpr bool Valid(const Settings& value) {
-    return value.focusMinutes >= 1 && value.focusMinutes <= 120 && value.shortBreakMinutes >= 1 &&
-        value.shortBreakMinutes <= 60 && value.longBreakMinutes >= 1 && value.longBreakMinutes <= 60 &&
-        value.rounds >= 2 && value.rounds <= 8;
-}
-constexpr std::int64_t Length(const Settings& settings, Phase phase) {
-    return static_cast<std::int64_t>(phase == Phase::Focus ? settings.focusMinutes :
-        phase == Phase::ShortBreak ? settings.shortBreakMinutes : settings.longBreakMinutes) * 60000;
-}
+extern "C" bool lens_timer_valid(const Settings*);
+inline bool Valid(const Settings& value) { return lens_timer_valid(&value); }
+extern "C" std::int64_t lens_timer_length(const Settings*, Phase);
+inline std::int64_t Length(const Settings& settings, Phase phase) { return lens_timer_length(&settings, phase); }
+extern "C" double lens_pomodoro_progress(std::int64_t,std::int64_t);
 struct Snapshot {
     Phase phase = Phase::Focus;
     bool running = false;
@@ -34,69 +30,38 @@ struct Snapshot {
     std::int64_t length = 1;     // Milliseconds of the whole phase.
     // 0 at the start of the phase, 1 at its end.
     double Progress() const {
-        return length <= 0 ? 0 : std::clamp(1.0 - static_cast<double>(remaining) / static_cast<double>(length), 0.0, 1.0);
+        return lens_pomodoro_progress(remaining,length);
     }
 };
+namespace detail {
+enum class Action { Init, Configure, Start, Pause, Toggle, Reset, Skip, Completed, Advance };
+struct TimerState {
+    Settings settings;
+    Snapshot snapshot;
+    std::int64_t endsAt = 0;
+};
+static_assert(sizeof(Settings) == 20 && sizeof(Snapshot) == 40 && sizeof(TimerState) == 72);
+extern "C" bool lens_timer(TimerState*, Action, std::int64_t, const Settings* = nullptr);
+}
 class Timer final {
+    using Action = detail::Action;
+    detail::TimerState state_;
 public:
-    explicit Timer(Settings settings = {}) : settings_(Valid(settings) ? settings : Settings{}) { remaining_ = Length(settings_, phase_); }
-    const Settings& Current() const { return settings_; }
-    // New lengths apply at once to a phase that has not started; a phase under
-    // way keeps the time already spent.
-    bool Configure(const Settings& next, std::int64_t now) {
-        if (!Valid(next)) return false;
-        Advance(now);
-        const auto spent = Length(settings_, phase_) - remaining_;
-        settings_ = next;
-        round_ = std::min(round_, settings_.rounds);
-        remaining_ = std::max<std::int64_t>(1000, Length(settings_, phase_) - spent);
-        if (running_) endsAt_ = now + remaining_;
-        return true;
+    explicit Timer(Settings settings = {}) {
+        lens_timer(&state_, Action::Init, 0, &settings);
     }
-    void Start(std::int64_t now) { if (!running_) { running_ = true; endsAt_ = now + remaining_; } }
-    void Pause(std::int64_t now) { Advance(now); running_ = false; }
-    void Toggle(std::int64_t now) { if (running_) Pause(now); else Start(now); }
-    // Back to the start of the current phase, paused. everything: also back
-    // to the first round with the day's count cleared.
-    void Reset(std::int64_t now, bool everything = false) {
-        (void)now;
-        running_ = false;
-        if (everything) { phase_ = Phase::Focus; round_ = 1; completed_ = 0; }
-        remaining_ = Length(settings_, phase_);
+    const Settings& Current() const { return state_.settings; }
+    Snapshot State() const { return state_.snapshot; }
+    bool Configure(Settings next, std::int64_t now) {
+        return lens_timer(&state_, Action::Configure, now, &next);
     }
-    // Ends the current phase now. A skipped focus session is not counted.
-    void Skip(std::int64_t now) { Advance(now); Finish(now, false); }
-    // The day changed: the count of finished sessions starts again.
-    void NewDay() { completed_ = 0; }
-    void SetCompleted(int value) { completed_ = std::max(0, value); }
-    // Brings the timer to `now`. True when a phase ended since the last call.
-    bool Advance(std::int64_t now) {
-        bool ended = false;
-        // A machine asleep through several phases still ends only one: the
-        // user was not there for the others.
-        if (running_ && now >= endsAt_) { Finish(endsAt_, true); ended = true; if (running_) endsAt_ = now + remaining_; }
-        if (running_) remaining_ = std::max<std::int64_t>(0, endsAt_ - now);
-        return ended;
-    }
-    Snapshot State() const { return {phase_, running_, round_, settings_.rounds, completed_, remaining_, Length(settings_, phase_)}; }
-
-private:
-    void Finish(std::int64_t now, bool counted) {
-        if (phase_ == Phase::Focus) {
-            if (counted) ++completed_;
-            phase_ = round_ >= settings_.rounds ? Phase::LongBreak : Phase::ShortBreak;
-        } else {
-            round_ = phase_ == Phase::LongBreak ? 1 : std::min(settings_.rounds, round_ + 1);
-            phase_ = Phase::Focus;
-        }
-        remaining_ = Length(settings_, phase_);
-        running_ = settings_.autoStart;
-        endsAt_ = now + remaining_;
-    }
-    Settings settings_;
-    Phase phase_ = Phase::Focus;
-    bool running_ = false;
-    int round_ = 1, completed_ = 0;
-    std::int64_t remaining_ = 0, endsAt_ = 0;
+    void Start(std::int64_t now) { lens_timer(&state_, Action::Start, now); }
+    void Pause(std::int64_t now) { lens_timer(&state_, Action::Pause, now); }
+    void Toggle(std::int64_t now) { lens_timer(&state_, Action::Toggle, now); }
+    void Reset(std::int64_t, bool everything = false) { lens_timer(&state_, Action::Reset, everything); }
+    void Skip(std::int64_t now) { lens_timer(&state_, Action::Skip, now); }
+    void NewDay() { SetCompleted(0); }
+    void SetCompleted(int value) { lens_timer(&state_, Action::Completed, value); }
+    bool Advance(std::int64_t now) { return lens_timer(&state_, Action::Advance, now); }
 };
 }  // namespace lume::pomodoro

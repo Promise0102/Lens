@@ -60,33 +60,27 @@ internal class LumaLinkService : Service() {
         }
     }
 
-    private fun notifyWork(kind: String, program: String, conversation: String, question: String, choices: List<String>) {
-        val title = conversation.singleLine(96).ifBlank { "Codex 任务" }
-        when (kind) {
-            "progress" -> message("进度已完成", program.singleLine(72).ifBlank { "已选择的程序" })
-            "done" -> message("已完成 · $title", "Codex 已完成本轮工作")
-            "choice" -> message("待选择 · $title", buildString {
-                append(question.singleLine(500).ifBlank { "请回电脑查看并选择" })
-                choices.take(8).forEachIndexed { i, c -> append("\n").append(i+1).append(". ").append(c.singleLine(160)) }
-            })
-        }
-    }
-    private fun String.singleLine(max: Int) = replace(Regex("[\\p{Cc}\\p{Cf}\\s]+"), " ").trim().take(max)
-
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == STOP) {
-            owner?.toggleRunning(false)
-            stopSelf()
-            return START_NOT_STICKY
-        }
+        val stop = intent?.action == STOP
         val id = intent?.getStringExtra(DEVICE)
         val active = id?.let { graph.clipboardSyncStore.visibleController(it) }
-        if (id == null || active == null || !canNotify(this)) {
-            if (owner == null) stopSelf()
-            return START_NOT_STICKY
+        when (DropProtocol.serviceAction(
+            stop, owner != null, owner === active, active != null, active != null && canNotify(this),
+        )) {
+            DropProtocol.USER_STOP -> {
+                owner?.toggleRunning(false)
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            DropProtocol.KEEP -> return START_NOT_STICKY
+            DropProtocol.START -> Unit
+            else -> {
+                stopSelf()
+                return START_NOT_STICKY
+            }
         }
-        if (owner === active) return START_NOT_STICKY
-        if (owner != null) { stopSelf(); return START_NOT_STICKY }
+        checkNotNull(id)
+        checkNotNull(active)
         owner = active
         val lock = getSystemService(KeyguardManager::class.java)
         val started = runCatching {
@@ -103,17 +97,23 @@ internal class LumaLinkService : Service() {
             active.background.collectLatest { if (!it) stopSelf() }
         }
         scope.launch {
-            var attempts = 0
+            var previous = 0L
             active.uiState.map { it.phase }.distinctUntilChanged().collectLatest { phase ->
-                if (phase == ClipboardSyncUiPhase.ACTIVE) attempts = 0
-                if (phase == ClipboardSyncUiPhase.CLOSED && active.background.value) {
-                    if (active.uiState.value.closeCode?.allowsFreshSessionRecovery == true) {
-                        delay(3000L shl attempts.coerceAtMost(4))
-                        attempts = (attempts + 1).coerceAtMost(4)
-                        if (active.background.value) active.reconnectNow()
-                    } else {
+                val wait = DropProtocol.recoveryMs(
+                    active.background.value, phase == ClipboardSyncUiPhase.ACTIVE,
+                    phase == ClipboardSyncUiPhase.CLOSED,
+                    active.uiState.value.closeCode?.allowsFreshSessionRecovery == true, previous,
+                )
+                when {
+                    wait == 0L -> previous = 0L
+                    wait == DropProtocol.STOP_SYNC -> {
                         message("剪贴板同步已停止", "请打开连续剪贴板同步页面检查配对。")
                         active.toggleRunning(false)
+                    }
+                    wait > 0L -> {
+                        delay(wait)
+                        previous = wait
+                        if (active.background.value) active.reconnectNow()
                     }
                 }
             }
@@ -122,19 +122,14 @@ internal class LumaLinkService : Service() {
         scope.launch {
             combine(active.uiState.map { it.phase }.distinctUntilChanged(),active.islandConnected) { phase, ready ->
                 graph.islandInbox.background(id, ready)
-                when {
-                    phase == ClipboardSyncUiPhase.ACTIVE && ready -> "剪贴板已连接 · 可接收灵动岛文件和提醒"
-                    phase == ClipboardSyncUiPhase.ACTIVE -> "剪贴板已连接 · 正在等待灵动岛"
-                    ready -> "灵动岛已连接 · 正在等待剪贴板"
-                    else -> "正在等待电脑连接"
-                }
+                DropProtocol.status(phase == ClipboardSyncUiPhase.ACTIVE, ready).decodeToString()
             }.distinctUntilChanged().collectLatest { status -> runCatching { notifications.notify(9081,ongoing(status)) } }
         }
         val link = LumaDropReceiver(applicationContext,
             { graph.deviceRepository.findById(id) },
-            { name -> message("文件已收到", name.singleLine(160)) },
+            { name -> DropProtocol.fileNotice(name.toByteArray())?.let { message("文件已收到", it.decodeToString()) } },
             { connected -> active.islandConnected.value = connected },
-            ::notifyWork)
+            ::message)
         receiver = link
         scope.launch(Dispatchers.IO) { link.run() }
         return START_NOT_STICKY
@@ -160,8 +155,8 @@ internal class LumaLinkService : Service() {
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) &&
             context.getSystemService(NotificationManager::class.java)?.areNotificationsEnabled() == true
         fun start(context: Context, deviceId: String): Boolean = runCatching {
-            ContextCompat.startForegroundService(context,Intent(context,LumaLinkService::class.java).putExtra(DEVICE, deviceId)) != null
-        }.getOrDefault(false)
+            ContextCompat.startForegroundService(context, Intent(context, LumaLinkService::class.java).putExtra(DEVICE, deviceId))
+        }.isSuccess
         fun stop(context: Context) { context.stopService(Intent(context,LumaLinkService::class.java)) }
     }
 }

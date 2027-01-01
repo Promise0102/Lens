@@ -66,41 +66,22 @@ constexpr bool ShowsSeconds(Style style) {
 constexpr bool ValidMaterial(Style style, int material) {
     return Index(style) < kStyleCount && material >= kMaterialNone && material <= kMaterialAcrylic;
 }
-inline bool ValidStyle(std::string_view value) {
-    return value == "welfare" || value == "mond" || value == "insideDream" || value == "sevenSegment" ||
-        value == "pixel" || value == "simple" || value == "largeDate" || value == "analogClassic" ||
-        value == "digitalCard" || value == "analogMinimal" || value == "analogSquare" || value == "cityCard";
-}
+extern "C" int lens_clock_style(const char*,std::size_t);
+extern "C" const char* lens_clock_name(Style);
+extern "C" void lens_clock_defaults(Appearance*);
+inline bool ValidStyle(std::string_view value) {return lens_clock_style(value.data(),value.size())>=0;}
 inline Profiles DefaultProfiles() {
-    return {{{789,348,100,0xffffff,255,false,false,kMaterialLiquid}, {532,288,100,0xffffff,255,false,false,kMaterialLiquid},
-             {660,220,100,0xffffff,255,false,false,kMaterialLiquid}, {660,348,100,0xffffff,255,false,false,kMaterialLiquid},
-             {660,348,100,0xffffff,255,false,false,kMaterialLiquid}, {660,348,100,0xffffff,255,false,false,kMaterialLiquid},
-             {660,348,100,0xffffff,255,false,false,kMaterialLiquid},
-             {660,348,100,0xffffff,255,false,false,kMaterialLiquid}, {660,348,100,0xffffff,255,false,false,kMaterialLiquid},
-             {660,348,100,0xffffff,255,false,false,kMaterialLiquid}, {660,348,100,0xffffff,255,false,false,kMaterialLiquid},
-             {660,348,100,0xffffff,255,false,false,kMaterialLiquid}}};
+    Profiles profiles{};
+    lens_clock_defaults(profiles.data());
+    return profiles;
 }
 inline Style ParseStyle(std::string_view value) {
-    return value == "mond" ? Style::Mond : value == "insideDream" ? Style::InsideDream :
-        value == "sevenSegment" ? Style::SevenSegment : value == "pixel" ? Style::Pixel :
-        value == "simple" ? Style::Simple : value == "largeDate" ? Style::LargeDate :
-        value == "analogClassic" ? Style::AnalogClassic : value == "digitalCard" ? Style::DigitalCard :
-        value == "analogMinimal" ? Style::AnalogMinimal : value == "analogSquare" ? Style::AnalogSquare :
-        value == "cityCard" ? Style::CityCard : Style::Welfare;
+    const auto index=lens_clock_style(value.data(),value.size());
+    return index<0?Style::Welfare:static_cast<Style>(index);
 }
-inline const char* StyleName(Style style) {
-    return style == Style::Mond ? "mond" : style == Style::InsideDream ? "insideDream" :
-        style == Style::SevenSegment ? "sevenSegment" : style == Style::Pixel ? "pixel" :
-        style == Style::Simple ? "simple" : style == Style::LargeDate ? "largeDate" :
-        style == Style::AnalogClassic ? "analogClassic" : style == Style::DigitalCard ? "digitalCard" :
-        style == Style::AnalogMinimal ? "analogMinimal" : style == Style::AnalogSquare ? "analogSquare" :
-        style == Style::CityCard ? "cityCard" : "welfare";
-}
+inline const char* StyleName(Style style) {return lens_clock_name(style);}
+extern "C" bool lens_clock_valid(const Appearance*);
 inline bool ValidAppearance(const Appearance& value) {
-    return value.x >= -32768 && value.x <= 32767 && value.y >= -32768 && value.y <= 32767 &&
-        value.scale >= kMinScalePercent && value.scale <= 300 && value.scale % 10 == 0 &&
-        value.color >= 0 && value.color <= 0xffffff && value.alpha >= 0 && value.alpha <= 255 &&
-        value.material >= kMaterialNone && value.material <= kMaterialAcrylic &&
-        ((value.width == 0 && value.height == 0) || (ValidCardExtent(value.width) && ValidCardExtent(value.height)));
+    return lens_clock_valid(&value);
 }
 }  // namespace lume::clock

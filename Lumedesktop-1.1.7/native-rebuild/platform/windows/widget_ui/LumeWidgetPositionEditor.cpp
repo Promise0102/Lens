@@ -3,6 +3,7 @@
 #include "platform/windows/widget_ui/ui_font.h"
 #include "platform/windows/widget_ui/direct_write_edit.h"
 #include "LumeWidgetPositionEditor.h"
+#include "platform/windows/widget_ui/widget_draw.h"
 
 #include <commctrl.h>
 
@@ -12,67 +13,42 @@ constexpr WCHAR kWindowClass[] = L"LumeWidgetPositionEditorWindow";
 constexpr int kEditX = 5201;
 constexpr int kEditY = 5202;
 
-struct EditorState
-{
-	HWND window = nullptr;
-	HWND owner = nullptr;
-	HWND editX = nullptr;
-	HWND editY = nullptr;
-	HFONT font = nullptr;
-	HFONT numericFont = nullptr;
-	int x = 0;
-	int y = 0;
-	bool accepted = false;
-	bool done = false;
-	double scale = 1.0;
+namespace draw = lume::platform::windows::widget_draw;
+struct PositionSession {
+    double scale;
+    int x,y;
+    bool accepted,done;
+};
+static_assert(sizeof(PositionSession)==24);
+extern "C" {
+PositionSession lens_position_init(int,int,UINT) noexcept;
+void lens_position_text(const PositionSession*,WCHAR (*)[16]) noexcept;
+int lens_position_event(PositionSession*,bool,const draw::Text*) noexcept;
+draw::Box lens_position_bounds(RECT,RECT,bool,double) noexcept;
+draw::Box lens_position_field(std::size_t,double) noexcept;
+}
+struct EditorState {
+    HWND window=nullptr;
+    HWND edits[2]{};
+    HFONT font=nullptr, numericFont=nullptr;
+    PositionSession session{};
 };
 
-void SetInteger(HWND edit, int value)
-{
-	WCHAR text[24];
-	std::swprintf(text, _countof(text), L"%i", value);
-	SetWindowText(edit, text);
-}
-
-bool ReadInteger(HWND edit, int& value)
-{
-	WCHAR text[32] = {};
-	GetWindowText(edit, text, _countof(text));
-	WCHAR* end = nullptr;
-	errno = 0;
-	const long parsed = wcstol(text, &end, 10);
-	while (end && iswspace(*end)) ++end;
-	if (errno == ERANGE || end == text || (end && *end) ||
-		parsed < -32768 || parsed > 32767)
-	{
-		return false;
-	}
-	value = (int)parsed;
-	return true;
-}
-
-void Apply(EditorState* state)
-{
-	int x = 0;
-	int y = 0;
-	if (!ReadInteger(state->editX, x))
-	{
-		MessageBeep(MB_ICONWARNING);
-		SetFocus(state->editX);
-		SendMessage(state->editX, EM_SETSEL, 0, -1);
-		return;
-	}
-	if (!ReadInteger(state->editY, y))
-	{
-		MessageBeep(MB_ICONWARNING);
-		SetFocus(state->editY);
-		SendMessage(state->editY, EM_SETSEL, 0, -1);
-		return;
-	}
-	state->x = x;
-	state->y = y;
-	state->accepted = true;
-	state->done = true;
+void EndEdit(EditorState* state,bool submit) {
+    WCHAR values[2][32]{};
+    draw::Text fields[2]{};
+    if (submit) {
+        for (int i=0;i<2;++i) {
+            const int count=GetWindowTextW(state->edits[i],values[i],32);
+            fields[i]={values[i],static_cast<std::size_t>(count)};
+        }
+    }
+    const int invalid=lens_position_event(&state->session,submit,fields);
+    if (invalid>=0) {
+        MessageBeep(MB_ICONWARNING);
+        SetFocus(state->edits[invalid]);
+        SendMessage(state->edits[invalid],EM_SETSEL,0,-1);
+    }
 }
 
 LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
@@ -92,29 +68,29 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
 	{
 	case WM_CREATE:
 	{
-		const auto dip = [state](int value) { return static_cast<int>(std::lround(value * state->scale)); };
+		const auto dip = [state](int value) { return static_cast<int>(std::lround(value * state->session.scale)); };
 		state->font = CreateFont(-dip(16), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
 			DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
 			ANTIALIASED_QUALITY, DEFAULT_PITCH, lume::platform::windows::ui_font::Family(L"位置"));
 		state->numericFont = CreateFont(-dip(16), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
 			DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
 			ANTIALIASED_QUALITY, DEFAULT_PITCH, lume::platform::windows::ui_font::Family());
-		CreateWindow(L"STATIC", L"X", WS_CHILD | WS_VISIBLE,
-			dip(24), dip(48), dip(24), dip(24), window, nullptr, nullptr, nullptr);
-		CreateWindow(L"STATIC", L"Y", WS_CHILD | WS_VISIBLE,
-			dip(24), dip(88), dip(24), dip(24), window, nullptr, nullptr, nullptr);
-		state->editX = CreateWindowEx(WS_EX_CLIENTEDGE, L"EDIT", L"",
-			WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
-			dip(55), dip(44), dip(225), dip(30), window, (HMENU)(INT_PTR)kEditX, nullptr, nullptr);
-		state->editY = CreateWindowEx(WS_EX_CLIENTEDGE, L"EDIT", L"",
-			WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
-			dip(55), dip(84), dip(225), dip(30), window, (HMENU)(INT_PTR)kEditY, nullptr, nullptr);
-		CreateWindow(L"BUTTON", L"\u53d6\u6d88",
-			WS_CHILD | WS_VISIBLE | WS_TABSTOP,
-			dip(132), dip(136), dip(72), dip(32), window, (HMENU)IDCANCEL, nullptr, nullptr);
-		CreateWindow(L"BUTTON", L"\u786e\u5b9a",
-			WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
-			dip(212), dip(136), dip(72), dip(32), window, (HMENU)IDOK, nullptr, nullptr);
+        for (std::size_t index=0;index<6;++index) {
+            const auto b=lens_position_field(index,state->session.scale);
+            if (index<2) {
+                CreateWindow(L"STATIC",index?L"Y":L"X",WS_CHILD | WS_VISIBLE,
+                    b.x,b.y,b.w,b.h,window,nullptr,nullptr,nullptr);
+            } else if (index<4) {
+                const auto id=index==2?kEditX:kEditY;
+                auto& edit=state->edits[index-2];
+                edit=CreateWindowEx(WS_EX_CLIENTEDGE,L"EDIT",L"",WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
+                    b.x,b.y,b.w,b.h,window,(HMENU)(INT_PTR)id,nullptr,nullptr);
+            } else {
+                const bool ok=index==5;
+                CreateWindow(L"BUTTON",ok?L"确定":L"取消",WS_CHILD | WS_VISIBLE | WS_TABSTOP | (ok?BS_DEFPUSHBUTTON:0),
+                    b.x,b.y,b.w,b.h,window,(HMENU)(INT_PTR)(ok?IDOK:IDCANCEL),nullptr,nullptr);
+            }
+        }
 		for (HWND child = GetWindow(window, GW_CHILD); child;
 			child = GetWindow(child, GW_HWNDNEXT))
 		{
@@ -124,29 +100,30 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
 			SetWindowTheme(child, L"Explorer", nullptr);
 			if (!lume::platform::windows::direct_write_edit::Attach(child)) return -1;
 		}
-		SetInteger(state->editX, state->x);
-		SetInteger(state->editY, state->y);
-		SetFocus(state->editX);
-		SendMessage(state->editX, EM_SETSEL, 0, -1);
+        WCHAR fields[2][16]{};
+        lens_position_text(&state->session,fields);
+        for (int i=0;i<2;++i) SetWindowTextW(state->edits[i],fields[i]);
+        SetFocus(state->edits[0]);
+        SendMessage(state->edits[0],EM_SETSEL,0,-1);
 		return 0;
 	}
 	case WM_COMMAND:
 		if (LOWORD(wParam) == IDOK)
 		{
-			Apply(state);
+			EndEdit(state,true);
 			return 0;
 		}
 		if (LOWORD(wParam) == IDCANCEL)
 		{
-			state->done = true;
+			EndEdit(state,false);
 			return 0;
 		}
 		break;
 	case WM_CLOSE:
-		state->done = true;
+		EndEdit(state,false);
 		return 0;
 	case WM_DESTROY:
-		state->done = true;
+		EndEdit(state,false);
 		if (state->font)
 		{
 			DeleteObject(state->font);
@@ -178,29 +155,18 @@ bool LumeWidgetPositionEditor::Show(HWND owner, int& x, int& y)
 {
 	if (!RegisterWindowClass()) return false;
 	EditorState state;
-	state.owner = owner;
-	state.x = x;
-	state.y = y;
-
-	state.scale = GetDpiForWindow(owner) / 96.0;
-	if (state.scale <= 0.0) state.scale = 1.0;
-	const int width = static_cast<int>(std::lround(320 * state.scale));
-	const int height = static_cast<int>(std::lround(210 * state.scale));
-	RECT ownerRect;
-	GetWindowRect(owner, &ownerRect);
-	int left = ownerRect.left + max(0, (ownerRect.right - ownerRect.left - width) / 2);
-	int top = ownerRect.top + max(0, (ownerRect.bottom - ownerRect.top - height) / 2);
-	MONITORINFO monitor{}; monitor.cbSize=sizeof(monitor);
-	if (GetMonitorInfo(MonitorFromWindow(owner,MONITOR_DEFAULTTONEAREST),&monitor)) {
-		left=max(monitor.rcWork.left,min(left,monitor.rcWork.right-width));
-		top=max(monitor.rcWork.top,min(top,monitor.rcWork.bottom-height));
-	}
+    state.session=lens_position_init(x,y,GetDpiForWindow(owner));
+    RECT ownerRect{};
+    GetWindowRect(owner,&ownerRect);
+    MONITORINFO monitor{}; monitor.cbSize=sizeof(monitor);
+    const bool available=GetMonitorInfo(MonitorFromWindow(owner,MONITOR_DEFAULTTONEAREST),&monitor)!=FALSE;
+    const auto bounds=lens_position_bounds(ownerRect,monitor.rcWork,available,state.session.scale);
 	state.window = CreateWindowEx(
 		WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
 		kWindowClass,
 		L"\u4f4d\u7f6e",
 		WS_POPUP | WS_CAPTION | WS_SYSMENU,
-		left, top, width, height,
+		bounds.x, bounds.y, bounds.w, bounds.h,
 		owner, nullptr, GetModuleHandle(nullptr), &state);
 	if (!state.window) return false;
     lume::platform::windows::window_layer::Register(state.window,lume::platform::windows::window_layer::Kind::Editor,owner);
@@ -213,7 +179,7 @@ bool LumeWidgetPositionEditor::Show(HWND owner, int& x, int& y)
 	SetForegroundWindow(state.window);
 
 	MSG message{};
-	while (!state.done)
+	while (!state.session.done)
 	{
 		const BOOL result = GetMessage(&message, nullptr, 0, 0);
 		if (result <= 0) {
@@ -228,8 +194,8 @@ bool LumeWidgetPositionEditor::Show(HWND owner, int& x, int& y)
 	}
 	DestroyWindow(state.window);
 	if (IsWindow(owner)) EnableWindow(owner, TRUE);
-	if (!state.accepted) return false;
-	x = state.x;
-	y = state.y;
+	if (!state.session.accepted) return false;
+	x = state.session.x;
+	y = state.session.y;
 	return true;
 }

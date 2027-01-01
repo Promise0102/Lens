@@ -5,28 +5,14 @@
 namespace lume::platform::windows {
 // Under-damped spring (closed form, as the organizer motion uses). Changing the
 // target keeps the velocity, so drags and hovers can retarget on any frame.
+struct DockSpring;
+extern "C" bool lens_dock_spring(DockSpring*,float,float,float,float,float,bool) noexcept;
 struct DockSpring {
     float value = 0, velocity = 0;
     // Returns true while still moving.
     // zeta must stay below 1 (the closed form is the under-damped solution).
     bool Step(float target, float dt, float omega, float zeta, float epsilon, bool reducedMotion) {
-        if (reducedMotion || dt <= 0) {
-            const bool moved = value != target;
-            if (reducedMotion) { value = target; velocity = 0; }
-            return moved && !reducedMotion;
-        }
-        const float decay = zeta * omega, frequency = omega * std::sqrt(1 - zeta * zeta);
-        const float displacement = value - target;
-        const float attenuation = std::exp(-decay * dt), cosine = std::cos(frequency * dt), sine = std::sin(frequency * dt);
-        const float v = velocity;
-        value = target + attenuation * (displacement * cosine + (v + decay * displacement) * sine / frequency);
-        velocity = attenuation * (v * cosine - (decay * v + omega * omega * displacement) * sine / frequency);
-        if (std::abs(value - target) <= epsilon && std::abs(velocity) <= epsilon * omega) {
-            value = target;
-            velocity = 0;
-            return false;
-        }
-        return true;
+        return lens_dock_spring(this,target,dt,omega,zeta,epsilon,reducedMotion);
     }
 };
 // Animation time in seconds from the high-resolution counter. GetTickCount64

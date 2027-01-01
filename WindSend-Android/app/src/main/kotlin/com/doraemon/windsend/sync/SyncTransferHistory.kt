@@ -6,6 +6,7 @@ import com.doraemon.windsend.history.TransferHistoryRecorder
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.protocol.sync.ClipboardPayload
 import com.doraemon.windsend.protocol.sync.InboundSyncEvent
+import com.doraemon.windsend.runtime.RustRuntime
 
 internal fun TransferHistoryRecorder.recordIncoming(
     device: DeviceProfile,
@@ -14,11 +15,11 @@ internal fun TransferHistoryRecorder.recordIncoming(
 ) {
     // A received text has its own durable representation. A skipped image only
     // lives in the bounded timeline and has no usable URI for transfer history.
-    when (outcome) {
-        is RemoteClipboardApplyOutcome.Failed -> return
-        RemoteClipboardApplyOutcome.Skipped -> if (event.payload !is ClipboardPayload.Text) return
-        is RemoteClipboardApplyOutcome.Applied -> Unit
-    }
+    val policy = RustRuntime.record(
+        background = false, visible = true, failed = outcome is RemoteClipboardApplyOutcome.Failed,
+        skipped = outcome == RemoteClipboardApplyOutcome.Skipped, image = event.payload is ClipboardPayload.ImagePng,
+    )
+    if (policy and 2 == 0) return
     recordSyncPayload(
         device, HistoryDirection.INCOMING, event.payload,
         (outcome as? RemoteClipboardApplyOutcome.Applied)?.imageUriString, event.diagnosticOpId,

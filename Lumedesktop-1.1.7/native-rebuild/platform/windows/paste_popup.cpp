@@ -3,7 +3,7 @@
 #include "platform/windows/material/widget_material_runtime.h"
 #include "platform/windows/silent_privacy.h"
 #include "platform/windows/widget_ui/layered_surface.h"
-#include "platform/windows/widget_ui/text_fit.h"
+#include "platform/windows/dynamic_island/island_paint.h"
 #include <oleacc.h>
 #include <shellscalingapi.h>
 #include <uiautomation.h>
@@ -28,60 +28,50 @@ constexpr float Width=316,Top=36,Stride=33,Foot=34;
 constexpr UINT_PTR CaretTimer=1,MaterialTimer=2,ScrollTimer=3;
 constexpr auto Scope=glass_scope::DynamicIsland;
 constexpr float Radius=15;
-constexpr ULONGLONG CaretBudget=240,ScrollDuration=115;
+constexpr ULONGLONG CaretBudget=240;
 constexpr std::size_t MaxRows=5,MaxHistory=50;
 // The animation only needs one extra row. Never cache or measure the
 // other 44 strings in a 50-item history.
 using Rows=std::array<std::wstring,MaxRows+1>;
-float RowHeight(const PasteAppearance& look){return static_cast<float>(look.fontSize+20);}
-float Height(std::size_t count,const PasteAppearance& look={}){
-    return Top+RowHeight(look)*static_cast<float>(std::clamp<std::size_t>(count,1,MaxRows))+Foot;
+struct Motion;
+extern "C" {
+PasteAppearance lens_paste_view_normalize(PasteAppearance) noexcept;
+bool lens_paste_view_same(const PasteAppearance*,const PasteAppearance*) noexcept;
+int lens_paste_view_material(int,bool) noexcept;
+bool lens_paste_view_center(int,HMONITOR,HMONITOR) noexcept;
+float lens_paste_view_stride(const PasteAppearance*) noexcept;
+float lens_paste_view_height(std::size_t,const PasteAppearance*) noexcept;
+std::size_t lens_paste_view_first(std::size_t,std::size_t) noexcept;
+bool lens_paste_view_moving(const Motion*,ULONGLONG) noexcept;
+float lens_paste_view_at(const Motion*,ULONGLONG) noexcept;
+void lens_paste_view_scroll(Motion*,std::size_t,ULONGLONG,bool) noexcept;
+bool lens_paste_view_caret(RECT,RECT) noexcept;
+unsigned lens_paste_view_dpi(RECT,std::size_t,const PasteAppearance*,unsigned) noexcept;
+POINT lens_paste_view_place(RECT,RECT,SIZE,unsigned,PasteAppearance) noexcept;
+double lens_paste_view_luminance(unsigned) noexcept;
+unsigned lens_paste_view_highlight(unsigned) noexcept;
+unsigned lens_paste_view_ink(unsigned) noexcept;
+std::size_t lens_paste_view_preview(island_paint::Text,wchar_t*) noexcept;
+void lens_paste_view_draw(island_paint::Canvas,const island_paint::Text*,std::size_t,std::size_t,int,
+                      const PasteAppearance*,std::size_t,float) noexcept;
 }
-std::size_t First(std::size_t count,std::size_t index){
-    if(count<=MaxRows||index>=count||index<=MaxRows/2)return 0;
-    return std::min(index-MaxRows/2,count-MaxRows);
-}
+float RowHeight(const PasteAppearance& look){return lens_paste_view_stride(&look);}
+float Height(std::size_t count,const PasteAppearance& look={}){return lens_paste_view_height(count,&look);}
+std::size_t First(std::size_t count,std::size_t index){return lens_paste_view_first(count,index);}
 struct Motion {
     float from=0,to=0;
     ULONGLONG started=0;
-    bool Moving(ULONGLONG now) const {return from!=to&&now-started<ScrollDuration;}
-    float At(ULONGLONG now) const {
-        if(!Moving(now))return to;
-        const float remain=1.f-static_cast<float>(now-started)/static_cast<float>(ScrollDuration);
-        return to+(from-to)*remain*remain*remain;
-    }
-    void Set(std::size_t first,ULONGLONG now,bool animate){
-        const float target=static_cast<float>(first);
-        if(!animate){from=to=target;return;}
-        if(target==to)return;
-        // A wrap or a fast fling should not animate through unrelated entries.
-        from=std::clamp(At(now),target-1.f,target+1.f);
-        if(std::abs(to-target)>1)from=target;
-        to=target;started=now;
-    }
+    bool Moving(ULONGLONG now) const {return lens_paste_view_moving(this,now);}
+    float At(ULONGLONG now) const {return lens_paste_view_at(this,now);}
+    void Set(std::size_t first,ULONGLONG now,bool animate){lens_paste_view_scroll(this,first,now,animate);}
     std::size_t Base()const{return static_cast<std::size_t>(std::min(from,to));}
 };
-PasteAppearance Normalize(PasteAppearance look){
-    if(look.position<0||look.position>4)look.position=0;
-    if(look.material<0||look.material>3)look.material=0;
-    look.offsetX=std::clamp(look.offsetX,-400,400);
-    look.offsetY=std::clamp(look.offsetY,-400,400);
-    look.radius=std::clamp(look.radius,0,28);
-    look.fontSize=std::clamp(look.fontSize,11,18);
-    look.width=std::clamp(look.width,260,480);
-    look.opacity=std::clamp(look.opacity,20,100);
-    if(look.accent<0||look.accent>0xffffff)look.accent=0x6769ee;
-    return look;
-}
-bool Same(const PasteAppearance& a,const PasteAppearance& b){
-    return a.position==b.position&&a.material==b.material&&a.offsetX==b.offsetX&&a.offsetY==b.offsetY&&
-           a.radius==b.radius&&a.fontSize==b.fontSize&&a.width==b.width&&a.opacity==b.opacity&&a.accent==b.accent;
-}
-bool CenterFallback(int position,HMONITOR target,HMONITOR pointer){
-    return position==0&&target&&target!=pointer;
-}
-bool Glass(int material){return material==1||material==2;}
-int VisibleMaterial(int choice,bool ready){return Glass(choice)&&!ready?0:choice;}
+static_assert(sizeof(PasteAppearance)==36&&sizeof(Motion)==16&&sizeof(RECT)==16&&sizeof(POINT)==8);
+PasteAppearance Normalize(PasteAppearance look){return lens_paste_view_normalize(look);}
+bool Same(const PasteAppearance& a,const PasteAppearance& b){return lens_paste_view_same(&a,&b);}
+bool CenterFallback(int position,HMONITOR target,HMONITOR pointer){return lens_paste_view_center(position,target,pointer);}
+bool Glass(int material){return material!=lens_paste_view_material(material,false);}
+int VisibleMaterial(int choice,bool ready){return lens_paste_view_material(choice,ready);}
 LumeMaterialParameters GlassParameters(int choice,HWND window,float radius=Radius){
     LumeMaterialParameters p{};
     p.size=sizeof(p);p.owner=window;p.frosted=choice==2;p.opticalProfile=p.frosted?1u:3u;
@@ -89,165 +79,23 @@ LumeMaterialParameters GlassParameters(int choice,HWND window,float radius=Radiu
     return p;
 }
 
-// Use the higher-contrast foreground for the actual selected colour.
-// The selection stays opaque even at the lowest background opacity.
-double Luminance(unsigned rgb){
-    const auto linear=[](unsigned c){
-        const auto x=(c&255u)/255.;
-        return x<=.04045?x/12.92:std::pow((x+.055)/1.055,2.4);
-    };
-    return .2126*linear(rgb>>16)+.7152*linear(rgb>>8)+.0722*linear(rgb);
-}
-unsigned Highlight(unsigned rgb){
-    const auto l=Luminance(rgb);
-    if(l<=.179||l>=.23)return rgb;
-    // Keep medium-tone chips in the light-ink family with a small uniform
-    // darkening rather than introducing an abrupt low-contrast text colour.
-    const auto channel=[](unsigned c){return ((c&255u)*87+50)/100;};
-    return (channel(rgb>>16)<<16)|(channel(rgb>>8)<<8)|channel(rgb);
-}
-unsigned Foreground(unsigned rgb){return Luminance(rgb)>.179?0u:0xffffffu;}
-unsigned Pale(unsigned rgb){
-    // Header, scroll position and number chip remain visible for dark accents.
-    const auto channel=[](unsigned c){return ((c&255u)+255u)/2;};
-    return (channel(rgb>>16)<<16)|(channel(rgb>>8)<<8)|channel(rgb);
-}
-
-// Keep a bounded, single-line preview. Never pass clipboard data to the
-// accessibility worker, a window title, diagnostic logs or the filesystem.
+double Luminance(unsigned rgb){return lens_paste_view_luminance(rgb);}
+unsigned Highlight(unsigned rgb){return lens_paste_view_highlight(rgb);}
+unsigned Foreground(unsigned rgb){return lens_paste_view_ink(rgb);}
 std::wstring Preview(const std::wstring& input){
-    std::wstring out;
-    const std::size_t stop=std::min<std::size_t>(input.size(),256);
-    out.reserve(stop+1);
-    bool space=false;
-    for(std::size_t i=0;i<stop;++i){
-        const wchar_t ch=input[i];
-        if(ch<=32||ch==0x3000||ch==0x2028||ch==0x2029){space=true;continue;}
-        if((ch>=0x202a&&ch<=0x202e)||(ch>=0x2066&&ch<=0x2069))continue;
-        if(space&&!out.empty())out+=L' ';
-        space=false;
-        out+=ch;
-    }
-    if(!out.empty()&&out.back()>=0xd800&&out.back()<=0xdbff)out.pop_back();
-    if(input.size()>stop)out+=L"…";
-    return out.empty()?L"（空白）":out;
+    std::wstring output(257,L'\0');
+    output.resize(lens_paste_view_preview(island_paint::View(input),output.data()));
+    return output;
 }
 void Draw(WidgetCanvas& c,const Rows& rows,std::size_t count,std::size_t selected,int material=0,
           const PasteAppearance& look={},std::size_t base=0,float scroll=0){
-    using Weight=WidgetTextWeight;
-    using Align=WidgetTextAlign;
-    const auto width=static_cast<float>(look.width);
-    const auto font=static_cast<float>(look.fontSize);
-    const auto accent=static_cast<unsigned>(look.accent);
-    const auto highlight=Highlight(accent),ink=Foreground(highlight),pale=Pale(accent);
-    const float radius=static_cast<float>(look.radius),inner=std::min(10.f,radius*.55f);
-    const float stride=RowHeight(look),height=Height(count,look),footer=height-Foot;
-    const float tint=material==1?.66f:material==2?.56f:material==3?.45f:1.f;
-    const float alpha=static_cast<float>(look.opacity)*.01f*tint;
-    const bool contrast=alpha<.68f;
-    // Paint the tint once: an opaque frame underneath would swallow opacity.
-    c.Rounded({0,0,width,height},radius,material?0x080a19:0x14151c,alpha);
-    if(!material){
-        const float spread=std::max(1.f,radius);
-        c.Line(spread,.6f,width-spread,.6f,0xdedfff,.37f,1);
-        c.Line(spread,height-.6f,width-spread,height-.6f,0xc4c5e2,.24f,1);
-        c.Line(.6f,spread,.6f,height-spread,0xc4c5e2,.28f,1);
-        c.Line(width-.6f,spread,width-.6f,height-spread,0xc4c5e2,.28f,1);
-        if(radius>1.f){
-            for(int i=0;i<4;++i)c.AnnularSector(i<2?width-radius:radius,i==0||i==3?radius:height-radius,
-                radius-1,radius,90.f*static_cast<float>(i),90,0xdedfff,.3f);
-        }
-    }
-    const auto label=[&](const std::wstring& text,WidgetRect box,float px,unsigned fg,Weight weight,
-                         Align align=Align::Left,bool selectedRow=false){
-        if(contrast&&!selectedRow){
-            auto shadow=box;shadow.y+=1;
-            c.Text(text,shadow,px,0x000000,.94f,weight,align);
-        }
-        c.Text(text,box,px,fg,1,weight,align);
-    };
-    // Clipboard glyph
-    c.Rounded({16,13,12,14},3,pale);
-    c.Rounded({17.4f,14.4f,9.2f,11.2f},1.7f,0x171821);
-    c.Rounded({18.7f,11,6.6f,4.6f},1.6f,pale);
-    c.Line(19.5f,19,24.5f,19,pale,.9f,1.15f);
-    c.Line(19.5f,22,23,22,pale,.9f,1.15f);
-    label(L"剪贴板",{35,7,130,24},13,0xf1f1fb,Weight::Semibold);
-    const auto counter=selected<count?std::to_wstring(selected+1)+L" / "+std::to_wstring(count):
-        L"共 "+std::to_wstring(count)+L" 条";
-    label(counter,{width-100,7,81,24},11.5f,contrast?0xf1f2fe:0xb8bad1,Weight::Medium,Align::Right);
-    if(!count)label(selected?L"正在确认输入框…":L"还没有可选文本，请先复制文字",{10,Top,width-20,stride},
-                    13,0xededf4,Weight::Medium,Align::Center);
-    const bool more=count>MaxRows;
-    if(count&&c.PushClip({0,Top,width,footer-Top})){
-        for(std::size_t local=0;local<rows.size()&&base+local<count;++local){
-            const auto i=base+local;
-            const float y=Top+(static_cast<float>(i)-scroll)*stride;
-            if(y>=footer||y+stride<=Top)continue;
-            const float cy=y+stride*.5f;
-            const bool active=i==selected;
-            const float right=more?16.f:9.f;
-            const WidgetRect card{8,y+1,width-8-right,stride-2};
-            if(active){
-                // A near-black swatch needs an outline against the dark pane.
-                if(Luminance(highlight)<.035){
-                    c.Rounded(card,inner,pale,.86f);
-                    c.Rounded({card.x+1,card.y+1,card.width-2,card.height-2},
-                              std::max(0.f,inner-1),highlight);
-                }else c.Rounded(card,inner,highlight);
-                c.Rounded({11,cy-6.5f,2.5f,13},1.25f,ink?pale:ink,.96f);
-            }else if(alpha<.47f){
-                // Keep text readable against a bright window under clear glass.
-                c.Rounded(card,inner,0x10111c,.44f-alpha*.46f);
-            }
-            c.Rounded({18,cy-10,24,20},std::min(inner,5.f),active?(ink?0x06070d:0xffffff):0x303142,active?.2f:.94f);
-            label(std::to_wstring(i+1),{18,cy-10,24,20},11.5f,active?ink:0xd0d1e4,
-                  Weight::Semibold,Align::Center,active);
-            const auto weight=active?Weight::Semibold:Weight::Normal;
-            const float available=width-right-59;
-            label(FitWeightedText(c,rows[local],available,font,weight),{49,y+1,available,stride-2},font,
-                  active?ink:0xe7e8f2,weight,Align::Left,active);
-        }
-        c.PopClip();
-    }
-    if(more){
-        const auto track=footer-Top-8;
-        const auto thumb=std::max(18.f,track*static_cast<float>(MaxRows)/static_cast<float>(count));
-        const auto distance=std::clamp(scroll/static_cast<float>(count-MaxRows),0.f,1.f);
-        c.Rounded({width-9.5f,Top+4,2.5f,track},1.25f,0xffffff,.13f);
-        c.Rounded({width-9.5f,Top+4+distance*(track-thumb),2.5f,thumb},1.25f,pale,.86f);
-    }
-    c.Line(15,footer+3,width-15,footer+3,0xffffff,.12f,1);
-    const auto hint=!count?(selected?L"松开关闭 · Esc 取消":L"只记录开启后复制的文本 · 松开关闭"):
-        selected>=count?L"V / 滚轮选择 · 松开关闭 · Esc 取消":L"V / 滚轮切换 · 松开粘贴 · Esc 取消";
-    label(hint,{10,footer+5,width-20,24},width<290?10.5f:11.5f,
-          contrast?0xe1e4f4:0xbec0d5,Weight::Normal,Align::Center);
+    std::array<island_paint::Text,MaxRows+1> views{};
+    for(std::size_t i=0;i<views.size();++i)views[i]=island_paint::View(rows[i]);
+    lens_paste_view_draw(island_paint::Paint(c),views.data(),count,selected,material,&look,base,scroll);
 }
-bool ValidCaret(const RECT& caret,const RECT& bounds){
-    return caret.right>=caret.left && caret.bottom>caret.top &&
-        static_cast<LONGLONG>(caret.right)-caret.left<=96 &&
-        static_cast<LONGLONG>(caret.bottom)-caret.top<=256 &&
-        caret.left>=bounds.left && caret.left<bounds.right &&
-        caret.top>=bounds.top && caret.top<bounds.bottom;
-}
+bool ValidCaret(const RECT& caret,const RECT& bounds){return lens_paste_view_caret(caret,bounds);}
 POINT Place(const RECT& work,const RECT& anchor,SIZE size,unsigned dpi,const PasteAppearance& requested={}){
-    const auto look=Normalize(requested);
-    const LONG gap=MulDiv(8,static_cast<int>(dpi),96);
-    const LONG margin=MulDiv(20,static_cast<int>(dpi),96);
-    LONG x=work.left+(work.right-work.left-size.cx)/2;
-    LONG y=work.top+(work.bottom-work.top-size.cy)/2;
-    if(look.position<=1){
-        x=anchor.left;y=anchor.bottom+gap;
-        if(y+size.cy>work.bottom)y=anchor.top-gap-size.cy;
-    }else if(look.position>=3){
-        y=work.bottom-margin-size.cy;
-        if(look.position==4)x=work.right-margin-size.cx;
-    }
-    x+=MulDiv(look.offsetX,static_cast<int>(dpi),96);
-    y+=MulDiv(look.offsetY,static_cast<int>(dpi),96);
-    x=std::clamp(x,work.left,std::max(work.left,work.right-size.cx));
-    y=std::clamp(y,work.top,std::max(work.top,work.bottom-size.cy));
-    return {x,y};
+    return lens_paste_view_place(work,anchor,size,dpi,requested);
 }
 std::optional<RECT> NativeCaret(HWND foreground,HWND focus,const RECT& bounds){
     GUITHREADINFO info{sizeof(info)};
@@ -402,10 +250,8 @@ struct PastePopup::Impl {
         if(FAILED(GetDpiForMonitor(monitor,MDT_EFFECTIVE_DPI,&x,&y))||!x)x=96;
         const auto width=static_cast<float>(look.width);
         const auto height=paste_view::Height(count,look);
-        const auto maxX=(work.right-work.left)*96/static_cast<LONG>(width);
-        const auto maxY=(work.bottom-work.top)*96/static_cast<LONG>(height);
-        if(std::min(maxX,maxY)<48)return false;
-        const auto next=std::min({x,static_cast<UINT>(maxX),static_cast<UINT>(maxY),768u});
+        const auto next=paste_view::lens_paste_view_dpi(work,count,&look,x);
+        if(!next)return false;
         const auto material=paste_view::VisibleMaterial(look.material,glassReady);
         const SIZE size{MulDiv(static_cast<int>(width),static_cast<int>(next),96),
                         MulDiv(static_cast<int>(height),static_cast<int>(next),96)};

@@ -12,22 +12,22 @@ sealed class PullSyncTarget(val wirePolicy: String) {
         }
     }
 
-    fun resolve(devices: List<DeviceProfile>): DeviceProfile? = when (this) {
-        FirstDevice -> devices.firstOrNull()
-        Disabled -> null
-        is Specific -> devices.firstOrNull { it.id == deviceId }
-    }
+    internal fun recipientIndex(devices: List<DeviceProfile>) = RustRuntime.pullRecipient(
+        wirePolicy, (this as? Specific)?.deviceId.orEmpty(), Array(devices.size) { devices[it].id },
+    )
+
+    fun resolve(devices: List<DeviceProfile>): DeviceProfile? = devices.getOrNull(recipientIndex(devices))
 
     companion object {
         private const val FIRST_DEVICE = "FIRST_DEVICE"
         private const val SPECIFIC_DEVICE = "SPECIFIC_DEVICE"
         private const val DISABLED = "DISABLED"
 
-        fun fromPersisted(policy: String?, deviceId: String?): PullSyncTarget = when {
-            // A pull can send clipboard contents. Only an explicit choice authorizes a recipient.
-            policy == FIRST_DEVICE && deviceId == null -> FirstDevice
-            policy == SPECIFIC_DEVICE && !deviceId.isNullOrBlank() -> Specific(deviceId)
-            else -> Disabled
-        }
+        fun fromPersisted(policy: String?, deviceId: String?): PullSyncTarget =
+            when (RustRuntime.pull(policy.orEmpty().encodeToByteArray(), deviceId == null, !deviceId.isNullOrBlank())) {
+                1 -> FirstDevice
+                2 -> Specific(checkNotNull(deviceId))
+                else -> Disabled
+            }
     }
 }

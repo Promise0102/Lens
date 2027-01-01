@@ -1,4 +1,5 @@
 #include "apps/shell/bongo_cat_session.h"
+#include "vendor/nlohmann/json.hpp"
 
 #include <fstream>
 #include <iostream>

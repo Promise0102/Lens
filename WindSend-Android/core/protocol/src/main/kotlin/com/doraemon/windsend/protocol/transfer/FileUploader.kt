@@ -9,25 +9,18 @@ import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.diagnostics.SystemDiagnosticClock
 import com.doraemon.windsend.diagnostics.currentDiagnosticOpId
 import com.doraemon.windsend.protocol.ProtocolException
+import com.doraemon.windsend.protocol.RustProtocol
 import com.doraemon.windsend.protocol.client.ClientTimeouts
 import com.doraemon.windsend.protocol.io.PositionedByteSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.withContext
-import java.io.Closeable
 import java.io.IOException
 import java.security.SecureRandom
-import java.util.Collections
 import java.util.Locale
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
-import kotlin.math.roundToLong
 
 /**
  * Multi-worker zero-copy streaming file uploader aligned with `windSend-rs/src/route/paste.rs`.
@@ -86,16 +79,11 @@ class FileUploader(
             ),
         )
 
-        val bufferPool = BoundedBufferPool(
-            maxBuffers = effectiveConcurrency,
-            bufferSize = streamBufferBytes,
-        )
         val transferredBytes = AtomicLong(0L)
         val effectiveTotalBytes = AtomicLong(plan.totalBytes)
         val completedFiles = AtomicInteger(0)
         val activeUploads = AtomicInteger(0)
         val throttler = ProgressThrottler()
-        val openSources = Collections.synchronizedSet(mutableSetOf<Closeable>())
 
         fun emitProgress(currentFileName: String, force: Boolean = false) {
             val snapshot = throttler.recordAndMaybeEmit(
@@ -124,13 +112,10 @@ class FileUploader(
             )
             try {
                 val opInfo = plan.toOperationInfo()
-                val probeMode = sendOperationInfoWithPool(
-                    pool = pool,
-                    preference = connectionPreference,
-                    opId = opId,
-                    opInfo = opInfo,
-                    readTimeoutMs = timeouts.readMs,
-                )
+                val probeMode = pool.exchange(connectionPreference) { opened ->
+                    opened.session.sendUploadOperationInfo(opId, opInfo, timeouts.readMs)
+                    opened.mode
+                }
                 onOperationAccepted(probeMode)
                 trace.milestone(
                     event = "transfer.upload.info_accepted",
@@ -141,120 +126,44 @@ class FileUploader(
                 if (plan.files.isEmpty()) {
                     emitProgress(currentFileName = plan.emptyDirs.firstOrNull().orEmpty(), force = true)
                 } else {
-                    val workerPermits = Semaphore(effectiveConcurrency)
                     val usedFileIds = HashSet<Long>(plan.files.size * 2)
                     emitProgress(currentFileName = plan.files.first().displayName, force = true)
 
-                    coroutineScope {
-                        for (entry in plan.files) {
-                            ensureActive()
-                            val fileId = nextUniqueId(usedFileIds)
-                            val maySplit = effectiveConcurrency > 1 &&
-                                entry.readMode != UploadReadMode.SEQUENTIAL_STREAM &&
-                                entry.sizeBytes >= minPartBytes * 2L
-
-                            if (!maySplit) {
-                                workerPermits.acquire()
-                                launch {
-                                    try {
-                                        uploadSingleChunkFile(
-                                            entry = entry,
-                                            opId = opId,
-                                            fileId = fileId,
-                                            pool = pool,
-                                            preference = connectionPreference,
-                                            bufferPool = bufferPool,
-                                            readTimeoutMs = timeouts.transferReadMs,
-                                            openSources = openSources,
-                                            activeUploads = activeUploads,
-                                            effectiveTotalBytes = effectiveTotalBytes,
-                                            onBytesDelta = { delta ->
-                                                transferredBytes.addAndGet(delta.toLong())
-                                                emitProgress(entry.displayName)
-                                            },
-                                        )
-                                        completedFiles.incrementAndGet()
-                                        emitProgress(entry.displayName, force = true)
-                                    } finally {
-                                        workerPermits.release()
-                                    }
+                    val sizes = LongArray(plan.files.size) { index ->
+                        val entry = plan.files[index]
+                        if (entry.readMode == UploadReadMode.SEQUENTIAL_STREAM) -1L else entry.sizeBytes
+                    }
+                    runTransferWorkers(
+                        sizes, effectiveConcurrency, minPartBytes, false, pool, connectionPreference,
+                        streamBufferBytes, activeUploads, nextId = { nextUniqueId(usedFileIds) },
+                    ) { index, fileId ->
+                        val entry = plan.files[index]
+                        val (source, size) = openSourceForUpload(entry, effectiveTotalBytes)
+                        TransferFile(
+                            size = size,
+                            seekable = { source.supportsRandomAccess },
+                            exchange = { opened, chunk, buffer ->
+                                opened.session.uploadFilePart(
+                                    opId = opId,
+                                    fileId = fileId,
+                                    relativePath = entry.relativePath,
+                                    fileSize = size,
+                                    start = chunk.start,
+                                    end = chunk.end,
+                                    source = source,
+                                    buffer = buffer,
+                                    readTimeoutMs = timeouts.transferReadMs,
+                                ) { delta ->
+                                    transferredBytes.addAndGet(delta.toLong())
+                                    emitProgress(entry.displayName)
                                 }
-                            } else {
-                                // Hold the first permit before opening the source so FD count stays
-                                // strictly bounded by effectiveConcurrency even for large file lists.
-                                workerPermits.acquire()
-                                val openedSource = try {
-                                    openSourceForUpload(entry, effectiveTotalBytes)
-                                } catch (err: Throwable) {
-                                    workerPermits.release()
-                                    throw err
-                                }
-                                val source = openedSource.source
-                                val actualFileSize = openedSource.actualSize
-                                openSources.add(source)
-                                val chunks = ChunkPlanner.plan(
-                                    fileSize = actualFileSize,
-                                    supportsRandomAccess = source.supportsRandomAccess,
-                                    maxConcurrency = effectiveConcurrency,
-                                    minPartBytes = minPartBytes,
-                                )
-                                val remainingChunks = AtomicInteger(chunks.size)
-                                val sourceClosed = AtomicBoolean(false)
-
-                                fun closeSharedSourceOnce() {
-                                    if (sourceClosed.compareAndSet(false, true)) {
-                                        openSources.remove(source)
-                                        runCatching { source.close() }
-                                    }
-                                }
-
-                                var firstPermitConsumed = false
-                                try {
-                                    chunks.forEachIndexed { index, chunk ->
-                                        if (index > 0) {
-                                            workerPermits.acquire()
-                                        } else {
-                                            firstPermitConsumed = true
-                                        }
-                                        launch {
-                                            try {
-                                                uploadRangeWithPool(
-                                                    entry = entry,
-                                                    actualFileSize = actualFileSize,
-                                                    opId = opId,
-                                                    fileId = fileId,
-                                                    chunk = chunk,
-                                                    source = source,
-                                                    pool = pool,
-                                                    preference = connectionPreference,
-                                                    bufferPool = bufferPool,
-                                                    readTimeoutMs = timeouts.transferReadMs,
-                                                    activeUploads = activeUploads,
-                                                    onBytesDelta = { delta ->
-                                                        transferredBytes.addAndGet(delta.toLong())
-                                                        emitProgress(entry.displayName)
-                                                    },
-                                                )
-                                                if (remainingChunks.decrementAndGet() == 0) {
-                                                    closeSharedSourceOnce()
-                                                    completedFiles.incrementAndGet()
-                                                    emitProgress(entry.displayName, force = true)
-                                                }
-                                            } finally {
-                                                workerPermits.release()
-                                            }
-                                        }
-                                    }
-                                } catch (err: Throwable) {
-                                    if (!firstPermitConsumed) {
-                                        workerPermits.release()
-                                    }
-                                    // Leave shared source in openSources so the outer NonCancellable
-                                    // finally closes it only after coroutineScope joins all sibling workers.
-                                    throw err
-                                }
-                            }
-                        }
+                            },
+                            close = source::close,
+                            completed = {
+                                completedFiles.incrementAndGet()
+                                emitProgress(entry.displayName, force = true)
+                            },
+                        )
                     }
                 }
 
@@ -263,7 +172,7 @@ class FileUploader(
                     (clock.monotonicNanos() - startNanos).coerceAtLeast(0L),
                 )
                 val finalTotalBytes = effectiveTotalBytes.get()
-                val avgBytesPerSec = computeAverageBytesPerSecond(finalTotalBytes, elapsedMs)
+                val avgBytesPerSec = RustProtocol.averageRate(finalTotalBytes, elapsedMs)
                 val result = UploadResult(
                     opId = opId,
                     fileCount = plan.totalFiles,
@@ -324,120 +233,8 @@ class FileUploader(
                 throw err
             } finally {
                 withContext(NonCancellable) {
-                    val leakedSources = synchronized(openSources) {
-                        openSources.toList().also { openSources.clear() }
-                    }
-                    for (source in leakedSources) {
-                        runCatching { source.close() }
-                    }
                     pool.close()
                 }
-            }
-        }
-    }
-
-    private suspend fun sendOperationInfoWithPool(
-        pool: SessionPool,
-        preference: ConnectionPreference,
-        opId: Long,
-        opInfo: com.doraemon.windsend.protocol.UploadOperationInfo,
-        readTimeoutMs: Int,
-    ): ConnectionMode {
-        val opened = pool.acquire(preference)
-        var healthy = false
-        return try {
-            opened.session.sendUploadOperationInfo(
-                opId = opId,
-                info = opInfo,
-                readTimeoutMs = readTimeoutMs,
-            )
-            healthy = true
-            opened.mode
-        } finally {
-            if (healthy) {
-                pool.release(opened)
-            } else {
-                pool.discard(opened)
-            }
-        }
-    }
-
-    private suspend fun uploadSingleChunkFile(
-        entry: UploadSourceEntry,
-        opId: Long,
-        fileId: Long,
-        pool: SessionPool,
-        preference: ConnectionPreference,
-        bufferPool: BoundedBufferPool,
-        readTimeoutMs: Int,
-        openSources: MutableSet<Closeable>,
-        activeUploads: AtomicInteger,
-        effectiveTotalBytes: AtomicLong,
-        onBytesDelta: (Int) -> Unit,
-    ) {
-        val openedSource = openSourceForUpload(entry, effectiveTotalBytes)
-        val source = openedSource.source
-        openSources.add(source)
-        try {
-            uploadRangeWithPool(
-                entry = entry,
-                actualFileSize = openedSource.actualSize,
-                opId = opId,
-                fileId = fileId,
-                chunk = ChunkRange(0L, openedSource.actualSize),
-                source = source,
-                pool = pool,
-                preference = preference,
-                bufferPool = bufferPool,
-                readTimeoutMs = readTimeoutMs,
-                activeUploads = activeUploads,
-                onBytesDelta = onBytesDelta,
-            )
-        } finally {
-            openSources.remove(source)
-            runCatching { source.close() }
-        }
-    }
-
-    private suspend fun uploadRangeWithPool(
-        entry: UploadSourceEntry,
-        actualFileSize: Long,
-        opId: Long,
-        fileId: Long,
-        chunk: ChunkRange,
-        source: PositionedByteSource,
-        pool: SessionPool,
-        preference: ConnectionPreference,
-        bufferPool: BoundedBufferPool,
-        readTimeoutMs: Int,
-        activeUploads: AtomicInteger,
-        onBytesDelta: (Int) -> Unit,
-    ) {
-        val opened = pool.acquire(preference)
-        val buffer = bufferPool.borrow()
-        var healthy = false
-        activeUploads.incrementAndGet()
-        try {
-            opened.session.uploadFilePart(
-                opId = opId,
-                fileId = fileId,
-                relativePath = entry.relativePath,
-                fileSize = actualFileSize,
-                start = chunk.start,
-                end = chunk.end,
-                source = source,
-                buffer = buffer,
-                readTimeoutMs = readTimeoutMs,
-                onBytesWritten = onBytesDelta,
-            )
-            healthy = true
-        } finally {
-            activeUploads.decrementAndGet()
-            bufferPool.recycle(buffer)
-            if (healthy) {
-                pool.release(opened)
-            } else {
-                pool.discard(opened)
             }
         }
     }
@@ -473,23 +270,27 @@ class FileUploader(
                 "Source '${entry.displayName}' reported negative size ($actualSize)",
             )
         }
-        if (actualSize != entry.sizeBytes) {
-            // Adapt lazily to the live FileChannel size instead of aborting the batch when SAF
-            // folders report stale COLUMN_SIZE metadata; desktop windSend-rs validates each file's
-            // completeness strictly against that file's wire head.fileSize.
-            val delta = actualSize - entry.sizeBytes
-            effectiveTotalBytes.updateAndGet { (it + delta).coerceAtLeast(0L) }
-            diagnostics.record(
-                level = DiagnosticLevel.DEBUG,
-                stage = DiagnosticStage.TRANSFER,
-                event = "transfer.upload.source_size_adjusted",
-                opId = currentDiagnosticOpId(),
-                fields = mapOf(
-                    "fileName" to entry.displayName,
-                    "plannedBytes" to entry.sizeBytes.toString(),
-                    "actualBytes" to actualSize.toString(),
-                ),
-            )
+        try {
+            if (actualSize != entry.sizeBytes) {
+                // Adapt lazily to the live FileChannel size instead of aborting the batch when SAF
+                // folders report stale COLUMN_SIZE metadata; desktop windSend-rs validates each file's
+                // completeness strictly against that file's wire head.fileSize.
+                effectiveTotalBytes.updateAndGet { RustProtocol.adjustedSize(it, entry.sizeBytes, actualSize) }
+                diagnostics.record(
+                    level = DiagnosticLevel.DEBUG,
+                    stage = DiagnosticStage.TRANSFER,
+                    event = "transfer.upload.source_size_adjusted",
+                    opId = currentDiagnosticOpId(),
+                    fields = mapOf(
+                        "fileName" to entry.displayName,
+                        "plannedBytes" to entry.sizeBytes.toString(),
+                        "actualBytes" to actualSize.toString(),
+                    ),
+                )
+            }
+        } catch (err: Throwable) {
+            runCatching { source.close() }
+            throw err
         }
         return OpenedUploadSource(source = source, actualSize = actualSize)
     }
@@ -506,38 +307,9 @@ class FileUploader(
         }
     }
 
-    private fun computeAverageBytesPerSecond(totalBytes: Long, elapsedMs: Long): Long {
-        if (totalBytes <= 0L) return 0L
-        val safeElapsedMs = elapsedMs.coerceAtLeast(1L)
-        return ((totalBytes.toDouble() * 1_000.0) / safeElapsedMs.toDouble()).roundToLong()
-    }
-
     private fun formatMbps(bytesPerSecond: Long): String {
         val mbps = (bytesPerSecond.toDouble() * 8.0) / 1_000_000.0
         return String.format(Locale.US, "%.2f", mbps)
-    }
-
-    private class BoundedBufferPool(
-        private val maxBuffers: Int,
-        private val bufferSize: Int,
-    ) {
-        private val lock = Any()
-        private val available = ArrayDeque<ByteArray>(maxBuffers)
-
-        fun borrow(): ByteArray {
-            synchronized(lock) {
-                if (available.isNotEmpty()) return available.removeLast()
-            }
-            return ByteArray(bufferSize)
-        }
-
-        fun recycle(buffer: ByteArray) {
-            synchronized(lock) {
-                if (available.size < maxBuffers) {
-                    available.addLast(buffer)
-                }
-            }
-        }
     }
 
     companion object {

@@ -9,13 +9,13 @@
 namespace lume::platform::windows::ui_font {
 // One policy for native component labels and their measuring/editing paths.
 // A mixed Chinese label uses YaHei UI as a whole to preserve shaping/spacing.
+extern "C" {
+bool lens_font_chinese(const wchar_t*,size_t);
+const wchar_t* lens_font_family(const wchar_t*,size_t);
+void lens_font_resolve(const wchar_t*,wchar_t*);
+}
 inline bool IsChinese(std::wstring_view text) {
-    for (const wchar_t c : text) {
-        if ((c >= 0x2e80 && c <= 0x9fff) || (c >= 0xf900 && c <= 0xfaff) ||
-            (c >= 0xfe30 && c <= 0xfe4f) || (c >= 0xff00 && c <= 0xffef) ||
-            (c >= 0xd840 && c <= 0xd87f)) return true;
-    }
-    return false;
+    return lens_font_chinese(text.data(),text.size());
 }
 inline bool Available(const wchar_t* family) {
     LOGFONTW request{};
@@ -33,18 +33,12 @@ inline bool Available(const wchar_t* family) {
     return found;
 }
 inline std::wstring Resolve(const wchar_t* preferred) {
-    for (const auto family : {preferred, L"Segoe UI", L"Microsoft YaHei UI", L"Tahoma"})
-        if (family && *family && Available(family)) return family;
-    LOGFONTW stock{};
-    if (GetObjectW(GetStockObject(DEFAULT_GUI_FONT), sizeof(stock), &stock) && stock.lfFaceName[0])
-        return stock.lfFaceName;
-    return L"Arial";
+    wchar_t name[LF_FACESIZE]{};
+    lens_font_resolve(preferred,name);
+    return name;
 }
 inline const wchar_t* Family(std::wstring_view text = {}) {
-    // Cache names only, never font handles or graphics resources.
-    static const auto latin = Resolve(L"Segoe UI");
-    static const auto chinese = Resolve(L"Microsoft YaHei UI");
-    return (IsChinese(text) ? chinese : latin).c_str();
+    return lens_font_family(text.data(),text.size());
 }
 inline std::unique_ptr<Gdiplus::Font> GdiPlus(const wchar_t* preferred, float size,
                                             int style = Gdiplus::FontStyleRegular) {

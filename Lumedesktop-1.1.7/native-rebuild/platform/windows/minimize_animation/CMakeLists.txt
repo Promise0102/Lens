@@ -116,7 +116,32 @@ if(LUME_MINIMIZE_STANDALONE AND BUILD_TESTING)
     WIN32_LEAN_AND_MEAN NOMINMAX WINVER=0x0A00 _WIN32_WINNT=0x0A00)
   add_dependencies(lume-minimize-animation-runtime-test LumeMinimizeHost)
   add_executable(lume-minimize-animation-session-test "${LUME_MINIMIZE_ROOT}/tests/unit/minimize_animation_session_test.cpp")
-  target_link_libraries(lume-minimize-animation-session-test PRIVATE lume-minimize-animation-session)
+  # Only the standalone session test needs Cargo. The Host, Hook and
+  # runtime can still build without the Rust toolchain for their architecture.
+  if(LUME_MINIMIZE_BITS EQUAL 64)
+    set(_session_target x86_64-pc-windows-msvc)
+  else()
+    set(_session_target i686-pc-windows-msvc)
+  endif()
+  get_filename_component(_session_rust "${LUME_MINIMIZE_ROOT}/../../rust" ABSOLUTE)
+  if(DEFINED ENV{CARGO_TARGET_DIR} AND IS_ABSOLUTE "$ENV{CARGO_TARGET_DIR}")
+    file(TO_CMAKE_PATH "$ENV{CARGO_TARGET_DIR}" _session_cargo)
+  else()
+    set(_session_cargo "${CMAKE_BINARY_DIR}/cargo")
+  endif()
+  set(_session_model "${CMAKE_CURRENT_BINARY_DIR}/lens_minimize_model.lib")
+  add_custom_target(lume-minimize-session-model
+    COMMAND "${CMAKE_COMMAND}" -E env "RUSTFLAGS=-C target-feature=+crt-static"
+            cargo build --release --locked -p lens-core --target "${_session_target}" --target-dir "${_session_cargo}"
+    # A clean of this CMake tree must never delete a shared Cargo output.
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "${_session_cargo}/${_session_target}/release/lens_core.lib" "${_session_model}"
+    WORKING_DIRECTORY "${_session_rust}"
+    BYPRODUCTS "${_session_model}"
+    VERBATIM)
+  add_dependencies(lume-minimize-animation-session-test lume-minimize-session-model)
+  target_link_libraries(lume-minimize-animation-session-test PRIVATE lume-minimize-animation-session
+    "${_session_model}" kernel32 ntdll userenv ws2_32 dbghelp gdiplus gdi32 user32)
   target_compile_definitions(lume-minimize-animation-session-test PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
   add_dependencies(lume-minimize-animation-session-test LumeMinimizeHost)
   if(MINGW)

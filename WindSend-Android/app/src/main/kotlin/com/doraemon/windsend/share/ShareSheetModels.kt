@@ -87,12 +87,3 @@ sealed interface ShareSheetState : ShareSessionState {
 
     data class CompanionTargetUnavailable(val deviceId: String, val diagnosticOpId: String) : ShareSheetState
 }
-
-internal fun shouldDismissSheetDrag(
-    offsetPx: Float,
-    velocityPxPerSec: Float,
-    dismissDistancePx: Float,
-    dismissVelocityPxPerSec: Float,
-): Boolean {
-    return offsetPx >= dismissDistancePx || velocityPxPerSec >= dismissVelocityPxPerSec
-}

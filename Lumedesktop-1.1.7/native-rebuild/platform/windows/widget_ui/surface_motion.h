@@ -4,53 +4,45 @@
 namespace lume::platform::windows {
 // A window owns one short-lived timer. Only the drawing follows these
 // fractions. Input, selection and dismissal always use the live target.
+struct SurfaceMotion;
+extern "C" {
+float lens_surface_highlight(const SurfaceMotion*,int) noexcept;
+BYTE lens_surface_opacity(const SurfaceMotion*) noexcept;
+void lens_surface_finish(SurfaceMotion*) noexcept;
+void lens_surface_start(SurfaceMotion*,int,bool,bool,ULONGLONG) noexcept;
+bool lens_surface_tick(SurfaceMotion*,ULONGLONG) noexcept;
+}
 struct SurfaceMotion {
     static constexpr UINT_PTR Timer=0x6a43;
     ULONGLONG opened=0,changed=0;
     int target=-1,previous=-1;
     float entry=1,mix=1,from=0,leaving=0;
 
-    float Highlight(int item) const {
-        if(item<0)return 0;
-        if(item==target)return from+(1-from)*mix;
-        return item==previous?leaving*(1-mix):0;
-    }
-    BYTE Opacity() const {
-        // The shared hit surface has alpha 1. Keep it above the rounding
-        // threshold even on the first frame of a layered window.
-        return static_cast<BYTE>(144+111*entry);
-    }
+    float Highlight(int item) const { return lens_surface_highlight(this,item); }
+    BYTE Opacity() const { return lens_surface_opacity(this); }
     void Finish(HWND window) {
         if(window)KillTimer(window,Timer);
-        entry=mix=1;opened=changed=0;
+        lens_surface_finish(this);
     }
     bool Arm(HWND window) {
         BOOL enabled=FALSE;
         if(SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&enabled,0)&&enabled&&
            ((opened||changed)||SetTimer(window,Timer,15,nullptr)))return true;
-        Finish(window);return false;
+        if(window)KillTimer(window,Timer);
+        return false;
     }
     void Enter(HWND window) {
         Finish(window);
-        target=previous=-1;
-        if(Arm(window)){entry=0;opened=GetTickCount64();}
+        const bool armed=Arm(window);
+        lens_surface_start(this,-1,true,armed,armed?GetTickCount64():0);
     }
     void Move(HWND window,int next) {
         if(target==next)return;
-        const float incoming=Highlight(next);
-        leaving=Highlight(target);previous=target;target=next;from=incoming;
-        if(Arm(window)){changed=GetTickCount64();mix=0;}
+        const bool armed=Arm(window);
+        lens_surface_start(this,next,false,armed,armed?GetTickCount64():0);
     }
     bool Tick(HWND window) {
-        const auto now=GetTickCount64();
-        const bool repaint=changed!=0;
-        const auto advance=[now](ULONGLONG& start,unsigned duration){
-            if(!start||now-start>=duration){start=0;return 1.f;}
-            const float t=1.f-static_cast<float>(now-start)/duration;
-            return 1.f-t*t;
-        };
-        entry=advance(opened,150);
-        mix=advance(changed,100);
+        const bool repaint=lens_surface_tick(this,GetTickCount64());
         if(!opened&&!changed)KillTimer(window,Timer);
         return repaint;
     }

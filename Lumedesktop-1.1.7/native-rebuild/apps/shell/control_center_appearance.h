@@ -5,6 +5,7 @@
 #include <string_view>
 
 namespace lume::shell {
+struct CenterChoice { int id=-1; bool failed=false; };
 // The material choice belongs to the control center. Optical parameters and
 // corner radius use its own component in the shared glass settings session.
 class ControlCenterAppearance final {
@@ -13,11 +14,9 @@ public:
     std::wstring State() const;
     std::optional<std::wstring> HandleMessage(std::wstring_view message);
 private:
-    bool Save(const std::string& value) const;
     void Apply() const;
     std::string path_;
-    std::string material_ = "follow";
-    bool saveFailed_ = false;
+    CenterChoice choice_;
 };
 }
 

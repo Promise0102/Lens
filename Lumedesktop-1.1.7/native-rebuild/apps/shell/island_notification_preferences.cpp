@@ -1,119 +1,40 @@
 #include "apps/shell/island_notification_preferences.h"
-#include "vendor/nlohmann/json.hpp"
-#include <array>
+#include "apps/shell/island_settings_ffi.h"
 #include <utility>
 
 namespace lume::shell {
 namespace {
-using Json = nlohmann::json;
-using Preferences = IslandNotificationSettings;
-constexpr std::size_t MaxFileBytes = 4096, MaxCommandCharacters = 1024;
-struct Flag { const char* key; bool Preferences::* member; };
-constexpr std::array Flags{
-    Flag{"waterEnabled", &Preferences::waterEnabled},
-    Flag{"standEnabled", &Preferences::standEnabled}, Flag{"sleepEnabled", &Preferences::sleepEnabled},
-    Flag{"offWorkEnabled", &Preferences::offWorkEnabled},
-    Flag{"weatherSevere", &Preferences::weatherSevere},
-    Flag{"weatherRain", &Preferences::weatherRain}, Flag{"weatherTemperatureDrop", &Preferences::weatherTemperatureDrop},
-    Flag{"messagesQQ", &Preferences::messagesQQ},
-    Flag{"messagesWeChat", &Preferences::messagesWeChat}, Flag{"messagePreview", &Preferences::messagePreview},
-    Flag{"updateEnabled", &Preferences::updateEnabled},
-    Flag{"wechatSummaries", &Preferences::wechatSummaries},
-    Flag{"messagesAI", &Preferences::messagesAI}, Flag{"codexTasks", &Preferences::codexTasks}};
-struct Number { const char* key; int Preferences::* member; int minimum, maximum; bool history = false; };
-constexpr std::array Numbers{
-    Number{"waterIntervalMinutes", &Preferences::waterIntervalMinutes, 15, 240},
-    Number{"waterGoal", &Preferences::waterGoal, 1, 20},
-    Number{"standIntervalMinutes", &Preferences::standIntervalMinutes, 15, 240},
-    Number{"sleepLeadMinutes", &Preferences::sleepLeadMinutes, 0, 120},
-    Number{"temperatureDropDegrees", &Preferences::temperatureDropDegrees, 1, 15},
-    Number{"historyWeChatLimit", &Preferences::historyWeChatLimit, 1, 15, true},
-    Number{"historyQQLimit", &Preferences::historyQQLimit, 1, 15, true},
-    Number{"historyAILimit", &Preferences::historyAILimit, 1, 15, true}};
-bool Time(const std::string& value) {
-    if (value.size() != 5 || value[2] != ':') return false;
-    for (const auto index : {0, 1, 3, 4}) if (value[index] < '0' || value[index] > '9') return false;
-    return (value[0] - '0') * 10 + value[1] - '0' < 24 &&
-        (value[3] - '0') * 10 + value[4] - '0' < 60;
+using namespace island_settings;
+using Preferences=IslandNotificationSettings;
+using Change=IslandNotificationChange;
+constexpr std::size_t MaxFileBytes=4096;
+
+struct View {
+    IslandNotificationValues values;
+    Bytes sleep,work,style;
+    explicit View(const Preferences& p):values(p),sleep(Borrow(p.sleepTime)),work(Borrow(p.offWorkTime)),style(Borrow(p.offWorkStyle)){}
+};
+struct Receiver {
+    void* ctx;
+    void (*receive)(void*,const View*) noexcept;
+};
+struct Status {
+    std::uint64_t revision;
+    Bytes loaded,error;
+    bool applied,saved;
+};
+static_assert(sizeof(View)==96&&sizeof(Status)==48&&sizeof(Change)==8);
+extern "C" {
+bool lens_island_settings_read(Bytes,const View*,Receiver) noexcept;
+void lens_island_settings_write(const View*,const Status*,Writer) noexcept;
+Change lens_island_settings_command(Text,const View*,const View*,bool runtime,bool enabled,Receiver) noexcept;
 }
-Json Encode(const Preferences& value) {
-    Json result = Json::object();
-    for (const auto& field : Flags) result[field.key] = value.*field.member;
-    for (const auto& field : Numbers) result[field.key] = value.*field.member;
-    result["sleepTime"] = value.sleepTime;
-    result["offWorkTime"] = value.offWorkTime;
-    result["offWorkStyle"] = value.offWorkStyle;
-    return result;
-}
-bool Set(Preferences& next, const std::string& key, const Json& value) {
-    for (const auto& field : Flags) if (key == field.key) {
-        if (!value.is_boolean()) return false;
-        next.*field.member = value.get<bool>(); return true;
-    }
-    for (const auto& field : Numbers) if (key == field.key) {
-        if (!value.is_number_integer() || value < field.minimum || value > field.maximum) return false;
-        next.*field.member = value.get<int>(); return true;
-    }
-    if (key == "offWorkStyle") {
-        if (!value.is_string() || (value != "default" && value != "countdown")) return false;
-        next.offWorkStyle = value.get<std::string>(); return true;
-    }
-    if ((key != "sleepTime" && key != "offWorkTime") || !value.is_string() || !Time(value.get<std::string>())) return false;
-    if (key == "sleepTime") next.sleepTime = value.get<std::string>();
-    else next.offWorkTime = value.get<std::string>();
-    return true;
-}
-bool DecodeCurrent(const Json& json, Preferences& result) {
-    if (!json.is_object()) return false;
-    const bool legacy = !json.contains("updateEnabled");
-    const bool prior = !json.contains("wechatSummaries");
-    const bool beforeAI = !json.contains("messagesAI");
-    const bool beforeLimits = !json.contains("historyWeChatLimit");
-    if ((beforeAI && !beforeLimits) || (legacy && !prior) || (prior && !beforeAI) || beforeAI != !json.contains("codexTasks")) return false;
-    if (json.size() != Flags.size() + Numbers.size() + 3 - (legacy ? 1 : 0) -
-                       (prior ? 1 : 0) - (beforeAI ? 2 : 0) - (beforeLimits ? 3 : 0)) return false;
-    for (const auto& field : Flags)
-        if (!json.contains(field.key) && !(legacy && field.member == &Preferences::updateEnabled) &&
-            !(prior && field.member == &Preferences::wechatSummaries) &&
-            !(beforeAI && (field.member == &Preferences::messagesAI || field.member == &Preferences::codexTasks))) return false;
-    for (const auto& field : Numbers) if (!json.contains(field.key) && !(beforeLimits && field.history)) return false;
-    if (!json.contains("sleepTime") || !json.contains("offWorkTime") || !json.contains("offWorkStyle")) return false;
-    Preferences next;
-    for (const auto& item : json.items()) {
-        // Upgrade the retired sound style only when reading an existing file.
-        if (item.key() == "offWorkStyle" && item.value() == "squidward") next.offWorkStyle = "countdown";
-        else if (!Set(next, item.key(), item.value())) return false;
-    }
-    next.updateEnabled = false;
-    if (!next.messagesWeChat || !next.messagePreview) next.wechatSummaries = false;
-    result = std::move(next); return true;
-}
-bool Decode(const Json& json, Preferences& result) {
-    if (!json.is_object()) return false;
-    if (json.contains("offWorkStyle")) return DecodeCurrent(json, result);
-    // Version 1 had two exact historical shapes. Validate every old field
-    // before folding its master switch into the effective child choices.
-    for (const auto* key : {"careEnabled", "weatherEnabled", "messagesEnabled"})
-        if (!json.contains(key) || !json[key].is_boolean()) return false;
-    const bool hasWork = json.contains("offWorkEnabled");
-    if (hasWork != json.contains("offWorkTime") || json.size() != (hasWork ? 20 : 18)) return false;
-    auto normalized = json;
-    for (const auto* key : {"careEnabled", "weatherEnabled", "messagesEnabled"}) normalized.erase(key);
-    if (!hasWork) { normalized["offWorkEnabled"] = false; normalized["offWorkTime"] = "18:00"; }
-    normalized["offWorkStyle"] = "default";
-    Preferences next;
-    if (!DecodeCurrent(normalized, next)) return false;
-    if (!json["careEnabled"].get<bool>())
-        next.waterEnabled = next.standEnabled = next.sleepEnabled = next.offWorkEnabled = false;
-    if (!json["weatherEnabled"].get<bool>())
-        next.weatherSevere = next.weatherRain = next.weatherTemperatureDrop = false;
-    if (!json["messagesEnabled"].get<bool>()) next.messagesQQ = next.messagesWeChat = false;
-    result = std::move(next); return true;
-}
-bool VersionOne(const Json& value) { return value.is_number_integer() && value == 1; }
-std::wstring WideAscii(const Json& value) {
-    const auto encoded = value.dump(-1, ' ', true);
-    return {encoded.begin(), encoded.end()};
+Receiver Receive(Preferences& next){
+    return {&next,[](void* ctx,const View* candidate)noexcept{
+        auto& p=*static_cast<Preferences*>(ctx);
+        static_cast<IslandNotificationValues&>(p)=candidate->values;
+        p.sleepTime=candidate->sleep.View();p.offWorkTime=candidate->work.View();p.offWorkStyle=candidate->style.View();
+    }};
 }
 std::string SettingsPath(const std::string& islandPath) {
     if (islandPath.empty()) return {};
@@ -121,65 +42,56 @@ std::string SettingsPath(const std::string& islandPath) {
     return dot != std::string::npos && dot + 5 == islandPath.size()
         ? islandPath.substr(0, dot) + "-notifications.json" : islandPath + ".notifications.json";
 }
-}  // namespace
-IslandNotificationPreferences::IslandNotificationPreferences(settings::IFileStore& files, const std::string& islandPath)
-    : files_(files), path_(SettingsPath(islandPath)) { Load(); }
-void IslandNotificationPreferences::Load() {
-    if (path_.empty() || !files_.Exists(path_)) return;
+}
+IslandNotificationPreferences::IslandNotificationPreferences(settings::IFileStore& files,const std::string& islandPath)
+    : files_(files),path_(SettingsPath(islandPath)){Load();}
+void IslandNotificationPreferences::Load(){
+    if(path_.empty()||!files_.Exists(path_))return;
     std::string data;
-    if (files_.ReadBounded(path_, MaxFileBytes, data)) {
-        const auto value = Json::parse(data, nullptr, false);
-        if (value.is_object() && value.size() == 2 && value.contains("version") && value.contains("preferences") &&
-            value["version"].is_number_integer() && (value["version"]==1 || value["version"]==2) &&
-            Decode(value["preferences"], preferences_)) {
-            // Prior consent covered a single visible top row only. BrimDeck
-            // can read the visible list for each account, so ask again.
-            if (value["version"]==1) preferences_.wechatSummaries = false;
-            loaded_ = "loaded"; return;
-        }
+    const View defaults(preferences_);
+    Preferences next;
+    if(files_.ReadBounded(path_,MaxFileBytes,data)&&lens_island_settings_read(Borrow(data),&defaults,Receive(next))){
+        preferences_=std::move(next);loaded_="loaded";return;
     }
-    // Reject the entire payload on malformed fields; a partial migration must
-    // never opt the user into receiving notifications.
-    preferences_ = Preferences{}; preferences_.updateEnabled = false; loaded_ = "failed"; error_ = "load";
+    loaded_="failed";error_="load";
 }
-bool IslandNotificationPreferences::Commit(const Preferences& next) {
-    if (path_.empty()) { error_ = "save"; return false; }
-    const auto data = Json{{"version", 2}, {"preferences", Encode(next)}}.dump();
-    const auto temporary = path_ + ".tmp";
-    if (data.size() <= MaxFileBytes && files_.Write(temporary, data) && files_.Rename(temporary, path_)) {
-        preferences_ = next; loaded_ = "loaded"; error_.clear(); return true;
+bool IslandNotificationPreferences::Commit(const Preferences& next){
+    if(path_.empty()){error_="save";return false;}
+    const View view(next);
+    std::string data;
+    lens_island_settings_write(&view,nullptr,Write(data));
+    if(Replace(files_,path_,data,MaxFileBytes)){
+        preferences_=next;loaded_="loaded";error_.clear();return true;
     }
-    files_.Remove(temporary); error_ = "save"; return false;
+    error_="save";return false;
 }
-std::wstring IslandNotificationPreferences::State(bool applied, bool saved) const {
-    return WideAscii(Json{{"version", 1}, {"type", "island-notifications-state"},
-        {"preferences", Encode(preferences_)}, {"revision", revision_}, {"loaded", loaded_},
-        {"result", applied ? "applied" : "snapshot"}, {"saved", saved}, {"error", error_},
-        {"availability", "not-connected"}, {"receiving", false}});
+std::wstring IslandNotificationPreferences::State(bool applied,bool saved)const{
+    const Status status{revision_,Borrow(loaded_),Borrow(error_),applied,saved};
+    const View view(preferences_);
+    std::string data;
+    lens_island_settings_write(&view,&status,Write(data));
+    return {data.begin(),data.end()}; // The schema only permits ASCII values.
 }
-std::wstring IslandNotificationPreferences::State() const { return State(false, false); }
-std::optional<std::wstring> IslandNotificationPreferences::Handle(std::wstring_view raw) {
-    if (raw.size() > MaxCommandCharacters || raw.find(L"island-notifications") == std::wstring_view::npos) return {};
-    const auto message = Json::parse(raw, nullptr, false);
-    if (!message.is_object() || !message.contains("scope") || message["scope"] != "island-notifications") return {};
-    const bool common = message.contains("version") && VersionOne(message["version"]) &&
-        message.contains("action") && message["action"].is_string();
-    if (common && message["action"] == "snapshot" && message.size() == 3) return State();
-    ++revision_;
-    const auto invalid = [&]() { error_ = "invalid"; return State(true, false); };
-    if (!common) return invalid();
-    Preferences next = preferences_;
-    if (message["action"] == "reset" && message.size() == 3) next = Preferences{};
-    else if (message["action"] == "set" && message.size() == 5 && message.contains("key") && message["key"].is_string() &&
-             message.contains("value")) {
-        if (message["key"] == "updateEnabled" || !Set(next, message["key"].get<std::string>(), message["value"])) return invalid();
-    } else return invalid();
-    if (!next.messagesWeChat || !next.messagePreview) {
-        if (message["action"] == "set" && message["key"] == "wechatSummaries" && next.wechatSummaries)
-            return invalid();
-        next.wechatSummaries = false;
+std::wstring IslandNotificationPreferences::State()const{return State(false,false);}
+std::optional<std::wstring> IslandNotificationPreferences::Handle(std::wstring_view raw,Change* effect,bool enabled){
+    using Op=Change::Op;
+    if(effect)*effect={};
+    const Preferences initial;
+    Preferences next;
+    const View before(preferences_),defaults(initial);
+    const auto plan=lens_island_settings_command({raw.data(),raw.size()},&before,&defaults,effect!=nullptr,enabled,Receive(next));
+    switch(plan.op){
+    case Op::Ignore:return {};
+    case Op::Snapshot:return State();
+    case Op::Invalid:++revision_;error_="invalid";return State(true,false);
+    case Op::Apply:
+        ++revision_;
+        if(!Commit(next))return State(true,false);
+        if(effect)*effect=plan;
+        return State(true,true);
+    default:
+        if(effect)*effect=plan;
+        return State(true,false);
     }
-    const bool saved = Commit(next);
-    return State(true, saved);
 }
-}  // namespace lume::shell
+} // namespace lume::shell

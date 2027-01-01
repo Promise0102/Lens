@@ -10,6 +10,7 @@ add_library(lume-music-preferences STATIC
 )
 target_include_directories(lume-music-preferences PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(lume-music-preferences PUBLIC cxx_std_17)
+target_link_libraries(lume-music-preferences PRIVATE lens-rust-core)
 lume_enable_native_warnings(lume-music-preferences)
 
 add_library(lume-desktop-icons-session STATIC apps/shell/desktop_icons_session.cpp)
@@ -168,14 +169,9 @@ target_link_libraries(lume-today-todo-session PUBLIC lume-native-calendar lume-w
 lume_enable_native_warnings(lume-today-todo-session)
 
 add_library(lume-desktop-application STATIC apps/shell/desktop_application.cpp apps/shell/glass_settings_session.cpp apps/shell/diagnostic_operations.cpp apps/shell/island_adapter.cpp apps/shell/music_session.cpp apps/shell/local_music_background.cpp platform/windows/application_tray.cpp
-  platform/windows/shell_activation.cpp platform/windows/music_system_fonts.cpp apps/shell/music_font_asset_session.cpp)
+  platform/windows/music_system_fonts.cpp apps/shell/music_font_asset_session.cpp)
 target_sources(lume-desktop-application PRIVATE apps/shell/mifi_session.cpp apps/shell/mifi_feed.cpp apps/shell/control_center_appearance.cpp)
 target_link_libraries(lume-desktop-application PRIVATE lume-widget-window advapi32)
-
-add_library(lume-desktop-service-lifecycle STATIC apps/shell/desktop_service_lifecycle.cpp)
-target_include_directories(lume-desktop-service-lifecycle PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_compile_features(lume-desktop-service-lifecycle PUBLIC cxx_std_17)
-lume_enable_native_warnings(lume-desktop-service-lifecycle)
 
 add_library(lume-music-library-coordinator STATIC apps/shell/music_library_coordinator.cpp)
 target_include_directories(lume-music-library-coordinator PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
@@ -208,6 +204,7 @@ add_library(lume-island-media-adapter STATIC apps/shell/island_media_adapter.cpp
 target_include_directories(lume-island-media-adapter PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_definitions(lume-island-media-adapter PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_compile_features(lume-island-media-adapter PUBLIC cxx_std_17)
+target_link_libraries(lume-island-media-adapter PRIVATE lens-rust-core)
 lume_enable_native_warnings(lume-island-media-adapter)
 
 add_library(lume-wallpaper-session STATIC apps/shell/wallpaper_session.cpp platform/windows/wallpaper/download.cpp)
@@ -239,6 +236,5 @@ target_sources(lume-desktop-application PRIVATE apps/shell/resource_snapshot.cpp
   apps/shell/netease_local_lyrics.cpp)
 target_link_libraries(lume-desktop-application PRIVATE ws2_32 iphlpapi shcore dwmapi comctl32 uiautomationcore oleaut32 wtsapi32 oleacc gdi32 gdiplus)
 target_link_libraries(lume-desktop-application PRIVATE lume-island-media-adapter psapi)
-target_link_libraries(lume-desktop-application PRIVATE lume-desktop-service-lifecycle)
 target_link_libraries(lume-desktop-application PRIVATE lume-music-library-coordinator)
 target_link_libraries(lume-desktop-application PUBLIC lume-music-library lume-music-desktop-session lume-notes-session)

@@ -2,6 +2,7 @@
 $ErrorActionPreference='Stop'
 $root=(Resolve-Path -LiteralPath "$PSScriptRoot\..\..").Path
 if(Test-Path -LiteralPath "$root\toolchain\env.ps1"){. "$root\toolchain\env.ps1"}
+$rust=& "$PSScriptRoot\..\rust-model.ps1"
 $native=(Resolve-Path -LiteralPath "$root\Lumedesktop-1.1.7\native-rebuild").Path
 $tmp=Join-Path ([IO.Path]::GetTempPath()) ('Lens-Receive-'+[guid]::NewGuid().ToString('N'))
 [void](New-Item -Path $tmp -ItemType Directory)
@@ -9,7 +10,7 @@ $flags=@('/nologo','/utf-8','/std:c++17','/MT','/W4','/WX','/EHsc','/DNOMINMAX',
 Push-Location -LiteralPath $tmp
 try{
     [IO.File]::WriteAllText("$tmp\fixture.marker",'simulation')
-    & cl.exe @flags "$PSScriptRoot\receive.cpp" /Fe:receive.exe /link /SUBSYSTEM:CONSOLE
+    & cl.exe @flags "$PSScriptRoot\receive.cpp" /Fe:receive.exe @rust /link /SUBSYSTEM:CONSOLE
     if($LASTEXITCODE){throw 'Receive folder fixture compilation failed'}
     & .\receive.exe
     if($LASTEXITCODE){throw 'Receive folder fixture failed'}

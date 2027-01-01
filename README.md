@@ -6,7 +6,7 @@ Lens 是基于 [Lumedesktop 1.1.7](https://github.com/HloongDev/Lumedesktop/tree
 
 ## 快速开始
 
-1. 在 [Releases](https://github.com/Promise0102/Lens/releases) 下载 `Setup-x64.exe` 结尾的安装包，或完整解压 `Windows-x64.zip` 并启动其中的 `Lens.exe`。部分页面依赖 Microsoft Edge WebView2 运行时。Brim 音乐与通知模块需要 .NET 10 Desktop Runtime x64。未安装时，Lens 使用原生播放器和通知回退功能。
+1. 在 [Releases](https://github.com/Promise0102/Lens/releases) 下载 `Setup-x64.exe` 结尾的安装包，或完整解压 `Windows-x64.zip` 并启动其中的 `Lens.exe`。部分页面依赖 Microsoft Edge WebView2 运行时。旧版 Brim 音乐与通知模块依赖 .NET 10 Desktop Runtime x64。本分支构建的 Brim 使用随包提供的 Rust 动态库。
 2. 在「桌面美化」打开需要的模块。点击卡片标题可调整外观和行为。主界面关闭后，已启用的组件可以继续运行。
 3. 升级前请通过托盘退出旧版并备份程序目录中的 `Data`。便携版请解压到可写目录。
 

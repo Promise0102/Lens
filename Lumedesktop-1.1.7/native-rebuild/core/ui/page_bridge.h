@@ -227,7 +227,16 @@ enum class PageCommand {
     IslandCompactTimeFontFirst, IslandCompactTimeFontLast = IslandCompactTimeFontFirst + 5,
     IslandCompactFaceNone, IslandCompactTimeFontNone,
     IslandCompactTimeOn, IslandCompactTimeOff,
+    ManagerHome,
 };
+
+// PageCommand is also produced by native context menus. The same Rust
+// command table identifies its destination after material authorization.
+enum class PageRoute {
+    Window, Island, Clock, Pomodoro, Countdown, Moments, Calendar, Performance,
+    Spectrum, TodayTodo, Almanac, Weather, Organizer, Radial, Dock, Icons, Taskbar, Minimize
+};
+extern "C" PageRoute lens_page_route(PageCommand) noexcept;
 
 // Only the exact, versioned page protocol is accepted; no normalization.
 PageCommand ParsePageCommand(std::wstring_view message) noexcept;

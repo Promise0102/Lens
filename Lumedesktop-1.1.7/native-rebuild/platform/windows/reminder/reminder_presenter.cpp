@@ -1,11 +1,11 @@
 #include "platform/windows/reminder/reminder_presenter.h"
+#include "platform/windows/reminder/reminder_policy.h"
 #include "platform/windows/widget_ui/window_layer_policy.h"
 #include "platform/windows/widget_ui/direct_write_text.h"
 #include <objidl.h>
 #include <gdiplus.h>
 #include <windowsx.h>
 #include <algorithm>
-#include <cmath>
 #include <cstring>
 #include <utility>
 
@@ -13,9 +13,10 @@ namespace lume::platform::windows {
 namespace {
 constexpr wchar_t kClass[] = L"LumeNativeReminder";
 constexpr UINT kAction = WM_APP + 0x391;
-int Px(float value, UINT dpi) { return static_cast<int>(std::lround(value * static_cast<float>(dpi) / 96.f)); }
-Gdiplus::Color Color(COLORREF c, BYTE alpha = 255) { return {alpha, GetRValue(c), GetGValue(c), GetBValue(c)}; }
-bool Same(const ReminderNotice& a, const ReminderNotice& b) { return a.taskId == b.taskId && a.reminderAt == b.reminderAt; }
+namespace policy=reminder_policy;
+policy::Key KeyOf(const ReminderNotice& item) noexcept {
+    return {{item.taskId.data(),item.taskId.size()},item.reminderAt};
+}
 UINT MonitorDpi(HMONITOR monitor) {
     // Dynamically resolve to avoid adding a shcore import dependency.
     const auto library = LoadLibraryW(L"shcore.dll");
@@ -44,6 +45,46 @@ void Round(Gdiplus::Graphics& graphics, Gdiplus::RectF rect, float radius,
     Gdiplus::SolidBrush brush(fill); graphics.FillPath(&brush, &path);
     if (border.GetA()) { Gdiplus::Pen pen(border, 1.f); graphics.DrawPath(&pen, &path); }
 }
+// Rust supplies paths, bounds, styles and hit regions. Keep device objects
+// and DirectWrite calls confined to the duration of one layered paint.
+struct Painter {
+    Gdiplus::Graphics& graphics;
+    Gdiplus::GraphicsPath path;
+    explicit Painter(Gdiplus::Graphics& target):graphics(target){}
+    static void Emit(void* ctx,const policy::Command& cmd) noexcept {
+        auto& self=*static_cast<Painter*>(ctx);
+        auto& target=self.graphics;
+        const auto& a=cmd.area;
+        const auto& b=cmd.control;
+        const Gdiplus::RectF rect{a.x,a.y,a.w,a.h};
+        const Gdiplus::Color color(cmd.color);
+        using policy::Op;
+        switch(cmd.op){
+        case Op::Round:Round(target,rect,cmd.size,color,Gdiplus::Color(cmd.border));break;
+        case Op::Curve:self.path.AddBezier(a.x,a.y,a.w,a.h,b.x,b.y,b.w,b.h);break;
+        case Op::Segment:self.path.AddLine(a.x,a.y,a.w,a.h);break;
+        case Op::Stroke:{
+            Gdiplus::Pen pen(color,cmd.size);pen.SetLineJoin(Gdiplus::LineJoinRound);
+            target.DrawPath(&pen,&self.path);self.path.Reset();break;
+        }
+        case Op::Arc:{
+            Gdiplus::Pen pen(color,cmd.size);pen.SetLineJoin(Gdiplus::LineJoinRound);
+            target.DrawArc(&pen,rect,b.x,b.y);break;
+        }
+        case Op::Line:{
+            Gdiplus::Pen pen(color,cmd.size);
+            target.DrawLine(&pen,a.x,a.y,a.w,a.h);break;
+        }
+        case Op::Text:{
+            direct_write::Style style;
+            style.size=cmd.size;style.weight=static_cast<int>(cmd.weight);
+            style.flags=DT_NOPREFIX|DT_END_ELLIPSIS|(cmd.multiline?DT_WORDBREAK:DT_SINGLELINE|DT_VCENTER);
+            direct_write::Draw(target,std::wstring(cmd.text.ptr,cmd.text.size),rect,color,style);
+            break;
+        }
+        }
+    }
+};
 }
 
 struct ReminderPresenter::Impl : std::enable_shared_from_this<Impl> {
@@ -52,9 +93,9 @@ struct ReminderPresenter::Impl : std::enable_shared_from_this<Impl> {
         ReminderNotice notice;
         HWND window = nullptr;
         UINT dpi = 96;
-        bool ready = false, actionPending = false;
-        int hover = 0, pressed = 0;
-        Gdiplus::RectF close{}, open{};
+        bool ready=false;
+        policy::Pointer pointer{};
+        policy::Buttons buttons{};
     };
     HINSTANCE instance;
     Open open;
@@ -75,7 +116,7 @@ struct ReminderPresenter::Impl : std::enable_shared_from_this<Impl> {
         RegisterClassExW(&wc);
     }
     ~Impl() { Stop(); if (graphicsReady) Gdiplus::GdiplusShutdown(graphicsToken); }
-    struct Geometry { RECT area; UINT dpi; int width, height, margin, gap; std::size_t capacity; };
+    struct Geometry : policy::Geometry {UINT dpi;};
     Geometry Bounds() const {
         RECT anchor = appearance.anchor;
         const auto monitor = IsRectEmpty(&anchor) ? MonitorFromPoint({0,0}, MONITOR_DEFAULTTOPRIMARY)
@@ -83,14 +124,8 @@ struct ReminderPresenter::Impl : std::enable_shared_from_this<Impl> {
         MONITORINFO info{}; info.cbSize = sizeof(info);
         if (!GetMonitorInfoW(monitor, &info)) SystemParametersInfoW(SPI_GETWORKAREA, 0, &info.rcWork, 0);
         const UINT dpi = MonitorDpi(monitor);
-        const int margin = Px(16,dpi), gap = Px(12,dpi);
-        const int width = Px(360,dpi), height = Px(204,dpi);
-        const int availableWidth = std::max(0, static_cast<int>(info.rcWork.right-info.rcWork.left)-2*margin);
-        const int availableHeight = std::max(0, static_cast<int>(info.rcWork.bottom-info.rcWork.top)-2*margin);
-        const auto capacity = availableWidth < width ? 0 : std::clamp((availableHeight+gap)/(height+gap),0,3);
-        // Keep the complete title and actions usable. Work areas too small for
-        // one full notice leave delivery in the host queue until a display change.
-        return {info.rcWork, dpi, width, height, margin, gap, static_cast<std::size_t>(capacity)};
+        const auto& a=info.rcWork;
+        return {policy::lens_reminder_geometry(a.left,a.top,a.right,a.bottom,dpi),dpi};
     }
     void Layout() {
         if (stopped || layingOut) return;
@@ -102,10 +137,10 @@ struct ReminderPresenter::Impl : std::enable_shared_from_this<Impl> {
             if (!entry->window) continue;
             if (!permitted) { ShowWindow(entry->window, SW_HIDE); continue; }
             entry->dpi = g.dpi;
-            const int y = g.area.bottom-g.margin-g.height-static_cast<int>(i)*(g.height+g.gap);
-            SetWindowPos(entry->window, HWND_NOTOPMOST, g.area.right-g.margin-g.width, y,
-                         g.width, g.height, SWP_NOACTIVATE | SWP_NOOWNERZORDER);
-            ShowWindow(entry->window, entry->ready && i<g.capacity ? SW_SHOWNOACTIVATE : SW_HIDE);
+            const auto placement=policy::lens_reminder_place(g,i,entry->ready);
+            SetWindowPos(entry->window,HWND_NOTOPMOST,g.x,placement.y,
+                         g.width,g.height,SWP_NOACTIVATE|SWP_NOOWNERZORDER);
+            ShowWindow(entry->window,placement.show?SW_SHOWNOACTIVATE:SW_HIDE);
             InvalidateRect(entry->window, nullptr, FALSE);
         }
         layingOut = false;
@@ -126,7 +161,7 @@ struct ReminderPresenter::Impl : std::enable_shared_from_this<Impl> {
         if (shouldOpen && (!callback || !callback(taskId))) {
             // Opening may fail transiently (for example, while another editor
             // owns the calendar). Keep the notice and let the user try again.
-            entry->actionPending = false;
+            entry->pointer.pending=false;
             return;
         }
         if (stopped) return;
@@ -141,10 +176,13 @@ struct ReminderPresenter::Impl : std::enable_shared_from_this<Impl> {
         for (const auto& entry : old) if (entry->window) DestroyWindow(entry->window);
         open = {}; changed = {};
     }
-    static int Hit(const Entry& entry, LPARAM lp) {
-        const float scale = static_cast<float>(entry.dpi)/96.f;
-        const Gdiplus::PointF p(static_cast<float>(GET_X_LPARAM(lp))/scale,static_cast<float>(GET_Y_LPARAM(lp))/scale);
-        return entry.close.Contains(p) ? 1 : entry.open.Contains(p) ? 2 : 0;
+    static void PointerEvent(Entry& entry,policy::Event event,LPARAM lp){
+        const auto plan=policy::lens_reminder_pointer(&entry.pointer,entry.buttons,event,
+            GET_X_LPARAM(lp),GET_Y_LPARAM(lp),entry.dpi);
+        if(plan.capture)SetCapture(entry.window);
+        if(plan.release&&GetCapture()==entry.window)ReleaseCapture();
+        if(plan.repaint)InvalidateRect(entry.window,nullptr,FALSE);
+        if(plan.action)entry.pointer.pending=PostMessageW(entry.window,kAction,static_cast<WPARAM>(plan.action),0)!=FALSE;
     }
     bool Render(Entry& entry) {
         const auto dc = GetDC(entry.window);
@@ -172,47 +210,12 @@ struct ReminderPresenter::Impl : std::enable_shared_from_this<Impl> {
             const float scale = static_cast<float>(entry.dpi)/96.f;
             graphics.ScaleTransform(scale,scale);
             const float width = static_cast<float>(r.right)/scale, height = static_cast<float>(r.bottom)/scale;
-            const bool compact = height<190.f;
-            const float x = compact ? 14.f : 18.f, top = compact ? 10.f : 16.f;
-            const COLORREF fg = appearance.foreground;
-            const bool light = GetRValue(fg)*299+GetGValue(fg)*587+GetBValue(fg)*114 >= 128000;
-            const auto bg = light ? Gdiplus::Color(255,35,39,46) : Gdiplus::Color(255,239,241,245);
+            const auto& notice=entry.notice;
+            const policy::Card card{policy::View(notice.title),policy::View(notice.time),policy::View(notice.status),
+                width,height,appearance.foreground,appearance.accent,entry.pointer.hover,entry.pointer.pressed};
             graphics.Clear(Gdiplus::Color(0,0,0,0));
-            Round(graphics,{0,0,width,height},22.f,bg);
-            const auto color = Color(fg);
-            auto text = [&](const std::wstring& value, Gdiplus::RectF rect,
-                            BYTE alpha, bool multiline = false, bool heading = false) {
-                direct_write::Style style;
-                style.size = heading ? (compact ? 17.f : 20.f) : 12.f;
-                style.weight = heading ? FW_SEMIBOLD : FW_NORMAL;
-                style.flags = DT_NOPREFIX | DT_END_ELLIPSIS |
-                    (multiline ? DT_WORDBREAK : DT_SINGLELINE | DT_VCENTER);
-                direct_write::Draw(graphics, value, rect, Color(fg,alpha), style);
-            };
-            // Bell icon, matching the original 18 DIP outline in its 24 DIP slot.
-            Gdiplus::Pen bell(Color(appearance.accent),1.7f); bell.SetLineJoin(Gdiplus::LineJoinRound);
-            const float bx=x+12.f, by=top+14.f;
-            Gdiplus::GraphicsPath bellPath;
-            bellPath.AddBezier(bx-6,by+4,bx-4,by+1,bx-6,by-6,bx,by-6);
-            bellPath.AddBezier(bx,by-6,bx+6,by-6,bx+4,by+1,bx+6,by+4);
-            bellPath.AddLine(bx+6,by+4,bx-6,by+4);
-            graphics.DrawPath(&bell,&bellPath); graphics.DrawArc(&bell,bx-2,by+4,4.f,4.f,0.f,180.f);
-            text(L"Lens · 日程提醒",{x+32,top,width-2*x-68,28},255);
-            entry.close = {width-x-28,top,28,28};
-            if (entry.hover==1 || entry.pressed==1) Round(graphics,entry.close,6,Color(fg,entry.pressed==1?38:20));
-            Gdiplus::Pen cross(color,1.5f);
-            const float cx=entry.close.X+14, cy=entry.close.Y+14;
-            graphics.DrawLine(&cross,cx-4.5f,cy-4.5f,cx+4.5f,cy+4.5f);
-            graphics.DrawLine(&cross,cx+4.5f,cy-4.5f,cx-4.5f,cy+4.5f);
-            const float titleY=top+28+(compact?6.f:10.f);
-            const float titleHeight=compact?25.f:56.f;
-            text(entry.notice.title.empty()?L"日程提醒":entry.notice.title,{x,titleY,width-2*x,titleHeight},255,!compact,true);
-            text(entry.notice.time,{x,titleY+titleHeight+(compact?6.f:10.f),width-2*x,18},199);
-            const float footerY=std::max(top+28.f,height-top-30.f);
-            entry.open={width-x-74,footerY,74,30};
-            Round(graphics,entry.open,6,Color(fg,entry.pressed==2?55:entry.hover==2?42:30),Color(fg,56));
-            text(L"查看日程",{entry.open.X+10,footerY,58,30},255);
-            text(entry.notice.status,{x,footerY,std::max(0.f,entry.open.X-x-10),30},217);
+            Painter painter(graphics);
+            entry.buttons=policy::lens_reminder_draw(card,{&painter,Painter::Emit});
         }
         POINT origin{}; SIZE size{r.right,r.bottom};
         BLENDFUNCTION blend{AC_SRC_OVER,0,255,AC_SRC_ALPHA};
@@ -249,29 +252,15 @@ struct ReminderPresenter::Impl : std::enable_shared_from_this<Impl> {
             return 0;
         }
         case WM_MOUSEMOVE: {
-            const int hover=Hit(*entry,lp);
-            if (entry->hover!=hover) { entry->hover=hover; InvalidateRect(window,nullptr,FALSE); }
+            PointerEvent(*entry,policy::Event::Move,lp);
             TRACKMOUSEEVENT track{sizeof(track),TME_LEAVE,window,0}; TrackMouseEvent(&track);
-            SetCursor(LoadCursorW(nullptr,hover?IDC_HAND:IDC_ARROW)); return 0;
+            SetCursor(LoadCursorW(nullptr,entry->pointer.hover?IDC_HAND:IDC_ARROW)); return 0;
         }
-        case WM_MOUSELEAVE: entry->hover=0; InvalidateRect(window,nullptr,FALSE); return 0;
-        case WM_LBUTTONDOWN:
-            entry->pressed=Hit(*entry,lp);
-            if (entry->pressed) SetCapture(window);
-            InvalidateRect(window,nullptr,FALSE); return 0;
-        case WM_LBUTTONUP: {
-            const int action=entry->pressed; entry->pressed=0;
-            if (GetCapture()==window) ReleaseCapture();
-            InvalidateRect(window,nullptr,FALSE);
-            if (action && action==Hit(*entry,lp) && !entry->actionPending) {
-                entry->actionPending=PostMessageW(window,kAction,static_cast<WPARAM>(action),0)!=FALSE;
-            }
-            return 0;
-        }
-        case WM_CAPTURECHANGED: entry->pressed=0; InvalidateRect(window,nullptr,FALSE); return 0;
-        case WM_CLOSE:
-            if (!entry->actionPending) entry->actionPending=PostMessageW(window,kAction,1,0)!=FALSE;
-            return 0;
+        case WM_MOUSELEAVE:PointerEvent(*entry,policy::Event::Leave,lp);return 0;
+        case WM_LBUTTONDOWN:PointerEvent(*entry,policy::Event::Down,lp);return 0;
+        case WM_LBUTTONUP:PointerEvent(*entry,policy::Event::Up,lp);return 0;
+        case WM_CAPTURECHANGED:PointerEvent(*entry,policy::Event::CaptureLost,lp);return 0;
+        case WM_CLOSE:PointerEvent(*entry,policy::Event::Close,lp);return 0;
         case kAction: self->Act(entry,wp==2); return 0;
         }
         return DefWindowProcW(window,message,wp,lp);
@@ -285,19 +274,23 @@ std::size_t ReminderPresenter::Capacity() const {
     const auto self=impl_; return self->stopped ? 0 : self->Bounds().capacity;
 }
 bool ReminderPresenter::CanShow() const {
-    const auto self=impl_; return !self->stopped && self->graphicsReady && self->entries.size()<self->Bounds().capacity;
+    const auto self=impl_;
+    const auto capacity=self->stopped||!self->graphicsReady?0:self->Bounds().capacity;
+    return policy::lens_reminder_available(self->stopped,self->graphicsReady,self->entries.size(),capacity);
 }
 bool ReminderPresenter::Show(const ReminderNotice& notice, const ReminderAppearance& appearance,
                              std::function<bool()> beforeShow, std::function<void()> presented) {
     const auto self=impl_;
     if (self->stopped || !self->graphicsReady || notice.taskId.empty()) return false;
     self->appearance=appearance; self->Layout();
-    if (self->entries.size()>=self->Bounds().capacity || std::any_of(self->entries.begin(),self->entries.end(),
-        [&](const auto& entry){return Same(entry->notice,notice);})) return false;
+    if(!policy::lens_reminder_available(self->stopped,self->graphicsReady,self->entries.size(),self->Bounds().capacity))return false;
+    const auto existing=policy::lens_reminder_find(KeyOf(notice),self->entries.size(),self.get(),
+        [](const void* ctx,std::size_t index)noexcept{return KeyOf(static_cast<const Impl*>(ctx)->entries[index]->notice);});
+    if(existing<self->entries.size())return false;
     const auto entry=std::make_shared<Impl::Entry>(); entry->owner=self; entry->notice=notice;
     const auto g=self->Bounds(); entry->dpi=g.dpi;
     if (!CreateWindowExW(WS_EX_LAYERED|WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,kClass,L"Lens 日程提醒",WS_POPUP,
-        g.area.right-g.margin-g.width,g.area.bottom-g.margin-g.height,g.width,g.height,nullptr,nullptr,self->instance,entry.get())) return false;
+        g.x,g.y,g.width,g.height,nullptr,nullptr,self->instance,entry.get())) return false;
     self->entries.push_back(entry);
     window_layer::Register(entry->window,window_layer::Kind::Popup);
     // Allocate and upload the layered surface while hidden. Creation alone does
@@ -321,9 +314,10 @@ void ReminderPresenter::Keep(const std::vector<ReminderNotice>& active) {
     const auto self=impl_; if (self->stopped) return;
     const auto snapshot=self->entries; bool removed=false;
     for (const auto& entry:snapshot) {
-        const auto found=std::find_if(active.begin(),active.end(),[&](const auto& notice){return Same(entry->notice,notice);});
-        if (found==active.end()) { self->Remove(entry); removed=true; }
-        else { entry->notice=*found; if (entry->window) InvalidateRect(entry->window,nullptr,FALSE); }
+        const auto index=policy::lens_reminder_find(KeyOf(entry->notice),active.size(),active.data(),
+            [](const void* ctx,std::size_t i)noexcept{return KeyOf(static_cast<const ReminderNotice*>(ctx)[i]);});
+        if(index==active.size()){self->Remove(entry);removed=true;}
+        else{entry->notice=active[index];if(entry->window)InvalidateRect(entry->window,nullptr,FALSE);}
     }
     const auto notify=self->changed; if (removed && notify) notify();
 }

@@ -1,4 +1,5 @@
 #include "core/ui/music_background_protocol.h"
+#include "core/ui/page_wire.h"
 #include "core/wallpaper/catalog.h"
 
 #include <stdexcept>
@@ -6,43 +7,31 @@
 namespace lume::ui {
 using Json = nlohmann::json;
 
-std::optional<MusicBackgroundCommand> DecodeMusicBackgroundCommand(const Json& json) {
-    using namespace music::background_detail;
-    try {
-        if (!json.is_object() || !json.at("version").is_number_integer() || json.at("version") != 1 ||
-            json.at("scope") != "music-background" || !json.at("action").is_string()) return {};
-        MusicBackgroundCommand command;
-        const auto& action = json.at("action").get_ref<const std::string&>();
-        if (action == "snapshot") {
-            if (!Keys(json, {"version", "scope", "action"})) return {};
-        } else if (action == "catalog") {
-            if (!Keys(json, {"version", "scope", "action", "request", "offset", "limit"}) ||
-                !Integer(json.at("request"), command.request, true) ||
-                !Integer(json.at("offset"), command.offset) || command.offset > wallpaper::kMaxLibraryItems ||
-                !Integer(json.at("limit"), command.limit, true) ||
-                command.limit > kMusicBackgroundMaxCatalogItems) return {};
-            command.action = MusicBackgroundAction::Catalog;
-        } else {
-            if (action == "select") {
-                if (!Keys(json, {"version", "scope", "action", "request", "revision", "id"})) return {};
-                command.id = json.at("id").get<std::string>();
-                if (!music::ValidMusicBackgroundSourceId(command.id)) return {};
-                command.action = MusicBackgroundAction::Select;
-            } else if (!Keys(json, {"version", "scope", "action", "request", "revision"})) return {};
-            if (action == "choose") command.action = MusicBackgroundAction::Choose;
-            else if (action == "clear") command.action = MusicBackgroundAction::Clear;
-            else if (action != "select") return {};
-            if (!Integer(json.at("request"), command.request, true) ||
-                !Integer(json.at("revision"), command.revision)) return {};
-        }
-        return command;
-    } catch (...) { return {}; }
+namespace {
+struct Background {
+    MusicBackgroundAction action;
+    std::uint64_t request, revision, offset, limit;
+    wire::Text<96> id;
+};
+extern "C" bool lens_page_background(wire::Input, Background*) noexcept;
+static_assert(kMusicBackgroundMaxCommandCharacters == 1024 && kMusicBackgroundMaxCatalogItems == 120 &&
+              wallpaper::kMaxLibraryItems == 20000);
 }
 
 std::optional<MusicBackgroundCommand> ParseMusicBackgroundPageJson(std::wstring_view input) noexcept {
-    if (input.size() > kMusicBackgroundMaxCommandCharacters) return {};
-    try { return DecodeMusicBackgroundCommand(music::background_detail::Parse(input)); }
-    catch (...) { return {}; }
+    Background result;
+    if (!lens_page_background(input, &result)) return {};
+    try {
+        return MusicBackgroundCommand{result.action, result.request, result.revision,
+                                      result.offset, result.limit, result.id.str()};
+    } catch (...) { return {}; }
+}
+
+std::optional<MusicBackgroundCommand> DecodeMusicBackgroundCommand(const Json& json) {
+    try {
+        const auto text = json.dump(-1, ' ', true);
+        return ParseMusicBackgroundPageJson(std::wstring(text.begin(), text.end()));
+    } catch (...) { return {}; }
 }
 
 Json EncodeMusicBackgroundMessage(const MusicBackgroundMessage& message) {

@@ -1,5 +1,6 @@
 package com.doraemon.windsend.ui.theme
 
+import com.doraemon.windsend.ui.rust.rustTypography
 import android.os.Build
 import androidx.annotation.StringRes
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -14,6 +15,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import com.doraemon.windsend.R
+import com.doraemon.windsend.ui.rust.CanvasEnvironment
+import com.doraemon.windsend.ui.rust.RustUi
+import com.doraemon.windsend.ui.rust.bit
 
 enum class ThemePreference {
     FOLLOW_SYSTEM,
@@ -65,23 +69,27 @@ fun WindSendTheme(
     themePreference: ThemePreference,
     colorSeed: AppColorSeed,
     useDynamicColor: Boolean,
-    content: @Composable () -> Unit,
+    content: @Composable (dark: Boolean) -> Unit,
 ) {
-    val darkTheme = when (themePreference) {
-        ThemePreference.FOLLOW_SYSTEM -> isSystemInDarkTheme()
-        ThemePreference.LIGHT -> false
-        ThemePreference.DARK -> true
+    val systemDark = isSystemInDarkTheme()
+    val plan = remember(themePreference, systemDark, useDynamicColor, colorSeed) {
+        RustUi.page(50, intArrayOf(
+            themePreference.ordinal, systemDark.bit(), useDynamicColor.bit(), Build.VERSION.SDK_INT,
+            (colorSeed == AppColorSeed.BASELINE).bit(),
+        ))
     }
-
+    val darkTheme = plan[0] != 0
     val context = LocalContext.current
-    val colorScheme = if (useDynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+    val colorScheme = if (plan[1] != 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
     } else {
-        remember(colorSeed, darkTheme) { colorSeed.colorScheme(darkTheme = darkTheme) }
+        remember(colorSeed, darkTheme, plan[2]) {
+            TonalColorSchemeGenerator.generate(colorSeed.seedColor, darkTheme, plan[2] != 0)
+        }
     }
-
     MaterialTheme(
+        typography = rustTypography(),
         colorScheme = colorScheme,
-        content = content,
+        content = { CanvasEnvironment { content(darkTheme) } },
     )
 }

@@ -16,10 +16,12 @@ struct Candidate {
     bool exposedMonitorEdge = false;
     bool fullScreenAboveDesktop = true;
 };
+static_assert(sizeof(Candidate)==9);
+extern "C" bool lens_tray_can_repair(const Candidate*,bool,bool);
+extern "C" bool lens_tray_verified(const Candidate*,bool);
+extern "C" bool lens_tray_monitor_edge(const RECT*,const RECT*);
 inline bool CanRepair(const Candidate& c, bool autoHide, bool suppressed) {
-    return !autoHide && !suppressed && c.explorerTray && c.visible && c.opaque &&
-        !c.iconic && !c.cloaked && !c.topmost && c.belowDesktop &&
-        c.exposedMonitorEdge && !c.fullScreenAboveDesktop;
+    return lens_tray_can_repair(&c,autoHide,suppressed);
 }
 bool ExposedMonitorEdge(const RECT& taskbar, const RECT& monitor);
 // Uses the actual foreground and current Explorer identity, never a remembered

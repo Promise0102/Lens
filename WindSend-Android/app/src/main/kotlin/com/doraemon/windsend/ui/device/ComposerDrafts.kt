@@ -1,20 +1,39 @@
 package com.doraemon.windsend.ui.device
 
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.retain.retain
-import androidx.compose.runtime.saveable.mapSaver
-import androidx.compose.runtime.saveable.rememberSaveable
+import android.os.Bundle
+import androidx.activity.ComponentActivity
 import androidx.compose.ui.text.TextRange
+import com.doraemon.windsend.ui.rust.RustUi
 
 internal data class DraftSnapshot(val text: String, val selection: TextRange)
 
-@Composable
-internal fun rememberComposerDrafts(
+/** Retain plain values across window recreation. Only this Activity owns
+ * native editors and the saved-state provider. */
+internal fun ComponentActivity.windowDrafts(
+    detached: MutableMap<String, DraftSnapshot>,
     onMemoryOnly: (deviceId: String, characterCount: Int) -> Unit,
 ): ComposerDrafts {
-    // Retain plain values across window recreation. Live editors belong to the current window.
-    val detached = retain { mutableMapOf<String, DraftSnapshot>() }
-    return rememberSaveable(saver = ComposerDrafts.saver(detached, onMemoryOnly)) { ComposerDrafts(detached) }
+    val key = "windsend.composer.drafts"
+    savedStateRegistry.consumeRestoredStateForKey(key)?.let { saved ->
+        for (id in saved.keySet()) {
+            val item = saved.getBundle(id) ?: continue
+            val text = item.getString("text") ?: continue
+            val start = item.getInt("start").coerceIn(0, text.length)
+            val end = item.getInt("end").coerceIn(0, text.length)
+            detached.putIfAbsent(id, DraftSnapshot(text, TextRange(start, end)))
+        }
+    }
+    val drafts = ComposerDrafts(detached)
+    savedStateRegistry.registerSavedStateProvider(key) {
+        Bundle().apply {
+            for ((id, draft) in drafts.checkpoint(onMemoryOnly)) putBundle(id, Bundle().apply {
+                putString("text", draft.text)
+                putInt("start", draft.selection.start)
+                putInt("end", draft.selection.end)
+            })
+        }
+    }
+    return drafts
 }
 
 internal class ComposerDrafts(private val detached: MutableMap<String, DraftSnapshot>) {
@@ -23,11 +42,13 @@ internal class ComposerDrafts(private val detached: MutableMap<String, DraftSnap
     operator fun get(deviceId: String): ComposerDraft? = active[deviceId]
 
     fun attach(deviceId: String, editor: ComposerDraft) {
-        active[deviceId] = editor
-        detached.remove(deviceId)?.let(editor::restore)
+        val prior = active.put(deviceId, editor)
+        if (prior === editor) return
+        (prior?.snapshot() ?: detached.remove(deviceId))?.let(editor::restore)
     }
 
-    fun detach(deviceId: String) {
+    fun detach(deviceId: String, owner: ComposerDraft? = active[deviceId]) {
+        if (owner !== active[deviceId]) return
         val editor = active.remove(deviceId) ?: return
         if (editor.content.isNotEmpty()) detached[deviceId] = editor.snapshot()
     }
@@ -37,40 +58,23 @@ internal class ComposerDrafts(private val detached: MutableMap<String, DraftSnap
     // Android's saved-state transaction is shared by every screen. Prefer the open draft,
     // never truncate a payload, and keep oversized drafts in memory across rotation.
     fun checkpoint(onMemoryOnly: (String, Int) -> Unit): Map<String, DraftSnapshot> = buildMap {
-        var remaining = SAVED_CHARACTER_BUDGET
-        fun save(id: String, length: Int, snapshot: () -> DraftSnapshot) {
-            if (length == 0) return
-            if (length > remaining) {
-                onMemoryOnly(id, length)
-                return
-            }
-            put(id, snapshot())
-            remaining -= length
+        val ids = active.keys + detached.keys
+        if (ids.isEmpty()) return@buildMap
+        val lengths = IntArray(ids.size)
+        ids.forEachIndexed { index, id ->
+            lengths[index] = active[id]?.content?.length ?: detached.getValue(id).text.length
         }
-        for ((id, editor) in active) save(id, editor.content.length) { editor.snapshot() }
-        for ((id, draft) in detached) save(id, draft.text.length) { draft }
+        val plan = RustUi.page(63, lengths)
+        ids.forEachIndexed { index, id ->
+            when (plan[index]) {
+                1 -> put(id, active[id]?.snapshot() ?: detached.getValue(id))
+                -1 -> onMemoryOnly(id, lengths[index])
+            }
+        }
     }
 
     companion object {
-        // Budget 256 KiB of UTF-16 across devices, leaving room for the rest of the Activity.
+        // Boundary fixture for the wire contract in routes::drafts.
         internal const val SAVED_CHARACTER_BUDGET = 128 * 1024
-
-        fun saver(
-            detached: MutableMap<String, DraftSnapshot>,
-            onMemoryOnly: (String, Int) -> Unit,
-        ) = mapSaver(
-            save = { drafts: ComposerDrafts ->
-                drafts.checkpoint(onMemoryOnly).mapValues { (_, draft) ->
-                    arrayListOf(draft.text, draft.selection.start, draft.selection.end)
-                }
-            },
-            restore = { saved ->
-                for ((id, value) in saved) {
-                    val (text, start, end) = value as List<*>
-                    detached.putIfAbsent(id, DraftSnapshot(text as String, TextRange(start as Int, end as Int)))
-                }
-                ComposerDrafts(detached)
-            },
-        )
     }
 }

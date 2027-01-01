@@ -10,7 +10,9 @@
 #include <utility>
 #include <vector>
 
+namespace lume::ui { struct ApplicationSettingsPageCommand; }
 namespace lume::application_settings {
+namespace bridge { struct Request; struct Handle; }
 inline constexpr char CurrentVersion[] = "1.1.7.24";
 inline constexpr char NativeRuntime[] = "native-win32";
 inline constexpr char NativeChannel[] = "native-verification";
@@ -53,16 +55,7 @@ struct Preferences {
     bool updateReminders = false;
     PerformanceSettings performanceSettings;
 };
-inline bool IsValidPerformanceSettings(const Preferences::PerformanceSettings& settings) noexcept {
-    const auto validBehavior = [](const std::string& value) {
-        return value == "pause" || value == "ignore";
-    };
-    return validBehavior(settings.fullscreenBehavior) && validBehavior(settings.focusBehavior) &&
-        validBehavior(settings.batteryBehavior) && validBehavior(settings.powerSaverBehavior) &&
-        validBehavior(settings.remoteDesktopBehavior) &&
-        (settings.displayPausePolicy == "per-display" || settings.displayPausePolicy == "all") &&
-        (settings.algorithm == "foreground" || settings.algorithm == "all" || settings.algorithm == "grid");
-}
+bool IsValidPerformanceSettings(const Preferences::PerformanceSettings& settings) noexcept;
 enum class ReadStatus { Missing, Loaded, Failed };
 struct FileRead {
     ReadStatus status = ReadStatus::Missing;
@@ -144,7 +137,7 @@ StartupEntry EnabledStartupEntry(std::wstring_view command);
 bool SameStartupEntry(const StartupEntry& left, const StartupEntry& right) noexcept;
 enum class StartupEntryKind { Missing, Current, Legacy, OtherInstallation, Foreign };
 StartupEntryKind ClassifyStartupEntry(const StartupEntry& entry, std::wstring_view executable) noexcept;
-std::wstring SerializeSnapshot(const Snapshot& snapshot);
+std::wstring SerializeSnapshot(const Snapshot& snapshot, bool page = false);
 
 class Service final {
 public:
@@ -165,6 +158,10 @@ public:
                     }
                     return legacy(settings.fullscreenBehavior == "pause");
                 }), cancellation, restoreStartup) {}
+    ~Service();
+    Service(const Service&) = delete;
+    Service& operator=(const Service&) = delete;
+    bool ExecutePage(const ui::ApplicationSettingsPageCommand&);
     bool LoadPreferences();
     bool Load();
     bool Restore();
@@ -184,31 +181,12 @@ public:
     void CancelCheck();
     const Snapshot& State() const noexcept;
 private:
-    bool Save(const Preferences& preferences, bool saveAutostart = false, bool restoring = false);
-    bool ApplyAutostart(bool enabled, bool restoring);
-    bool Ready();
-    bool ReadStartup(StartupEntry& entry);
-    void ObserveStartup(const StartupEntry& entry);
-    bool RollbackStartup(const StartupEntry& entry, const StartupEntry& expected);
-    bool ApplyPerformanceSettings(const Preferences::PerformanceSettings& settings) noexcept;
-    void RefreshError();
-    void Fail(const char* error);
+    bool Execute(const bridge::Request&);
     IPreferencesFile& file_;
     IStartupRegistration& startup_;
-    std::wstring executable_;
-    std::optional<std::wstring> command_;
     std::function<bool(const Preferences::PerformanceSettings&)> applyPerformanceSettings_;
     Snapshot state_;
     const Cancellation* cancellation_ = nullptr;
-    std::string storageError_;
-    std::string operationError_;
-    std::string performanceRuntimeError_;
-    std::string startupRuntimeError_;
-    bool autostartIntent_ = false;
-    bool initializeAutostart_ = false;
-    bool restoreStartup_ = true;
-    bool restored_ = false;
-    bool writable_ = false;
-    bool compatibleUpdate_ = false;
+    bridge::Handle* handle_;
 };
 }

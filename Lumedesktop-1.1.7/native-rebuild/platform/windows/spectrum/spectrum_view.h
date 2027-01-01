@@ -4,6 +4,7 @@
 #include <vector>
 
 namespace lume::platform::windows {
+void DrawSpectrum(WidgetCanvas&,float,float,const std::vector<float>&,spectrum::Style,const spectrum::BarStyle&);
 // 样式二: thin solid bars in the style's 组件颜色 with a faded reflection;
 // `levels` are 0..1 per bar. Silent bars leave a short stub. Draws nothing behind.
 void DrawSpectrumBlocks(WidgetCanvas&,float width,float height,const std::vector<float>& levels,

@@ -1,308 +1,106 @@
 package com.doraemon.windsend.share
 
 import android.content.res.Resources
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.MutableTransitionState
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.draggable
-import androidx.compose.foundation.gestures.rememberDraggableState
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.snapshotFlow
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalResources
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
 import com.doraemon.windsend.R
-import com.doraemon.windsend.platform.UserErrorMessageMapper
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.transfer.ActiveTransferState
-import com.doraemon.windsend.ui.layout.centeredMaxContentWidth
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
+import com.doraemon.windsend.ui.device.transferLabels
+import com.doraemon.windsend.ui.rust.OverlayContent
+import com.doraemon.windsend.ui.rust.RustOverlayWindow
+import com.doraemon.windsend.ui.rust.RustUi
+import com.doraemon.windsend.ui.rust.bit
+import com.doraemon.windsend.ui.rust.overlayPeer
 
-/**
- * Translucent bottom-sheet UI for system Share intents (`ACTION_SEND` / `ACTION_SEND_MULTIPLE`).
- *
- * Overlays the calling app directly so users select a peer and drop straight back into their
- * previous app without cold-starting `MainActivity` or losing selected files on transient errors.
- */
-@Composable
-fun ShareSheetContent(
-    visible: Boolean,
-    onHidden: () -> Unit,
-    state: ShareSheetState,
-    payload: SharedPayload,
-    activeTransfer: ActiveTransferState?,
-    onSelectDevice: (DeviceProfile) -> Unit,
-    onRetry: () -> Unit,
-    onSwitchDevice: () -> Unit,
-    onContinueInBackground: (() -> Unit)?,
-    onOpenMainApp: () -> Unit,
-    onOpenDiagnostics: ((String) -> Unit)? = null,
-    onDismiss: () -> Unit,
+private enum class ShareNode {
+    Title, Message, Peer, Reason, Payload, Transfer, Meter, Counts, Handle, Unconfirmed,
+    Diagnostics, Close, Reload, OpenApp, Cancel, Background, Switch, Retry, ResendFiles, ResendText, RetryText,
+}
+
+internal fun RustOverlayWindow.showShare(
+    resources: Resources, state: ShareSheetState, payload: SharedPayload, active: ActiveTransferState?,
+    onSelect: (DeviceProfile) -> Unit, onRetry: () -> Unit, onSwitch: () -> Unit, onBackground: () -> Unit,
+    onOpenApp: () -> Unit, onDiagnostics: (String) -> Unit, onDismiss: () -> Unit,
 ) {
-    val canSwipeOrTapDismiss = state !is ShareSheetState.Sending
-    val scope = rememberCoroutineScope()
-    val density = LocalDensity.current
-    val dismissDistancePx = with(density) { SHEET_DISMISS_DISTANCE_DP.toPx() }
-    val dismissVelocityPx = with(density) { SHEET_DISMISS_VELOCITY_DP_PER_SEC.toPx() }
-    val dragOffsetY = remember { Animatable(0f) }
-
-    val visibility = remember { MutableTransitionState(false) }
-    // Keep list composition off the translucent window's first draw. A dismissal can
-    // race entry or skip motion entirely, so await the settled state, not a duration.
-    LaunchedEffect(visible) {
-        visibility.targetState = visible
-        if (!visible) {
-            snapshotFlow { visibility.isIdle && !visibility.currentState }.first { it }
-            onHidden()
-        }
+    val phase = when (state) {
+        ShareSheetState.LoadingDevices -> 0
+        is ShareSheetState.DeviceLoadFailed -> 1
+        ShareSheetState.NoDevices -> 2
+        is ShareSheetState.SelectDevice -> 3
+        is ShareSheetState.Sending -> 4
+        is ShareSheetState.Failed -> 5
+        is ShareSheetState.CompanionTargetUnavailable -> 6
+        is ShareSheetState.CompanionTextFailed -> 7
     }
-    LaunchedEffect(canSwipeOrTapDismiss) {
-        if (!canSwipeOrTapDismiss && dragOffsetY.value != 0f) {
-            dragOffsetY.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
-        }
+    val trace = when (state) {
+        is ShareSheetState.DeviceLoadFailed -> state.diagnosticOpId
+        is ShareSheetState.Failed -> state.diagnosticOpId
+        is ShareSheetState.CompanionTextFailed -> state.diagnosticOpId
+        is ShareSheetState.CompanionTargetUnavailable -> state.diagnosticOpId
+        else -> null
     }
-
-    val dragState = rememberDraggableState { delta ->
-        val next = (dragOffsetY.value + delta).coerceAtLeast(0f)
-        scope.launch { dragOffsetY.snapTo(next) }
+    val failure = when (state) {
+        is ShareSheetState.Failed -> state.failure
+        is ShareSheetState.CompanionTextFailed -> state.failure
+        else -> null
     }
-
-    Box(modifier = Modifier.fillMaxSize()) {
-        // Scrim tap outside the sheet dismisses when not actively transferring.
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .clickable(
-                    enabled = canSwipeOrTapDismiss && visible,
-                    indication = null,
-                    interactionSource = remember { MutableInteractionSource() },
-                    onClick = onDismiss,
-                ),
-        )
-
-        AnimatedVisibility(
-            visibleState = visibility,
-            enter = slideInVertically(
-                animationSpec = tween(durationMillis = SHARE_SHEET_ENTER_MS, easing = FastOutSlowInEasing),
-                initialOffsetY = { it },
-            ) + fadeIn(animationSpec = tween(durationMillis = SHARE_SHEET_FADE_IN_MS)),
-            exit = slideOutVertically(
-                animationSpec = tween(durationMillis = SHARE_SHEET_EXIT_MS, easing = FastOutSlowInEasing),
-                targetOffsetY = { it },
-            ) + fadeOut(animationSpec = tween(durationMillis = SHARE_SHEET_EXIT_MS)),
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .statusBarsPadding()
-                .centeredMaxContentWidth()
-                .graphicsLayer { translationY = dragOffsetY.value },
-        ) {
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .draggable(
-                        state = dragState,
-                        orientation = Orientation.Vertical,
-                        enabled = canSwipeOrTapDismiss && visible,
-                        onDragStopped = { velocity ->
-                            if (shouldDismissSheetDrag(
-                                    offsetPx = dragOffsetY.value,
-                                    velocityPxPerSec = velocity,
-                                    dismissDistancePx = dismissDistancePx,
-                                    dismissVelocityPxPerSec = dismissVelocityPx,
-                                )
-                            ) {
-                                onDismiss()
-                            } else {
-                                scope.launch {
-                                    dragOffsetY.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
-                                }
-                            }
-                        },
-                    ),
-                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-                tonalElevation = 6.dp,
-                shadowElevation = 12.dp,
-                color = MaterialTheme.colorScheme.surface,
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(bottom = 16.dp),
-                ) {
-                    // Functional drag handle (dimmed while Sending prevents accidental cancellation).
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 12.dp, bottom = 6.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Surface(
-                            modifier = Modifier.size(width = 36.dp, height = 4.dp),
-                            shape = RoundedCornerShape(2.dp),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(
-                                alpha = if (canSwipeOrTapDismiss) 0.40f else 0.16f,
-                            ),
-                        ) {}
-                    }
-
-                    when (state) {
-                        ShareSheetState.LoadingDevices -> {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 24.dp, vertical = 28.dp),
-                            ) {
-                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                            }
-                        }
-
-                        is ShareSheetState.DeviceLoadFailed -> ShareFailureSection(
-                            title = stringResource(R.string.home_title),
-                            errorMessage = stringResource(R.string.err_device_load_failed),
-                            retryLabel = stringResource(R.string.common_retry),
-                            canSwitchDevice = false,
-                            onRetry = onRetry,
-                            onSwitchDevice = {},
-                            onOpenDiagnostics = onOpenDiagnostics?.let { open -> { open(state.diagnosticOpId) } },
-                            onDismiss = onDismiss,
-                        )
-
-                        ShareSheetState.NoDevices -> NoDevicesSection(
-                            onOpenMainApp = onOpenMainApp,
-                            onDismiss = onDismiss,
-                        )
-
-                        is ShareSheetState.SelectDevice -> SelectDeviceSection(
-                            devices = state.devices,
-                            reason = state.reason,
-                            payload = payload,
-                            onSelectDevice = onSelectDevice,
-                            onDismiss = onDismiss,
-                        )
-
-                        is ShareSheetState.Sending -> SendingSection(
-                            device = state.device,
-                            payload = payload,
-                            companionTextOnly = state.phase == ShareSendPhase.CompanionText,
-                            activeTransfer = activeTransfer,
-                            onContinueInBackground = onContinueInBackground,
-                            onCancel = onDismiss,
-                        )
-
-                        is ShareSheetState.Failed -> {
-                            val files = payload is SharedPayload.Files
-                            val unconfirmed = state.failure.summary() == ShareFailure.Summary.Unconfirmed
-                            val opId = state.diagnosticOpId
-                            ShareFailureSection(
-                                title = stringResource(
-                                    if (unconfirmed) R.string.share_unconfirmed_title else R.string.share_failed_title,
-                                    state.device.name,
-                                ),
-                                errorMessage = state.failure.message(LocalResources.current, files),
-                                retryLabel = stringResource(
-                                    when {
-                                        !unconfirmed -> R.string.share_retry
-                                        files -> R.string.share_resend_files
-                                        else -> R.string.share_resend_text
-                                    },
-                                ),
-                                canSwitchDevice = state.canSwitchDevice,
-                                onRetry = onRetry,
-                                onSwitchDevice = onSwitchDevice,
-                                onOpenDiagnostics = if (!opId.isNullOrBlank() && onOpenDiagnostics != null) {
-                                    { onOpenDiagnostics(opId) }
-                                } else {
-                                    null
-                                },
-                                onDismiss = onDismiss,
-                            )
-                        }
-
-                        is ShareSheetState.CompanionTargetUnavailable -> ShareFailureSection(
-                            title = stringResource(R.string.share_files_already_sent),
-                            errorMessage = stringResource(R.string.share_companion_target_unavailable),
-                            retryLabel = null,
-                            canSwitchDevice = false,
-                            onRetry = {},
-                            onSwitchDevice = {},
-                            onOpenDiagnostics = onOpenDiagnostics?.let { open -> { open(state.diagnosticOpId) } },
-                            onDismiss = onDismiss,
-                        )
-
-                        is ShareSheetState.CompanionTextFailed -> {
-                            val localizedError = state.failure.message(LocalResources.current, files = false)
-                            val opId = state.diagnosticOpId
-                            ShareFailureSection(
-                                title = stringResource(R.string.share_files_sent_title, state.device.name),
-                                errorMessage = stringResource(R.string.share_companion_text_status, localizedError),
-                                retryLabel = stringResource(
-                                    if (state.failure.summary() == ShareFailure.Summary.Unconfirmed) {
-                                        R.string.share_resend_text
-                                    } else {
-                                        R.string.share_retry_text
-                                    },
-                                ),
-                                canSwitchDevice = false,
-                                onRetry = onRetry,
-                                onSwitchDevice = {},
-                                onOpenDiagnostics = if (!opId.isNullOrBlank() && onOpenDiagnostics != null) {
-                                    { onOpenDiagnostics(opId) }
-                                } else {
-                                    null
-                                },
-                                onDismiss = onDismiss,
-                            )
-                        }
-                    }
-                }
+    val files = payload is SharedPayload.Files
+    val peers = state as? ShareSheetState.SelectDevice
+    val labels = (state as? ShareSheetState.Sending)?.let {
+        transferLabels(resources, active, it.phase == ShareSendPhase.CompanionText)
+    }
+    val counts = listOfNotNull(labels?.left, labels?.right).filter { it.isNotEmpty() }.joinToString(" · ")
+    val tree = RustUi.page(59, intArrayOf(phase, files.bit(),
+        (failure?.summary() == ShareFailure.Summary.Unconfirmed).bit(),
+        (state is ShareSheetState.Failed && state.canSwitchDevice).bit(), (!trace.isNullOrBlank()).bit(),
+        (active != null).bit(), peers?.devices?.size ?: 0, (peers?.reason == PickerReason.TargetUnavailable).bit(),
+        labels?.subtitle ?: 0, counts.isNotEmpty().bit()))
+    fun label(id: Int, tap: (() -> Unit)? = null) = OverlayContent(resources.getString(id), click = tap)
+    bind(state, tree, onDismiss) { id, index ->
+        when (ShareNode.entries[id]) {
+            ShareNode.Handle -> OverlayContent()
+            ShareNode.Meter -> OverlayContent(fraction = labels?.fraction)
+            ShareNode.Counts -> OverlayContent(counts)
+            ShareNode.Title -> when (state) {
+                is ShareSheetState.SelectDevice -> label(R.string.share_select_device_title)
+                is ShareSheetState.Sending -> OverlayContent(resources.getString(R.string.share_sending_to, state.device.name))
+                ShareSheetState.NoDevices -> label(R.string.share_no_devices_title)
+                is ShareSheetState.Failed -> OverlayContent(resources.getString(R.string.share_failed_title, state.device.name))
+                is ShareSheetState.CompanionTargetUnavailable -> label(R.string.share_files_already_sent)
+                is ShareSheetState.CompanionTextFailed -> OverlayContent(resources.getString(R.string.share_files_sent_title, state.device.name))
+                else -> label(R.string.home_title)
             }
+            ShareNode.Unconfirmed -> OverlayContent(resources.getString(R.string.share_unconfirmed_title,
+                (state as ShareSheetState.Failed).device.name))
+            ShareNode.Message -> when (state) {
+                ShareSheetState.NoDevices -> label(R.string.share_no_devices_body)
+                is ShareSheetState.Failed -> OverlayContent(state.failure.message(resources, files))
+                is ShareSheetState.CompanionTargetUnavailable -> label(R.string.share_companion_target_unavailable)
+                is ShareSheetState.CompanionTextFailed -> OverlayContent(resources.getString(
+                    R.string.share_companion_text_status, state.failure.message(resources, files = false)))
+                else -> label(R.string.err_device_load_failed)
+            }
+            ShareNode.Peer -> {
+                val peer = checkNotNull(peers).devices[index]
+                overlayPeer(resources, peer) { onSelect(peer) }
+            }
+            ShareNode.Reason -> label(R.string.share_target_unavailable)
+            ShareNode.Payload -> OverlayContent(payload.subtitle(resources))
+            ShareNode.Transfer -> when (labels?.subtitle) {
+                1 -> label(R.string.share_sending_companion_text)
+                2 -> OverlayContent(active?.currentFileName.orEmpty())
+                else -> label(R.string.transfer_preparing)
+            }
+            ShareNode.Diagnostics -> label(R.string.feedback_action_diagnostics) { onDiagnostics(checkNotNull(trace)) }
+            ShareNode.Close -> label(R.string.common_close, onDismiss)
+            ShareNode.Reload -> label(R.string.common_retry, onRetry)
+            ShareNode.OpenApp -> label(R.string.share_open_app, onOpenApp)
+            ShareNode.Cancel -> label(R.string.common_cancel, onDismiss)
+            ShareNode.Background -> label(R.string.share_continue_background, onBackground)
+            ShareNode.Switch -> label(R.string.share_switch_device, onSwitch)
+            ShareNode.Retry -> label(R.string.share_retry, onRetry)
+            ShareNode.ResendFiles -> label(R.string.share_resend_files, onRetry)
+            ShareNode.ResendText -> label(R.string.share_resend_text, onRetry)
+            ShareNode.RetryText -> label(R.string.share_retry_text, onRetry)
         }
     }
 }
-
-private fun ShareFailure.message(resources: Resources, files: Boolean): String = when (this) {
-    is ShareFailure.Transfer -> UserErrorMessageMapper.formatTransferFailure(resources, outcome)
-    is ShareFailure.Error -> UserErrorMessageMapper.formatThrowable(resources, throwable)
-    is ShareFailure.Summary.Known -> UserErrorMessageMapper.formatErrorKind(resources, kind)
-    ShareFailure.Summary.Unconfirmed -> resources.getString(
-        if (files) R.string.share_files_unconfirmed else R.string.err_text_delivery_unconfirmed,
-    )
-}
-
-private const val SHARE_SHEET_ENTER_MS: Int = 180
-private const val SHARE_SHEET_FADE_IN_MS: Int = 140
-private const val SHARE_SHEET_EXIT_MS: Int = 150
-private val SHEET_DISMISS_DISTANCE_DP = 96.dp
-private val SHEET_DISMISS_VELOCITY_DP_PER_SEC = 560.dp

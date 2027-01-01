@@ -42,15 +42,6 @@ public:
     // Forces the next Resolve to look again; the trusted location is kept.
     void Invalidate();
 private:
-    enum class Origin { Device, Ip };
-    struct Trusted {
-        Location location;
-        Origin origin = Origin::Ip;
-        Millis at = 0;
-    };
-    void Restore();
-    void Accept(Location, Origin, Millis now);
-    void Persist();
     HttpTransport transport_;
     Clock clock_;
     LocalTime local_;
@@ -58,10 +49,6 @@ private:
     DeviceLocation device_;
     LocationEnvironment environment_;
     LocationStore store_;
-    std::optional<Trusted> trusted_;
-    std::optional<Location> pending_;
-    Millis pendingAt_ = 0;
-    Millis checkedAt_ = 0, validUntil_ = 0;
-    bool restored_ = false;
+    std::unique_ptr<void,void(*)(void*)> handle_;
 };
 }

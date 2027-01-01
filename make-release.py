@@ -1,7 +1,7 @@
 """Build distributable UTF-8 ZIPs, with a bounded allow-list for source files."""
 from pathlib import Path
-from zipfile import ZipFile, ZIP_DEFLATED
-import argparse, configparser, hashlib, os, re
+from zipfile import ZipFile, ZIP_DEFLATED, BadZipFile
+import argparse, configparser, hashlib, os, re, tomllib
 base = Path(__file__).resolve().parent
 ver = '1.1.7.24'
 title = 'Lens'
@@ -54,6 +54,65 @@ def check_glass(root):
     found={p.relative_to(root).as_posix() for p in root.rglob('*') if p.is_file()}
     if found!=expected or any((runtime/p).exists() for p in ('Compiler','ModsRuntime','AppData/Engine/ModsWritable','AppData/Engine/Symbols')):
         raise ValueError('Unexpected or missing glass files. Use a clean staging directory.')
+def check_app(folder):
+    """Validate the full production payload. Partial Android fixtures stay separate."""
+    def required(name):
+        path=folder/name
+        if not path.is_file() or not path.stat().st_size:
+            raise ValueError('Missing or empty app component: '+name)
+        return path
+
+    for name in ('Lens.ico','taskbar-runtime/x64/LensTaskbar.exe','taskbar-runtime/arm64/LensTaskbar.exe',
+                 'ui/lyric-overlay.js','ui-recovery/lyric-overlay.js','ui/system-glass.css','ui/system-glass.js',
+                 'ui/organizer.css','ui-recovery/organizer.css','ui/link.js','Link/WindSend-S-Rust.exe',
+                 'licenses/WindSend-MIT.txt',
+                 'WiFi/LICENSE.txt','WiFi/OpenSource.txt','WiFi/WebView2-LICENSE.txt','WiFi/WebView2-NOTICE.txt'):
+        required(name)
+    for name in ('home-model.js','desktop-home.js','catalog.js','pages.js','home-backdrop.js','state.js'):
+        if required('ui/'+name).read_bytes()!=required('ui-recovery/'+name).read_bytes():
+            raise ValueError('Recovery UI mismatch: '+name)
+    if any((folder/'Link'/p).exists() for p in ('tls','phones.json','config.yaml','logs')):
+        raise ValueError('Private link state in staging folder')
+    with required('licenses/Lens-Rust-LICENSES.txt').open(encoding='utf-8-sig') as f:
+        packages=f.readline()
+    if any(name not in packages for name in ('lens-shell','lens-brim','lens-mifi','lumadrop','lumalink-android')):
+        raise ValueError('Stale Rust license collection. Re-run package-local.ps1.')
+    brim=required('Brim/lens_brim.dll').read_bytes()
+    for symbol in ('lens_brim_parse','lens_brim_invoke','lens_brim_free'):
+        if symbol.encode('ascii') not in brim:
+            raise ValueError('Brim binding missing from Brim/lens_brim.dll: '+symbol)
+    if any(p.name.casefold().startswith('lens.brim.') for p in (folder/'Brim').iterdir()):
+        raise ValueError('Retired managed Brim files found. Use a clean staging directory.')
+    wifi=required('WiFi/WiFi.exe').read_bytes()
+    if b'mscoree.dll' in wifi.lower() or b'SimulationProfile' in wifi:
+        raise ValueError('Expected the Rust WiFi release, found the legacy or fixture client.')
+    dist=base/'MiFi-client/dist/WiFi.exe'
+    if dist.is_file() and wifi!=dist.read_bytes():
+        raise ValueError('WiFi/WiFi.exe differs from the local release build.')
+    header=base/'Lumedesktop-1.1.7/native-rebuild/apps/shell/drop_hash.h'
+    pin=re.search(r'(?m)^#define\s+LUMA_DROP_SHA256\s+"([0-9a-fA-F]{64})"',header.read_text(encoding='utf-8-sig'))
+    with required('Link/LumaDrop.exe').open('rb') as f:
+        digest=hashlib.file_digest(f,'sha256').hexdigest()
+    if not pin or pin[1].lower()!=digest or pin[1].encode('ascii') not in required('Lens.exe').read_bytes():
+        raise ValueError('LumaDrop SHA-256 mismatch. Rebuild LumaDrop, then Lens.exe and the staging folder.')
+    apk=required('Link/Android/LumaLink-1.8.1-Android.apk')
+    try:
+        with ZipFile(apk) as z:
+            entries={p.filename for p in z.infolist() if p.file_size}
+            for abi in ('arm64-v8a','armeabi-v7a','x86','x86_64'):
+                native='lib/'+abi+'/liblumalink_android.so'
+                if native not in entries:
+                    raise ValueError('Full Android release missing '+native)
+    except BadZipFile as e:
+        raise ValueError('Invalid Android release APK: '+str(apk)) from e
+
+def app_files(folder):
+    # The optional local pet and its data belong to their own distribution.
+    for child in folder.iterdir():
+        if child.name.casefold() in ('bongocat','bongocat.exe'):continue
+        if child.is_dir() and not child.is_symlink() and not child.is_junction():yield from child.rglob('*')
+        else:yield child
+
 def archive(dest, root, files):
     temp = dest.with_suffix('.writing')
     with ZipFile(temp, 'x', ZIP_DEFLATED, compresslevel=6) as z:
@@ -72,6 +131,23 @@ def archive(dest, root, files):
     os.replace(temp, dest)
 def source():
     check_glass(base/'third-party/ExplorerGlass')
+    # Bundle Rust inputs, never local target directories or Cargo credentials.
+    rust = base / 'rust'
+    yield rust / 'Cargo.toml'
+    yield rust / 'Cargo.lock'
+    yield rust / 'Collect-Licenses.ps1'
+    yield rust / 'WebView2-RS-LICENSE.txt'
+    workspace = tomllib.loads((rust/'Cargo.toml').read_text(encoding='utf-8'))['workspace']
+    for member in workspace['members']:
+        crate = rust / member
+        if not re.fullmatch(r'[a-z0-9_-]+', member) or crate.is_symlink() or crate.is_junction():
+            raise ValueError('Unexpected Rust workspace member: '+member)
+        for filename in ('Cargo.toml', 'build.rs', 'README.md', 'LICENSE'):
+            path = crate / filename
+            if path.is_file() and not path.is_symlink(): yield path
+        for directory in ('src', 'tests'):
+            for path in sorted((crate / directory).rglob('*.rs')):
+                if path.is_file() and path.resolve().is_relative_to(crate) and not path.is_symlink(): yield path
     exclude = ['Lumedesktop-1.1.7/build-artifacts','Lumedesktop-1.1.7/showcase','Lumedesktop-1.1.7/native-rebuild/brim/obj','Lumedesktop-1.1.7/native-rebuild/brim/bin',
                'MiFi-client/vendor/webview','MiFi-client/vendor/webview.zip','MiFi-client/vendor/preview.json.gz',
                'MiFi-client/vendor/preview-assets.zip','MiFi-client/dist','MiFi-client/tests/bin',
@@ -98,7 +174,7 @@ def source():
     for item in ['package-local.ps1','prepare-explorer-glass.ps1','BUILD-LOCAL.md','使用说明.md','make-release.py','README.md','LICENSE','docs/THIRD-PARTY-NOTICES.txt','docs/images/music.png','docs/images/notifications.png']:
         yield base/item
     for item in ['ui-simulation.cjs','render-card.in','render-card.ps1','test-appearance.ps1','appearance-test.cpp',
-                 'measure-card.ps1',
+                 'measure-card.ps1','rust-model.ps1','host-libs.ps1',
                  'engine-bench/bench.py','engine-bench/probe.js','engine-bench/EdgeHost.cs','engine-bench/results.json','engine-bench/测试说明.md']:
         p=base/'simulation'/item
         if p.is_file():yield p
@@ -147,12 +223,7 @@ if __name__=='__main__':
         check_glass(folder/'Glass')
         if (folder/'Plugins').exists() or (folder/'licenses'/'LICENSE-LyricsIslandBNCM.txt').exists():
             raise ValueError('Retired files present in staging folder')
-        assert (folder/'ui/organizer.css').is_file() and (folder/'ui-recovery/organizer.css').is_file()
-        for path in ('Link/LumaDrop.exe','Link/WindSend-S-Rust.exe','Link/Android/LumaLink-1.8.1-Android.apk','ui/link.js','licenses/WindSend-MIT.txt'):
-            if not (folder/path).is_file():raise SystemExit('Missing '+path)
-        assert not any((folder/'Link'/p).exists() for p in ('tls','phones.json','config.yaml','logs'))
-        for path in ('Lens.exe','Lens.ico','taskbar-runtime/x64/LensTaskbar.exe','taskbar-runtime/arm64/LensTaskbar.exe','ui/lyric-overlay.js','ui-recovery/lyric-overlay.js','ui/system-glass.css','ui/system-glass.js'):
-            if not (folder/path).is_file():raise SystemExit('Missing '+path)
-        archive(args.out/(prefix+'Windows-x64.zip'),stage,folder.rglob('*'))
+        check_app(folder)
+        archive(args.out/(prefix+'Windows-x64.zip'),stage,app_files(folder))
     else:
         archive(args.out/(prefix+'源码.zip'),base,source())

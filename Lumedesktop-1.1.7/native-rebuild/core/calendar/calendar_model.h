@@ -28,8 +28,6 @@ public:
     void ReturnToToday() noexcept;
 
 private:
-    void Refresh() noexcept;
-
     Date today_;
     Date browseAnchor_;
     Date selected_;

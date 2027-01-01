@@ -6,6 +6,7 @@ import com.doraemon.windsend.protocol.sync.ClipboardPayload
 import com.doraemon.windsend.protocol.sync.SyncCloseCode
 import com.doraemon.windsend.protocol.sync.SyncQueueRejectionKind
 import com.doraemon.windsend.protocol.transfer.ConnectionMode
+import com.doraemon.windsend.runtime.RustRuntime
 
 enum class ClipboardSyncUiPhase {
     CONNECTING,
@@ -126,11 +127,14 @@ data class ClipboardSyncUiState(
     fun catchUpReceipt(item: ClipboardSyncTimelineItem.EventItem): CatchUpReceipt? {
         val local = item.origin as? SyncEventOrigin.Local ?: return null
         // A fresh session restarts event IDs at one. Its ACK cannot describe an earlier session.
-        if (local.source != ClipboardObservationSource.FOREGROUND_CATCH_UP || local.sessionId != sessionId) return null
-        return when {
-            item.eventId <= outboundAckUpTo -> CatchUpReceipt.CONFIRMED
-            !isRunning -> CatchUpReceipt.UNCONFIRMED
-            else -> CatchUpReceipt.PENDING
+        return when (RustRuntime.receipt(
+            local.source == ClipboardObservationSource.FOREGROUND_CATCH_UP, local.sessionId == sessionId,
+            item.eventId, outboundAckUpTo, isRunning,
+        )) {
+            1 -> CatchUpReceipt.CONFIRMED
+            2 -> CatchUpReceipt.PENDING
+            3 -> CatchUpReceipt.UNCONFIRMED
+            else -> null
         }
     }
 }
@@ -167,40 +171,18 @@ internal object ClipboardSyncTimelinePolicy {
         maxItems: Int = MAX_TIMELINE_ITEMS,
         maxImageBytes: Int = MAX_RETAINED_IMAGE_BYTES,
     ): List<ClipboardSyncTimelineItem> {
-        val next = ArrayList<ClipboardSyncTimelineItem>(minOf(current.size + 1, maxItems))
-        val dropCount = (current.size + 1 - maxItems).coerceAtLeast(0)
-        for (i in dropCount until current.size) {
-            next.add(current[i])
+        val rows = current + item
+        val actions = IntArray(rows.size) { i ->
+            val event = rows[i] as? ClipboardSyncTimelineItem.EventItem
+            (event?.payload as? ClipboardPayload.ImagePng)?.byteSize ?: -1
         }
-        next.add(item)
-
-        var retainedImageBytes = 0
-        for (entry in next) {
-            if (entry is ClipboardSyncTimelineItem.EventItem &&
-                entry.payload is ClipboardPayload.ImagePng
-            ) {
-                retainedImageBytes += entry.payload.byteSize
+        RustRuntime.timeline(actions, maxItems, maxImageBytes)
+        return rows.mapIndexedNotNull { index, entry ->
+            when (actions[index]) {
+                -1 -> null
+                1 -> (entry as ClipboardSyncTimelineItem.EventItem).copy(payload = null, imageEvictedFromMemory = true)
+                else -> entry
             }
         }
-        if (retainedImageBytes <= maxImageBytes) {
-            return next
-        }
-
-        // Evict raw PNG bytes from oldest image items while keeping their timeline card & metadata.
-        for (idx in next.indices) {
-            if (retainedImageBytes <= maxImageBytes) break
-            val entry = next[idx]
-            if (entry is ClipboardSyncTimelineItem.EventItem &&
-                entry.payload is ClipboardPayload.ImagePng &&
-                idx != next.lastIndex
-            ) {
-                retainedImageBytes -= entry.payload.byteSize
-                next[idx] = entry.copy(
-                    payload = null,
-                    imageEvictedFromMemory = true,
-                )
-            }
-        }
-        return next
     }
 }

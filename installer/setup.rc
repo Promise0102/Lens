@@ -1,0 +1,53 @@
+#pragma code_page(65001)
+#include <windows.h>
+#include <commctrl.h>
+
+1 RT_MANIFEST "setup.manifest"
+101 ICON "Lens.ico"
+102 RCDATA "Desktop.zip"
+
+1 VERSIONINFO
+ FILEVERSION 1,1,7,24
+ PRODUCTVERSION 1,1,7,24
+ FILEOS 0x40004L
+ FILETYPE 0x1L
+BEGIN
+ BLOCK "StringFileInfo"
+ BEGIN
+  BLOCK "040904b0"
+  BEGIN
+   VALUE "CompanyName", "Lens"
+   VALUE "FileDescription", "Lens 安装程序"
+   VALUE "FileVersion", "1.1.7.24"
+   VALUE "ProductName", "Lens 安装程序"
+   VALUE "ProductVersion", "1.1.7.24"
+   VALUE "OriginalFilename", "Lens-Setup.exe"
+  END
+ END
+ BLOCK "VarFileInfo"
+ BEGIN
+  VALUE "Translation", 0x409, 1200
+ END
+END
+
+103 DIALOGEX 0, 0, 314, 183
+STYLE DS_SETFONT | DS_CENTER | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_POPUP
+CAPTION "安装 Lens"
+FONT 10, "Microsoft YaHei UI", 400, 0, 0x86
+BEGIN
+    ICON        101, 209, 15, 11, 26, 26, SS_REALSIZECONTROL
+    LTEXT       "安装 Lens", 210, 51, 7, 248, 19, SS_NOPREFIX
+    LTEXT       "版本 1.1.7.24     ·     Windows x64     ·     离线安装", 211, 51, 26, 248, 14
+    CONTROL     "", 212, "STATIC", SS_ETCHEDHORZ, 15, 45, 284, 1
+    LTEXT       "安装位置", 201, 15, 52, 284, 13
+    EDITTEXT    202, 15, 67, 227, 16, ES_AUTOHSCROLL | WS_TABSTOP | WS_BORDER
+    CONTROL     "浏览…", 203, "BUTTON", BS_OWNERDRAW | WS_TABSTOP, 248, 65, 51, 19
+    LTEXT       "保留原有数据和个人文件。升级时会备份被替换的程序文件。", 204, 15, 88, 284, 15
+    AUTOCHECKBOX "创建桌面快捷方式", 205, 16, 104, 282, 14, WS_TABSTOP
+    LTEXT       "", 206, 15, 50, 284, 70, SS_NOPREFIX | NOT WS_VISIBLE
+    CONTROL     "", 213, "STATIC", SS_ETCHEDHORZ, 15, 123, 284, 1
+    CONTROL     "", 207, "msctls_progress32", PBS_SMOOTH | NOT WS_VISIBLE, 15, 132, 284, 4
+    LTEXT       "就绪", 208, 15, 144, 165, 31, SS_NOPREFIX
+    CONTROL     "取消", IDCANCEL, "BUTTON", BS_OWNERDRAW | WS_TABSTOP, 184, 147, 41, 21
+    CONTROL     "开始安装", IDOK, "BUTTON", BS_OWNERDRAW | WS_TABSTOP, 231, 147, 68, 21
+END

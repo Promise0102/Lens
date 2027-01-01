@@ -1,25 +1,20 @@
 package com.doraemon.windsend.ui.home
 
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
+import com.doraemon.windsend.ui.rust.RustUi
+import com.doraemon.windsend.ui.rust.RustPanel
+import com.doraemon.windsend.ui.rust.UiAction
+import androidx.compose.runtime.key
+import com.doraemon.windsend.ui.rust.RustColumn
+import com.doraemon.windsend.ui.rust.RustLabelAction
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import com.doraemon.windsend.ui.rust.RustDialog
+import com.doraemon.windsend.ui.rust.RustDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.doraemon.windsend.ui.rust.RustText
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalResources
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.doraemon.windsend.R
 import com.doraemon.windsend.clipboard.CopySource
@@ -38,39 +33,33 @@ internal fun FeedbackReviewDialog(
     onDismiss: () -> Unit,
 ) {
     val copies = review.copies.filterNot { it.isRevoked }
-    val mixed = review.failures.isNotEmpty() && copies.isNotEmpty()
-    val title = when {
-        mixed -> R.string.feedback_earlier_results
-        review.failures.isNotEmpty() -> R.string.feedback_earlier_failures
+    val sheet = RustUi.page(29, intArrayOf(review.failures.size, copies.size))
+    val mixed = sheet[0] == 0
+    val title = when (sheet[0]) {
+        0 -> R.string.feedback_earlier_results
+        1 -> R.string.feedback_earlier_failures
         else -> R.string.feedback_earlier_copies
     }
-    AlertDialog(
+    RustDialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(title)) },
+        title = { RustText(stringResource(title)) },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
+            RustColumn {
                 if (mixed) SectionTitle(stringResource(R.string.feedback_earlier_failures))
                 review.failures.forEachIndexed { index, failure ->
-                    if (index != 0) HorizontalDivider()
+                    if (index != 0) RustDivider()
                     val details = HomeFeedbackMapper.failureDetails(LocalResources.current, failure)
-                    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-                        Text(details.title, style = MaterialTheme.typography.titleSmall)
-                        Text(details.reason, style = MaterialTheme.typography.bodyMedium)
-                        val opId = failure.diagnosticOpId
-                        if (opId != null && onOpenDiagnostics != null) {
-                            TextButton(
-                                modifier = Modifier.align(Alignment.End),
-                                onClick = {
-                                    onDismiss()
-                                    onOpenDiagnostics(opId)
-                                },
-                            ) { Text(stringResource(R.string.feedback_action_diagnostics)) }
-                        }
-                    }
+                    val opId = failure.diagnosticOpId
+                    val controls = if (opId == null || onOpenDiagnostics == null) emptyList()
+                    else listOf(UiAction("bug_report", stringResource(R.string.feedback_action_diagnostics)) {
+                        onDismiss()
+                        onOpenDiagnostics(opId)
+                    })
+                    key(failure) { RustPanel("result_failure", details.title, details.reason, actions = controls) }
                 }
                 if (mixed) SectionTitle(stringResource(R.string.feedback_earlier_copies))
                 copies.forEachIndexed { index, item ->
-                    if (index != 0) HorizontalDivider()
+                    if (index != 0) RustDivider()
                     val target = item.target
                     val preview = when (val source = target.source) {
                         is CopySource.HistoryText -> source.preview
@@ -80,53 +69,40 @@ internal fun FeedbackReviewDialog(
                             is RemoteClip.File -> clip.displayName
                         }
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(item.peer, style = MaterialTheme.typography.labelLarge)
-                            Text(
-                                preview.ifBlank { stringResource(R.string.history_type_text) },
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                style = MaterialTheme.typography.bodyMedium,
-                            )
-                        }
-                        IconButton(onClick = {
-                            onDismiss()
-                            onOpenHistory(target.opId)
-                        }) {
-                            Icon(painterResource(R.drawable.ic_history), stringResource(R.string.home_menu_history))
-                        }
-                        TextButton(
-                            enabled = item in availableCopies,
-                            onClick = {
-                                onDismiss()
-                                onCopy(item)
-                            },
-                        ) { Text(stringResource(R.string.history_action_copy)) }
+                    key(item) {
+                        RustPanel("result_copy", item.peer, preview.ifBlank { stringResource(R.string.history_type_text) },
+                            actions = listOf(
+                                UiAction("history", stringResource(R.string.home_menu_history)) {
+                                    onDismiss()
+                                    onOpenHistory(target.opId)
+                                },
+                                UiAction("content_copy", stringResource(R.string.history_action_copy), item in availableCopies) {
+                                    onDismiss()
+                                    onCopy(item)
+                                },
+                            ))
                     }
                 }
             }
         },
-        dismissButton = if (copies.isNotEmpty()) {
+        dismissButton = if (sheet[1] != 0) {
             {
-                TextButton(
+                RustLabelAction(
+                    label = stringResource(R.string.common_clear),
                     onClick = {
                         onClearCopies()
-                        if (review.failures.isEmpty()) onDismiss()
+                        if (sheet[2] != 0) onDismiss()
                     },
-                ) { Text(stringResource(R.string.common_clear)) }
+                )
             }
         } else null,
-        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_close)) } },
+        confirmButton = { RustLabelAction(stringResource(R.string.common_close), onClick = onDismiss) },
     )
 }
 
 @Composable
 private fun SectionTitle(title: String) {
-    Text(
+    RustText(
         title, modifier = Modifier.padding(vertical = 8.dp),
         style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary,
     )

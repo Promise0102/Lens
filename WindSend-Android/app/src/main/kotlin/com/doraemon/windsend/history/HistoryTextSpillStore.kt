@@ -1,5 +1,6 @@
 package com.doraemon.windsend.history
 
+import com.doraemon.windsend.runtime.RustRuntime
 import java.io.File
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
@@ -32,29 +33,17 @@ class HistoryTextSpillStore(
         peerDeviceName: String,
     ): PreparedTextPayload {
         val rawBytes = rawText.toByteArray(StandardCharsets.UTF_8)
-        val preview = buildPreview(rawText)
-        val searchText = buildTextSearchSnippet(rawText, peerDeviceName)
-
-        if (rawBytes.size <= inlineMaxBytes) {
-            return PreparedTextPayload(
-                charCount = rawText.length,
-                byteSize = rawBytes.size.toLong(),
-                preview = preview,
-                inlineText = rawText,
-                payloadFileName = null,
-                searchText = searchText,
-            )
-        }
-
-        val textToPersist = truncateToUtf8Bytes(rawText, maxStoredBytes)
-        val fileName = writeSpillFile(textToPersist)
+        val limits = intArrayOf(inlineMaxBytes, maxStoredBytes, previewMaxChars, searchMaxChars)
+        check(RustRuntime.historyText(rawBytes, limits))
+        val inline = limits[0] < 0
+        val snippet = rawText.take(limits[2])
         return PreparedTextPayload(
             charCount = rawText.length,
             byteSize = rawBytes.size.toLong(),
-            preview = preview,
-            inlineText = null,
-            payloadFileName = fileName,
-            searchText = searchText,
+            preview = rawText.take(limits[1]),
+            inlineText = if (inline) rawText else null,
+            payloadFileName = if (inline) null else writeSpillFile(rawText.take(limits[0])),
+            searchText = if (peerDeviceName.isBlank()) snippet else "$peerDeviceName\n$snippet",
         )
     }
 
@@ -85,9 +74,7 @@ class HistoryTextSpillStore(
         var removed = 0
         for (file in children) {
             if (!file.isFile) continue
-            val isManagedPayload = file.name.startsWith(SPILL_FILE_PREFIX) && file.name.endsWith(SPILL_FILE_SUFFIX)
-            val isStaleTmp = file.name.startsWith(SPILL_FILE_PREFIX) && file.name.endsWith(SPILL_TMP_SUFFIX)
-            if ((isManagedPayload && file.name !in referencedFileNames) || isStaleTmp) {
+            if (RustRuntime.historyOrphan(file.name, file.name in referencedFileNames)) {
                 if (runCatching { file.delete() }.getOrDefault(false)) {
                     removed++
                 }
@@ -131,33 +118,6 @@ class HistoryTextSpillStore(
         return File(spillDir, fileName)
     }
 
-    private fun buildPreview(rawText: String): String {
-        if (rawText.length <= previewMaxChars) return rawText
-        // Avoid splitting a UTF-16 surrogate pair at the boundary.
-        var end = previewMaxChars
-        if (end > 0 && Character.isHighSurrogate(rawText[end - 1])) {
-            end--
-        }
-        return rawText.substring(0, end)
-    }
-
-    private fun buildTextSearchSnippet(rawText: String, peerDeviceName: String): String {
-        val textSlice = if (rawText.length <= searchMaxChars) {
-            rawText
-        } else {
-            var end = searchMaxChars
-            if (end > 0 && Character.isHighSurrogate(rawText[end - 1])) {
-                end--
-            }
-            rawText.substring(0, end)
-        }
-        return if (peerDeviceName.isBlank()) {
-            textSlice
-        } else {
-            "$peerDeviceName\n$textSlice"
-        }
-    }
-
     companion object {
         const val DEFAULT_INLINE_MAX_BYTES: Int = 64 * 1024
         const val DEFAULT_MAX_STORED_BYTES: Int = 4 * 1024 * 1024
@@ -173,26 +133,9 @@ class HistoryTextSpillStore(
          * exceeds [maxBytes].
          */
         internal fun truncateToUtf8Bytes(text: String, maxBytes: Int): String {
-            if (maxBytes <= 0 || text.isEmpty()) return ""
-            var usedBytes = 0
-            var index = 0
-            val length = text.length
-            while (index < length) {
-                val codePoint = Character.codePointAt(text, index)
-                val charCount = Character.charCount(codePoint)
-                val utf8Len = when {
-                    codePoint <= 0x7F -> 1
-                    codePoint <= 0x7FF -> 2
-                    codePoint <= 0xFFFF -> 3
-                    else -> 4
-                }
-                if (usedBytes + utf8Len > maxBytes) {
-                    break
-                }
-                usedBytes += utf8Len
-                index += charCount
-            }
-            return if (index >= length) text else text.substring(0, index)
+            val limits = intArrayOf(0, maxBytes, 0, 0)
+            check(RustRuntime.historyText(text.encodeToByteArray(), limits))
+            return text.take(limits[0].coerceAtLeast(0))
         }
     }
 }

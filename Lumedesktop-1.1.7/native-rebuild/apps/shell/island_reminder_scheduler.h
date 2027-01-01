@@ -4,7 +4,7 @@
 #include <array>
 #include <cstdint>
 #include <limits>
-#include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -32,32 +32,17 @@ struct IslandReminderTick {
 
 // Pure policy: no timers, I/O, permissions, weather requests or window ownership.
 // Call on the UI timer and immediately after confirmed preference changes.
+struct IslandSchedule;
 class IslandReminderScheduler final {
 public:
+    IslandReminderScheduler();
     static constexpr std::uint64_t IdleBreakMillis = 5 * 60 * 1000;
     static constexpr std::uint64_t MaxTickGapMillis = 2 * 60 * 1000;
     static constexpr std::uint64_t MaxWeatherAgeMillis = 90 * 60 * 1000;
     static constexpr std::size_t MaxNoticesPerTick = 7;
     std::vector<IslandReminderNotice> Tick(const IslandNotificationSettings&, const IslandReminderTick&);
 private:
-    struct Interval { bool active = false; int minutes = 0; std::uint64_t elapsed = 0; };
-    struct WeatherAlert { std::wstring key; std::optional<std::uint64_t> lastAt; };
-    bool initialized_ = false;
-    std::uint64_t lastTick_ = 0;
-    std::optional<std::int64_t> waterDay_, sleepMinute_, sleepBedDay_;
-    std::optional<std::int64_t> offWorkSecond_;
-    // Each configured minute has its own target-day watermark. Retiming to a
-    // different slot rearms that day; toggling a consumed slot cannot replay it.
-    // The validated HH:MM key bounds this map to 1440 entries per process.
-    std::map<int, std::int64_t> offWorkDays_;
-    bool offWorkPresent_ = false;
-    unsigned waterCount_ = 0;
-    Interval water_, stand_;
-    std::string sleepSettings_;
-    std::string offWorkSettings_;
-    std::wstring weatherCity_, weatherFingerprint_;
-    std::optional<int> previousTemperature_;
-    std::uint64_t previousWeatherAt_ = 0;
-    std::array<WeatherAlert, 3> weatherAlerts_{};
+    using Deleter=void (*)(IslandSchedule*) noexcept;
+    std::unique_ptr<IslandSchedule,Deleter> state_;
 };
 } // namespace lume::shell

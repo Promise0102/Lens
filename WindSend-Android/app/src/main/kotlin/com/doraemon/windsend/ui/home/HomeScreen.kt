@@ -1,42 +1,43 @@
 package com.doraemon.windsend.ui.home
 
-import android.net.Uri
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.key
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.viewinterop.AndroidView
+import com.doraemon.windsend.ui.rust.NativeFeed
+import com.doraemon.windsend.ui.rust.PanelStyle
+import com.doraemon.windsend.ui.rust.DeviceButton
+import com.doraemon.windsend.ui.rust.Body
+import com.doraemon.windsend.ui.rust.HomeCommand
+import com.doraemon.windsend.ui.rust.bit
+import com.doraemon.windsend.sync.canReceiveIslandFiles
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.foundation.layout.width
+import com.doraemon.windsend.ui.rust.HomeTree
+import com.doraemon.windsend.ui.rust.RustBox
+import com.doraemon.windsend.ui.rust.RustColumn
+import com.doraemon.windsend.ui.rust.RustLabelAction
+import com.doraemon.windsend.ui.rust.RustPanel
+import com.doraemon.windsend.ui.rust.RustStatus
+import com.doraemon.windsend.ui.rust.UiAction
 import android.os.Build
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.MoreVert
-import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import com.doraemon.windsend.ui.rust.rustScroll
+import com.doraemon.windsend.ui.rust.RustDialog
+import com.doraemon.windsend.ui.rust.RustDropdownMenu
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FloatingActionButton
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
+import com.doraemon.windsend.ui.rust.RustIcon
+import com.doraemon.windsend.ui.rust.RustIconButton
+import com.doraemon.windsend.ui.rust.RustScaffold
+import com.doraemon.windsend.ui.rust.RustText
+import com.doraemon.windsend.ui.rust.RustTopBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -50,16 +51,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalWindowInfo
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.doraemon.windsend.R
 import com.doraemon.windsend.data.DeviceStoreState
-import com.doraemon.windsend.diagnostics.DiagnosticOperationContext
 import com.doraemon.windsend.platform.FileActionLauncher
-import com.doraemon.windsend.platform.PickerDiagnosticEvent
 import com.doraemon.windsend.protocol.client.MatchOutcome
 import com.doraemon.windsend.protocol.device.DeviceEndpoint
 import com.doraemon.windsend.protocol.device.DeviceProfile
@@ -83,6 +81,7 @@ import com.doraemon.windsend.ui.theme.scaffoldTopBarColors
 @Composable
 internal fun HomeScreen(
     isDarkTheme: Boolean,
+    isCurrentRoute: Boolean,
     feedback: ActionFeedback?,
     feedbackActions: FeedbackActions,
     settings: AppUiSettings,
@@ -96,7 +95,7 @@ internal fun HomeScreen(
     actions: MainActionSession,
     onPostFeedback: (ActionFeedback) -> Unit,
     pendingCopyCount: Int,
-    onRecordPickerDiagnostic: (PickerDiagnosticEvent) -> Unit,
+    filePickers: HomeFilePickers,
     onToggleBrightness: () -> Unit,
     onSelectColorSeed: (AppColorSeed) -> Unit,
     onEnableDynamicColor: () -> Unit,
@@ -120,288 +119,168 @@ internal fun HomeScreen(
     onSaveDevice: (DeviceProfile) -> Unit,
     onDeleteDevice: (String) -> Unit,
     onToggleDeviceExpanded: (String, Boolean) -> Unit,
-    onUploadFilesToDevice: (String, List<Uri>, DiagnosticOperationContext) -> Unit,
-    onUploadFolderToDevice: (String, Uri, DiagnosticOperationContext) -> Unit,
     onCancelTransfer: (TransferId) -> Unit,
 ) {
-    val requestsByDevice = remember(backgroundRequests) { backgroundRequests.groupBy { it.deviceId } }
     val context = LocalContext.current
     val layoutDirection = LocalLayoutDirection.current
     val resources = LocalResources.current
 
-    var showColorMenu by remember { mutableStateOf(false) }
-    var showOverflowMenu by remember { mutableStateOf(false) }
+    var popup by remember { mutableStateOf<HomeCommand?>(null) }
     var showAboutDialog by remember { mutableStateOf(false) }
     var pairing by retain { mutableStateOf<PairingSession?>(null) }
     var deletingDevice by remember { mutableStateOf<DeviceProfile?>(null) }
 
-    val filePickers = rememberHomeFilePickers(
-        onUploadFilesToDevice = onUploadFilesToDevice,
-        onUploadFolderToDevice = onUploadFolderToDevice,
-        onPostFeedback = onPostFeedback,
-        nextDiagnosticOpId = nextDiagnosticOpId,
-        onRecordPickerDiagnostic = onRecordPickerDiagnostic,
-    )
-
     val devices = (deviceStoreState as? DeviceStoreState.Ready)?.devices.orEmpty()
 
-    val listState = rememberLazyListState()
-    val inTitle = devices.isNotEmpty() && homeFeedbackNeedsTitle(listState, feedback)
+    var options by remember { mutableStateOf<DeviceProfile?>(null) }
+    val cursor = rememberSaveable { intArrayOf(0, 0) }
+    val viewport = remember(cursor) { DeviceViewport(cursor) }
+    val inTitle = devices.isNotEmpty() && homeFeedbackNeedsTitle(viewport, feedback, feedbackActions.review != null)
     val titleFeedback = feedback?.takeIf { inTitle }
-    // On narrow screens keep More reachable and make room for the file actions. An already
-    // open palette stays anchored if a background transfer finishes while choosing a color.
-    val showThemeActions = titleFeedback == null || showColorMenu ||
-        LocalWindowInfo.current.containerDpSize.width >= WIDTH_WITH_THEME_ACTIONS
-
-    Scaffold(
+    val count = when (deviceStoreState) {
+        DeviceStoreState.Failed -> -2
+        DeviceStoreState.Loading -> -1
+        is DeviceStoreState.Ready -> devices.size
+    }
+    val width = LocalWindowInfo.current.containerDpSize.width.value.toInt()
+    val scale = LocalDensity.current.fontScale
+    // One page snapshot for all devices. Keep keys, credentials, clipboard,
+    // URIs and any platform actions out of the planner.
+    val available = remember(devices) { devices.map { it.canReceiveIslandFiles() } }
+    val peers = devices.mapIndexed { index, d ->
+        val running = actions.runningAction(d.id)
+        val selected = inboxStatus.id == d.id
+        (running != null).bit() or ((activeTransfers[d.id] != null).bit() shl 1) or
+            (d.actionCopy.bit() shl 2) or (d.actionPasteText.bit() shl 3) or
+            (d.actionPasteFile.bit() shl 4) or (available[index].bit() shl 5) or
+            (inboxStatus.background.bit() shl 6) or (selected.bit() shl 7) or
+            (inboxStatus.retrying.bit() shl 8) or ((selected && inboxStatus.connected).bit() shl 9) or
+            ((running == HomeAction.PULL_SWAP).bit() shl 10)
+    }
+    val tree = remember(count, pendingCopyCount, width, scale, titleFeedback != null, popup,
+        settings.colorSeed, settings.useDynamicColor, peers) {
+        HomeTree(count, pendingCopyCount, width, scale, titleFeedback != null, popup == HomeCommand.Palette,
+            true, Build.VERSION.SDK_INT, AppColorSeed.entries.size, settings.colorSeed.ordinal,
+            settings.useDynamicColor, peers)
+    }
+    val run: (HomeCommand) -> Unit = { command ->
+        popup = null
+        when (command) {
+            HomeCommand.Brightness -> onToggleBrightness()
+            HomeCommand.Palette, HomeCommand.More -> popup = command
+            HomeCommand.Settings -> onOpenSettings()
+            HomeCommand.Sort -> onOpenDeviceSort()
+            HomeCommand.History -> onOpenHistory()
+            HomeCommand.Copies -> onReviewCopies()
+            HomeCommand.About -> showAboutDialog = true
+            HomeCommand.Add -> pairing = PairingSession()
+            HomeCommand.Retry -> onRetryDeviceLoad()
+            HomeCommand.Restore -> onOpenBackup()
+            HomeCommand.Diagnostics -> onOpenDiagnostics("devices.load.failed")
+        }
+    }
+    val header = tree.header.map { item ->
+        val description = when (item) {
+            HomeCommand.Brightness -> R.string.home_toggle_brightness
+            HomeCommand.Palette -> R.string.home_select_color
+            HomeCommand.History -> R.string.home_menu_history
+            HomeCommand.Settings -> R.string.home_menu_settings
+            else -> R.string.home_more_options
+        }
+        UiAction(item.role, stringResource(description)) { run(item) }
+    }
+    RustScaffold(
         snackbarHost = {
             if (!inTitle) ActionFeedbackBar(feedback, feedbackActions)
         },
         topBar = {
-            TopAppBar(
+            RustTopBar(
                 colors = scaffoldTopBarColors(),
                 title = {
-                    if (titleFeedback == null) Text(stringResource(R.string.home_title))
+                    if (tree.drawHeader) RustPanel("header", stringResource(R.string.app_name), actions = header)
+                    else if (titleFeedback == null) RustText(stringResource(R.string.home_title))
                     else FeedbackTitle(titleFeedback, feedbackActions)
                 },
                 actions = {
-                    if (showThemeActions) IconButton(onClick = onToggleBrightness) {
-                        Icon(
-                            painter = painterResource(
-                                if (isDarkTheme) R.drawable.ic_light_mode else R.drawable.ic_dark_mode,
-                            ),
-                            contentDescription = stringResource(R.string.home_toggle_brightness),
-                        )
+                    if (!tree.drawHeader) for (action in header) {
+                        val glyph = when (action.role) {
+                            "theme" -> if (isDarkTheme) "light_mode" else "dark_mode"
+                            "colors" -> "palette"
+                            else -> "more"
+                        }
+                        RustIconButton(onClick = action.tap) { RustIcon(glyph, action.label) }
                     }
-
-                    if (showThemeActions) Box {
-                        IconButton(onClick = { showColorMenu = true }) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_palette),
-                                contentDescription = stringResource(R.string.home_select_color),
-                            )
-                        }
-                        DropdownMenu(
-                            expanded = showColorMenu,
-                            onDismissRequest = { showColorMenu = false },
-                        ) {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.color_seed_dynamic)) },
-                                    leadingIcon = {
-                                        Icon(
-                                            painter = painterResource(R.drawable.ic_palette),
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                        )
-                                    },
-                                    trailingIcon = if (settings.useDynamicColor) {
-                                        {
-                                            Icon(
-                                                imageVector = Icons.Outlined.Check,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(18.dp),
-                                            )
-                                        }
-                                    } else {
-                                        null
-                                    },
-                                    enabled = !settings.useDynamicColor,
-                                    onClick = {
-                                        showColorMenu = false
-                                        onEnableDynamicColor()
-                                    },
-                                )
-                                HorizontalDivider()
-                            }
-                            AppColorSeed.entries.forEach { seed ->
-                                val isActiveSeed = !settings.useDynamicColor && seed == settings.colorSeed
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(seed.labelRes)) },
-                                    leadingIcon = {
-                                        Icon(
-                                            painter = painterResource(R.drawable.ic_color_lens),
-                                            contentDescription = null,
-                                            tint = seed.seedColor,
-                                        )
-                                    },
-                                    trailingIcon = if (isActiveSeed) {
-                                        {
-                                            Icon(
-                                                imageVector = Icons.Outlined.Check,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(18.dp),
-                                            )
-                                        }
-                                    } else {
-                                        null
-                                    },
-                                    enabled = !isActiveSeed,
-                                    onClick = {
-                                        showColorMenu = false
-                                        onSelectColorSeed(seed)
-                                    },
-                                )
+                    RustBox {
+                        HomeMenu(tree, popup == HomeCommand.Palette, { popup = null }) {
+                            tree.colors.map { (index, selected) ->
+                                val seed = AppColorSeed.entries.getOrNull(index)
+                                val label = stringResource(seed?.labelRes ?: R.string.color_seed_dynamic)
+                                val role = if (seed == null) "system" else "seed$index"
+                                MenuEntry(UiAction(role, label, !selected) {
+                                    popup = null
+                                    if (seed == null) onEnableDynamicColor() else onSelectColorSeed(seed)
+                                }, seed?.seedColor)
                             }
                         }
-                    }
-
-                    Box {
-                        IconButton(onClick = { showOverflowMenu = true }) {
-                            Icon(
-                                imageVector = Icons.Outlined.MoreVert,
-                                contentDescription = stringResource(R.string.home_more_options),
-                            )
-                        }
-                        DropdownMenu(
-                            expanded = showOverflowMenu,
-                            onDismissRequest = { showOverflowMenu = false },
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.home_menu_settings)) },
-                                leadingIcon = { Icon(Icons.Outlined.Settings, contentDescription = null) },
-                                onClick = {
-                                    showOverflowMenu = false
-                                    onOpenSettings()
-                                },
-                            )
-                            if (devices.size > 1) {
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.home_menu_sort)) },
-                                    leadingIcon = {
-                                        Icon(painterResource(R.drawable.ic_sort), contentDescription = null)
-                                    },
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        onOpenDeviceSort()
-                                    },
-                                )
+                        HomeMenu(tree, popup == HomeCommand.More, { popup = null }) {
+                            tree.menu.map { item ->
+                                val label = when (item) {
+                                    HomeCommand.Settings -> stringResource(R.string.home_menu_settings)
+                                    HomeCommand.Sort -> stringResource(R.string.home_menu_sort)
+                                    HomeCommand.History -> stringResource(R.string.home_menu_history)
+                                    HomeCommand.Copies -> pluralStringResource(R.plurals.feedback_review_copies,
+                                        pendingCopyCount, pendingCopyCount)
+                                    HomeCommand.About -> stringResource(R.string.home_menu_about)
+                                    else -> error("Unexpected overflow action $item")
+                                }
+                                MenuEntry(UiAction(item.role, label) { run(item) })
                             }
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.home_menu_history)) },
-                                leadingIcon = {
-                                    Icon(painterResource(R.drawable.ic_history), contentDescription = null)
-                                },
-                                onClick = {
-                                    showOverflowMenu = false
-                                    onOpenHistory()
-                                },
-                            )
-                            val count = pendingCopyCount
-                            if (count > 0) {
-                                DropdownMenuItem(
-                                    text = { Text(pluralStringResource(R.plurals.feedback_review_copies, count, count)) },
-                                    leadingIcon = {
-                                        Icon(painterResource(R.drawable.ic_content_copy), contentDescription = null)
-                                    },
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        onReviewCopies()
-                                    },
-                                )
-                            }
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.home_menu_about)) },
-                                leadingIcon = { Icon(Icons.Outlined.Info, contentDescription = null) },
-                                onClick = {
-                                    showOverflowMenu = false
-                                    showAboutDialog = true
-                                },
-                            )
                         }
                     }
                 },
             )
         },
         floatingActionButton = {
-            if (deviceStoreState is DeviceStoreState.Ready) FloatingActionButton(
-                onClick = { pairing = PairingSession() },
-                shape = RoundedCornerShape(20.dp),
-            ) {
-                Icon(Icons.Outlined.Add, contentDescription = stringResource(R.string.home_add_device))
-            }
+            if (tree.addSize > 0.dp) RustPanel("plus", modifier = Modifier.size(tree.addSize),
+                actions = listOf(UiAction("add", stringResource(R.string.home_add_device)) { run(HomeCommand.Add) }))
         },
     ) { innerPadding ->
-        when (deviceStoreState) {
-            DeviceStoreState.Failed -> Column(
-                modifier = Modifier.fillMaxSize().padding(innerPadding).padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-            ) {
-                Text(stringResource(R.string.err_device_load_failed), textAlign = TextAlign.Center)
-                TextButton(onClick = onRetryDeviceLoad) { Text(stringResource(R.string.common_retry)) }
-                TextButton(onClick = onOpenBackup) { Text(stringResource(R.string.home_restore_from_backup)) }
-                TextButton(onClick = { onOpenDiagnostics("devices.load.failed") }) {
-                    Text(stringResource(R.string.feedback_action_diagnostics))
-                }
-            }
-
-            DeviceStoreState.Loading -> {
-                // Keep surface quiet during ~2-5ms async JSON hydration so empty state never flashes.
-                Box(modifier = Modifier.fillMaxSize().padding(innerPadding))
-            }
-
-            is DeviceStoreState.Ready -> if (deviceStoreState.devices.isEmpty()) {
-                EmptyDevicesCanvas(
-                    onOpenBackup = onOpenBackup,
-                    modifier = Modifier.fillMaxSize().padding(innerPadding),
-                )
-            } else {
-                val pullSyncTarget = settings.pullSyncTarget.resolve(deviceStoreState.devices)
-                val listContentPadding = PaddingValues(
-                    start = 12.dp,
-                    end = 12.dp,
-                    top = 8.dp,
-                    bottom = HOME_LIST_BOTTOM_CLEARANCE_DP + innerPadding.calculateBottomPadding(),
-                )
-                val deviceListContent: @Composable (Modifier) -> Unit = { listModifier ->
-                    LazyColumn(
-                        state = listState,
-                        modifier = listModifier,
-                        contentPadding = listContentPadding,
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        items(items = deviceStoreState.devices, key = { it.id }) { device ->
-                            Box(
-                                modifier = Modifier.fillMaxWidth(),
-                                contentAlignment = Alignment.TopCenter,
-                            ) {
-                                Box(modifier = Modifier.centeredMaxContentWidth()) {
-                                    val running = actions.runningAction(device.id)
-                                    DeviceCard(
-                                        device = device,
-                                        isBusy = running != null,
-                                        showBusyIndicator = running != null && running != HomeAction.PULL_SWAP,
-                                        activeTransfer = activeTransfers[device.id],
-                                        backgroundRequests = requestsByDevice[device.id].orEmpty(),
-                                        onToggleExpanded = { expanded -> onToggleDeviceExpanded(device.id, expanded) },
-                                        onCopy = { actions.start(device, HomeAction.COPY) },
-                                        onPush = { actions.start(device, HomeAction.PUSH) },
-                                        onTransferFile = {
-                                            filePickers.pickFiles(
-                                                deviceId = device.id,
-                                                preference = settings.filePickerPreference,
-                                            )
-                                        },
-                                        onTransferMedia = {
-                                            filePickers.pickVisualMedia(deviceId = device.id)
-                                        },
-                                        onTransferFolder = {
-                                            filePickers.pickFolder(deviceId = device.id)
-                                        },
-                                        onCancelTransfer = onCancelTransfer,
-                                        onQuickText = { onOpenTextComposer(device.id) },
-                                        onPing = { actions.start(device, HomeAction.PING) },
-                                        onSyncClipboard = { actions.start(device, HomeAction.SWAP) },
-                                        onOpenClipboardSync = { onOpenClipboardSync(device.id) },
-                                        onEdit = { onOpenDeviceSettings(device.id) },
-                                        onDelete = { deletingDevice = device },
-                                        islandStatus = inboxStatus,
-                                        onIslandSelect = onInboxSelect,
-                                    )
+        when (tree.body) {
+            Body.Loading -> RustBox(Modifier.fillMaxSize().padding(innerPadding))
+            Body.Empty, Body.Failed -> HomeStatus(tree, Modifier.fillMaxSize().padding(innerPadding), run)
+            Body.Content -> {
+                val pullSyncTarget = settings.pullSyncTarget.resolve(devices)
+                val transfers = backgroundRequests + activeTransfers.values
+                val recipients = transfers.map { it.deviceId }
+                val slots = remember(devices, recipients) { TransferSlots(devices.map { it.id }, recipients) }
+                val density = LocalDensity.current
+                val colors = MaterialTheme.colorScheme
+                val bottom = with(density) { (tree.bottom + innerPadding.calculateBottomPadding()).roundToPx() }
+                val deviceListContent: @Composable (Modifier, ClipboardPullGesture?) -> Unit = { modifier, gesture ->
+                    key(colors, density, resources.configuration.locales, layoutDirection) {
+                        AndroidView(
+                            modifier = modifier,
+                            factory = { viewContext ->
+                                val feed = NativeFeed(viewContext, resources, colors)
+                                DeviceList(feed, PanelStyle(colors.surface.luminance() < .5f,
+                                    feed.accent, density.fontScale, feed.rtl), viewport)
+                            },
+                            update = { list ->
+                                list.bind(devices, tree, transfers, slots, bottom, isCurrentRoute, gesture, onCancelTransfer) { device, button, hold ->
+                                    when (button) {
+                                        DeviceButton.Header -> if (hold) options = device else onToggleDeviceExpanded(device.id, !device.unfolded)
+                                        DeviceButton.More -> options = device
+                                        DeviceButton.Compose -> onOpenTextComposer(device.id)
+                                        DeviceButton.Connect -> onInboxSelect(device.id.takeUnless { inboxStatus.id == it })
+                                        DeviceButton.Retry -> onInboxSelect(device.id)
+                                        DeviceButton.Copy -> actions.start(device, HomeAction.COPY)
+                                        DeviceButton.Push -> actions.start(device, HomeAction.PUSH)
+                                        DeviceButton.Files -> if (hold) filePickers.pickFolder(device.id)
+                                            else filePickers.pickFiles(device.id, settings.filePickerPreference)
+                                    }
                                 }
-                            }
-                        }
+                            },
+                        )
                     }
                 }
                 val scrollContainerModifier = Modifier
@@ -416,9 +295,31 @@ internal fun HomeScreen(
                         content = deviceListContent,
                     )
                 } else {
-                    deviceListContent(scrollContainerModifier)
+                    deviceListContent(scrollContainerModifier, null)
                 }
             }
+        }
+    }
+
+    options?.let { device ->
+        val position = devices.indexOf(device)
+        if (!isCurrentRoute || position < 0) {
+            SideEffect { options = null }
+        } else {
+            val controls = tree.rows[position]
+            DeviceActionsDialog(
+                device = device,
+                clipboardActionsEnabled = controls.clipboard,
+                transferActionsEnabled = controls.transfer,
+                onTransferFolder = { filePickers.pickFolder(device.id) },
+                onTransferMedia = { filePickers.pickVisualMedia(device.id) },
+                onPing = { actions.start(device, HomeAction.PING) },
+                onSyncClipboard = { actions.start(device, HomeAction.SWAP) },
+                onOpenClipboardSync = { onOpenClipboardSync(device.id) },
+                onEdit = { onOpenDeviceSettings(device.id) },
+                onDelete = { deletingDevice = device },
+                onDismiss = { options = null },
+            )
         }
     }
 
@@ -444,24 +345,21 @@ internal fun HomeScreen(
     }
 
     deletingDevice?.let { target ->
-        AlertDialog(
+        RustDialog(
             onDismissRequest = { deletingDevice = null },
-            title = { Text(stringResource(R.string.device_delete_title)) },
-            text = { Text(stringResource(R.string.device_delete_message, target.name)) },
+            title = { RustText(stringResource(R.string.device_delete_title)) },
+            text = { RustText(stringResource(R.string.device_delete_message, target.name)) },
             dismissButton = {
-                TextButton(onClick = { deletingDevice = null }) {
-                    Text(stringResource(R.string.common_cancel))
-                }
+                RustLabelAction(stringResource(R.string.common_cancel), onClick = { deletingDevice = null })
             },
             confirmButton = {
-                TextButton(
+                RustLabelAction(
+                    label = stringResource(R.string.common_delete),
                     onClick = {
                         deletingDevice = null
                         onDeleteDevice(target.id)
                     },
-                ) {
-                    Text(stringResource(R.string.common_delete))
-                }
+                )
             },
         )
     }
@@ -484,42 +382,41 @@ internal fun HomeScreen(
     }
 }
 
+private data class MenuEntry(val action: UiAction, val swatch: Color? = null)
+
 @Composable
-private fun EmptyDevicesCanvas(
-    onOpenBackup: () -> Unit,
-    modifier: Modifier = Modifier,
+private fun HomeMenu(
+    tree: HomeTree, open: Boolean, dismiss: () -> Unit, entries: @Composable () -> List<MenuEntry>,
 ) {
-    Column(
-        modifier = modifier
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 32.dp, vertical = 24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Icon(
-            painter = painterResource(R.drawable.ic_devices),
-            contentDescription = null,
-            modifier = Modifier.size(56.dp),
-            tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.78f),
-        )
-        Spacer(modifier = Modifier.height(16.dp))
-        Text(
-            text = stringResource(R.string.home_empty_title),
-            style = MaterialTheme.typography.titleMedium,
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-        Text(
-            text = stringResource(R.string.home_empty_body),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-        )
-        Spacer(modifier = Modifier.height(16.dp))
-        TextButton(onClick = onOpenBackup) {
-            Text(stringResource(R.string.home_restore_from_backup))
-        }
+    RustDropdownMenu(open, dismiss) {
+        val rows = entries()
+        RustPanel("home_menu", modifier = Modifier.width(tree.popupWidth),
+            fields = rows.map { it.swatch?.toArgb()?.toString().orEmpty() },
+            enabled = open, actions = rows.map { it.action })
     }
 }
 
-private val HOME_LIST_BOTTOM_CLEARANCE_DP = 88.dp
-private val WIDTH_WITH_THEME_ACTIONS = 500.dp
+@Composable
+private fun HomeStatus(tree: HomeTree, modifier: Modifier, run: (HomeCommand) -> Unit) {
+    val buttons = tree.stateActions.map { command ->
+        val label = when (command) {
+            HomeCommand.Add -> R.string.home_add_device
+            HomeCommand.Restore -> R.string.home_restore_from_backup
+            HomeCommand.Retry -> R.string.common_retry
+            HomeCommand.Diagnostics -> R.string.feedback_action_diagnostics
+            else -> error("Unexpected status action $command")
+        }
+        UiAction(command.role, stringResource(label)) { run(command) }
+    }
+    RustColumn(
+        modifier.rustScroll(rememberScrollState()).padding(horizontal = tree.stateX, vertical = tree.stateY),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        val empty = tree.body == Body.Empty
+        val title = if (empty) stringResource(R.string.home_empty_title) else ""
+        val body = stringResource(if (empty) R.string.home_empty_body else R.string.err_device_load_failed)
+        RustStatus(if (empty) "empty" else "home_error", title,
+            body, buttons, Modifier.centeredMaxContentWidth(tree.maxWidth))
+    }
+}

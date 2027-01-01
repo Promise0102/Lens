@@ -1,5 +1,6 @@
 #include "platform/windows/material/materials/liquid-glass-studio.h"
 #include "platform/windows/material/studio-shape.h"
+#include "platform/windows/material/material_policy.h"
 #include "material-shader-bytecode.h"
 #include <windows.h>
 #include <d3d11.h>
@@ -15,8 +16,8 @@
 #include <vector>
 
 // 新液态玻璃 (liquid-glass-studio) on a real D3D11 WARP device: no HWND, capture,
-// DLL or compositor. The constants are built by the same studio-shape.h code the
-// engine uses. `--dump <directory> [background.bmp]` also writes composited BMPs for
+// DLL or compositor. Compare the production Rust constants against the old C++
+// geometry before uploading the Rust result. `--dump <directory> [background.bmp]` also writes composited BMPs for
 // inspection; the optional background is a 704 x 704 32-bit BMP.
 namespace {
 template<class T> struct Com {
@@ -61,7 +62,6 @@ double Over(int channel,int alpha,int background){return channel+background*(255
 struct Lens {int left=kLeft,top=kTop,width=kWidth,height=kHeight;float cornerRadiusDip=0.0f;};
 Constants Parameters(float dpi,const Lens& lens={},const LumeStudioSettings& settings=LumeStudioSettingsDefaults){
     Constants c;
-    c.controls=lume_studio_shape::BuildControlConstants(lume_studio_shape::Sanitized(settings));
     c.surfaceSize[0]=c.surfaceSize[1]=static_cast<float>(kSize);
     c.outputSize[0]=c.outputSize[1]=static_cast<float>(kSize);
     c.lensOrigin[0]=static_cast<float>(lens.left);c.lensOrigin[1]=static_cast<float>(lens.top);
@@ -71,7 +71,21 @@ Constants Parameters(float dpi,const Lens& lens={},const LumeStudioSettings& set
     c.readability[0]=c.readability[1]=1.0f;
     c.optical[1]=6.0f;c.optical[2]=1.0f;
     const float radius=lume_studio_shape::LensRadius(c.lensSize[0],c.lensSize[1],lens.cornerRadiusDip,dpi);
-    c.studio=lume_studio_shape::BuildShaderConstants(c.lensSize[0],c.lensSize[1],radius,dpi);
+    const auto reference=lume_studio_shape::BuildShaderConstants(c.lensSize[0],c.lensSize[1],radius,dpi);
+    const auto controls=lume_studio_shape::BuildControlConstants(settings);
+    lume_glass::ShapeCache cache{};
+    lume_glass::DrawPlan plan{};
+    plan.contour=1;
+    plan.uniforms.lens[2]=c.lensSize[0];
+    plan.uniforms.lens[3]=c.lensSize[1];
+    plan.uniforms.effect[3]=dpi;
+    lume_glass::StudioConstants actual{};
+    lume_glass::glass_studio(&cache,&plan,lens.cornerRadiusDip,&settings,0,1,&actual);
+    static_assert(sizeof(actual.shape)==sizeof(reference)&&sizeof(actual.controls)==sizeof(controls));
+    Expect(std::memcmp(&actual.shape,&reference,sizeof(reference))==0,"Rust studio contour matches reference");
+    Expect(std::memcmp(actual.controls,&controls,sizeof(controls))==0,"Rust studio controls match reference");
+    std::memcpy(&c.studio,&actual.shape,sizeof(c.studio));
+    std::memcpy(&c.controls,actual.controls,sizeof(c.controls));
     return c;
 }
 
@@ -305,7 +319,11 @@ void SquareDiagonals(Renderer& renderer){
 
 // Each control of the panel reaches the picture, and the defaults are the panel's.
 void Controls(Renderer& renderer){
-    using lume_studio_shape::ShadowReach;
+    const auto ShadowReach=[](const LumeStudioSettings& s){
+        const auto reach=lume_glass::glass_shadow(&s);
+        Expect(reach==lume_studio_shape::ShadowReach(s),"Rust shadow reach matches reference");
+        return reach;
+    };
     Expect(std::abs(ShadowReach(LumeStudioSettingsDefaults)-90.0f)<0.1f,
         "the default shadow reaches 90 CSS px, got "+std::to_string(ShadowReach(LumeStudioSettingsDefaults)));
     auto settings=LumeStudioSettingsDefaults;

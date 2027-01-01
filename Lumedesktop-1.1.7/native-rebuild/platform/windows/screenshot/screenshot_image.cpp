@@ -1,4 +1,4 @@
-#include "platform/windows/screenshot/screenshot_image.h"
+#include "platform/windows/screenshot/screenshot_ffi.h"
 #include <commdlg.h>
 #include <objidl.h>
 #include <gdiplus.h>
@@ -14,12 +14,8 @@
 
 namespace lume::platform::windows::capture {
 namespace {
-// Bound each uncompressed image to 256 MB before allocating or using GDI strides.
-constexpr std::size_t MaxPixels=64000000u;
-bool Dimensions(int width,int height){
-    return width>0&&height>0&&width<=(std::numeric_limits<int>::max)()/4&&
-        static_cast<std::size_t>(width)<=MaxPixels/static_cast<std::size_t>(height);
-}
+namespace ffi=screenshot::ffi;
+bool Dimensions(int w,int h){return ffi::lens_shot_dimensions(w,h);}
 bool Valid(const Image& image){return Dimensions(image.width,image.height)&&image.Valid();}
 struct PhysicalCoordinates {
     DPI_AWARENESS_CONTEXT previous=SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -100,17 +96,12 @@ bool GrabDesktop(Image& output,POINT& origin){
 
 Image Crop(const Image& image,screenshot::Rect rect){
     if(!Valid(image))return {};
-    rect.left=std::clamp(rect.left,0,image.width);rect.right=std::clamp(rect.right,0,image.width);
-    rect.top=std::clamp(rect.top,0,image.height);rect.bottom=std::clamp(rect.bottom,0,image.height);
-    if(rect.right<=rect.left||rect.bottom<=rect.top)return {};
+    rect=ffi::lens_shot_crop_rect(image.width,image.height,rect);
+    if(!rect.Width()||!rect.Height())return {};
     try {
-        Image result{rect.right-rect.left,rect.bottom-rect.top,{}};
-        const auto width=static_cast<std::size_t>(result.width),stride=static_cast<std::size_t>(image.width);
-        result.pixels.resize(width*static_cast<std::size_t>(result.height));
-        for(int y=0;y<result.height;++y){
-            const auto source=static_cast<std::size_t>(rect.top+y)*stride+static_cast<std::size_t>(rect.left);
-            std::copy_n(image.pixels.data()+source,width,result.pixels.data()+static_cast<std::size_t>(y)*width);
-        }
+        Image result{rect.Width(),rect.Height(),{}};
+        result.pixels.resize(static_cast<std::size_t>(result.width)*result.height);
+        if(!ffi::lens_shot_crop(ffi::Read(image),image.width,image.height,rect,ffi::Write(result)))return {};
         return result;
     }catch(const std::exception&){return {};}
 }

@@ -1,14 +1,9 @@
 import {t} from './localization.js';
 import {escapeHTML as h} from './dom.js';
-import {islandTimePill} from './island-time.js';
+import {islandTimePill,timeControls,timeShowsFace,timeShowsClock} from './island-time.js';
 import {dockSummary} from './dock.js';
 import {compactWidgets} from './compact-widgets.js';
-
-const order=['dock','dynamicIsland','taskbar','systemGlass','widgets','icons','organizer','middleClose','mifi','link','clipboard','bongoCat'];
-export function homeModules(modules) {
-  const rank=id=>order.includes(id)?order.indexOf(id):order.length;
-  return modules.filter(item=>!item.hidden).sort((a,b)=>rank(a.id)-rank(b.id));
-}
+import home from './home-model.js';
 
 const artwork={
   taskbar: ['#46caff','#2863ea','<rect x="7" y="11" width="50" height="42" rx="7.5" fill="#fff" fill-opacity=".30" stroke="#ffffff" stroke-opacity=".90" stroke-width="2.6"/><path d="M7 37h50v8q0 8 -8 8H15q-8 0-8-8Z" fill="#fff"/><path d="M20 45h2m8 0h4m8 0h2" stroke="#3d87f4" stroke-linecap="round" stroke-width="4.5"/>'],
@@ -29,37 +24,22 @@ export function homeIcon(id) {
   return '<span aria-hidden="true" class="home-icon" style="--light:'+a+';--dark:'+b+'"><svg viewBox="0 0 64 64" fill="white">'+drawing+'</svg></span>';
 }
 
-export function homeDescription(id,state,fallback) {
+export function homeDescription(id,state,fallback,caption) {
   switch(id){
     case 'dock':return dockSummary(state.dock);
     case 'dynamicIsland':{
       const p=state.dynamicIsland;
       const shape=p.shape==='standard'?t('标准形态','Standard'):t('胶囊形态','Capsule');
+      const {plain}=timeControls(p);
       const features=p.leftWidget||p.rightWidget?t('收起态组件','Compact widgets'):
-        p.compactTimeEnabled===false?t('黑色短条与单行歌词','Plain bar and single-line lyrics'):
-        [p.compactFace!==6&&t('表情','Expression'),p.compactTimeFont!==6&&t('时钟','Clock'),t('滚动歌词','Lyrics')].filter(Boolean).join(t('、',', '));
+        plain?t(...plain):
+        [timeShowsFace(p)&&t('表情','Expression'),timeShowsClock(p)&&t('时钟','Clock'),t('滚动歌词','Lyrics')].filter(Boolean).join(t('、',', '));
       return shape+'  ·  '+features;
     }
-    case 'taskbar':return t('透明背景与自动隐藏','Transparency and auto-hide');
-    case 'systemGlass':return t('为系统窗口添加玻璃效果','Glass effects for system windows');
-    case 'widgets':return t('添加时钟、日历与天气等组件','Clocks, calendars, weather and more');
-    case 'icons':return t('双击桌面即可隐藏或显示图标','Double-click to hide or show icons');
-    case 'organizer':return t('分类整理快捷方式和文件','Group shortcuts and files');
-    case 'middleClose':return t('中键点击任务栏或 Dock 图标','On taskbar or Dock icons');
-    case 'mifi':return t('网络状态、温度与短信','Network, temperature and SMS');
-    case 'link':return t('互传文件和剪贴板','Share files and clipboard');
-    case 'clipboard':return t('长按 Ctrl+V 查看历史','Hold Ctrl+V to pick a clip');
-    default:return fallback;
+    default:return caption?t(...caption):fallback;
   }
 }
 
-// Illustrate with bundled artwork. The host deliberately exposes no app paths.
-const dockIcons=['dock/launchpad','icons/island-expanded/clock','icons/island-expanded/calendar-weather','icons/island-expanded/todos',
-  'icons/island-expanded/music','icons/island-expanded/countdown','lume-prism','icons/island-expanded/system','dock/system-tray','dock/control-center'];
-function dockRail(){
-  return '<span class="home-rail">'+dockIcons.map((icon,i)=>
-    '<span><img alt="" draggable="false" src="./assets/'+icon+(i===5?'.svg':'.png')+'"></span>').join('')+'</span>';
-}
 const islandStyle=p=>[p.compactTimeEnabled,p.compactFace,p.compactTimeFont,p.leftWidget,p.rightWidget].join('/');
 function islandSample(p) {
   if(!p.leftWidget&&!p.rightWidget)return islandTimePill(p);
@@ -71,7 +51,7 @@ function islandSample(p) {
 }
 export function homePreview(id,state) {
   if(id!=='dock'&&id!=='dynamicIsland')return '';
-  const body=id==='dock'?dockRail():islandSample(state.dynamicIsland);
+  const body=id==='dock'?home.dockRail:islandSample(state.dynamicIsland);
   const style=id==='dynamicIsland'?' data-sample="'+h(islandStyle(state.dynamicIsland))+'"':'';
   return '<span aria-hidden="true" class="home-preview"'+style+'>'+body+'</span>';
 }

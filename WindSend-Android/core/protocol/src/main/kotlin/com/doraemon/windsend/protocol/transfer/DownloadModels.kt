@@ -2,6 +2,7 @@ package com.doraemon.windsend.protocol.transfer
 
 import com.doraemon.windsend.protocol.PathType
 import com.doraemon.windsend.protocol.RouteTransferInfo
+import com.doraemon.windsend.protocol.RustProtocol
 import com.doraemon.windsend.protocol.io.PositionedByteSink
 
 enum class DownloadTargetBucket {
@@ -61,21 +62,13 @@ data class DownloadPlan(
             populatedDirectories = emptyList()
             emptyDirectories = directories
         } else {
-            val populatedAncestors = HashSet<String>(directories.size)
-            for (file in files) {
-                var current = file.relativeParentDir
-                while (current.isNotEmpty() && populatedAncestors.add(current)) {
-                    current = current.substringBeforeLast('/', missingDelimiterValue = "")
-                }
-            }
+            val occupied = RustProtocol.occupied(
+                files.map { it.relativeParentDir }.toTypedArray(), directories.toTypedArray(),
+            )
             val populated = ArrayList<String>(directories.size)
             val empty = ArrayList<String>()
-            for (dir in directories) {
-                if (dir in populatedAncestors) {
-                    populated.add(dir)
-                } else {
-                    empty.add(dir)
-                }
+            directories.forEachIndexed { index, dir ->
+                if (occupied[index].toInt() == 1) populated.add(dir) else empty.add(dir)
             }
             populatedDirectories = populated
             emptyDirectories = empty
@@ -96,54 +89,42 @@ data class DownloadPlan(
          *   so copied directory trees are never fractured.
          */
         fun fromServerItems(items: List<RouteTransferInfo>): DownloadPlan {
-            val files = ArrayList<DownloadFileEntry>(items.size)
-            val directories = LinkedHashSet<String>()
-
-            items.forEachIndexed { index, item ->
-                if (item.remotePath.isBlank()) return@forEachIndexed
-                val baseName = TransferPathSanitizer.extractRemoteBaseName(
-                    rawRemotePath = item.remotePath,
-                    fallback = "item_${index + 1}",
-                )
-                val normalizedSavePath = TransferPathSanitizer.joinRelativePath(item.savePath)
-
-                when (item.type) {
-                    PathType.DIR -> {
-                        val dirRelativePath = normalizedSavePath.ifEmpty { baseName }
-                        if (dirRelativePath.isNotEmpty()) {
-                            directories.add(dirRelativePath)
-                        }
-                    }
-
-                    PathType.FILE -> {
-                        val safeSize = item.size.coerceAtLeast(0L)
-                        val bucket = if (
-                            normalizedSavePath.isEmpty() &&
-                            TransferPathSanitizer.isImageFileName(baseName)
-                        ) {
-                            DownloadTargetBucket.IMAGES
-                        } else {
-                            DownloadTargetBucket.FILES
-                        }
-                        files.add(
-                            DownloadFileEntry(
-                                remotePath = item.remotePath,
-                                fileName = baseName,
-                                relativeParentDir = normalizedSavePath,
-                                sizeBytes = safeSize,
-                                bucket = bucket,
-                            ),
-                        )
-                    }
-
-                    PathType.UNKNOWN -> Unit
+            if (items.isEmpty()) return DownloadPlan(emptyList())
+            val fields = Array(items.size * 2) { "" }
+            val kinds = ByteArray(items.size)
+            val sizes = LongArray(items.size)
+            items.forEachIndexed { i, item ->
+                fields[2 * i] = item.remotePath
+                fields[2 * i + 1] = item.savePath
+                sizes[i] = item.size
+                kinds[i] = when (item.type) {
+                    PathType.UNKNOWN -> 0
+                    PathType.DIR -> 1
+                    PathType.FILE -> 2
                 }
             }
-
-            return DownloadPlan(
-                files = files,
-                directories = directories.toList(),
-            )
+            // Rust replaces each path pair with its sanitized local name and parent,
+            // keeping the original absolute remote path available for the actual request.
+            check(RustProtocol.downloadItems(fields, kinds, sizes))
+            val files = ArrayList<DownloadFileEntry>(items.size)
+            val directories = ArrayList<String>()
+            items.forEachIndexed { i, item ->
+                when (kinds[i].toInt()) {
+                    0 -> Unit
+                    1 -> directories.add(fields[2 * i])
+                    2, 3 -> files.add(
+                        DownloadFileEntry(
+                            remotePath = item.remotePath,
+                            fileName = fields[2 * i],
+                            relativeParentDir = fields[2 * i + 1],
+                            sizeBytes = sizes[i],
+                            bucket = if (kinds[i].toInt() == 3) DownloadTargetBucket.IMAGES else DownloadTargetBucket.FILES,
+                        ),
+                    )
+                    else -> error("Invalid download target")
+                }
+            }
+            return DownloadPlan(files, directories)
         }
     }
 }

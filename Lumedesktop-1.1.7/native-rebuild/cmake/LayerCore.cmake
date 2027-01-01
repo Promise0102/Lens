@@ -81,6 +81,8 @@ add_library(lume-core STATIC
 )
 target_include_directories(lume-core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(lume-core PUBLIC cxx_std_17)
+include("${CMAKE_CURRENT_LIST_DIR}/RustCore.cmake")
+target_link_libraries(lume-core PUBLIC lens-rust-core)
 lume_enable_native_warnings(lume-core)
 
 add_subdirectory(core/taskbar)

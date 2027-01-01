@@ -1,38 +1,42 @@
 #include "apps/shell/island_media_adapter.h"
+#include "apps/shell/island_settings_ffi.h"
 #include "platform/windows/text_util.h"
-#include <algorithm>
 #include <utility>
 
 namespace lume::shell {
+namespace {
+using namespace island_settings;
+struct Projection {
+    std::array<float,16> peaks;
+    float energy;
+    bool project,available,read;
+};
+static_assert(sizeof(Projection)==72 && music::kMusicAnalysisBins==32 && static_cast<int>(music::PlaybackStatus::Error)==4);
+extern "C" Projection lens_island_project_media(bool,music::PlaybackStatus,bool,double,const double*) noexcept;
+extern "C" bool lens_island_cue_key(Bytes,std::size_t,Bytes,Bytes,Writer) noexcept;
+}
 IslandMediaAdapter::IslandMediaAdapter(ResolveArtwork artwork, ReadLyrics lyrics, ConvertLyrics convert)
     : resolveArtwork_(std::move(artwork)), readLyrics_(std::move(lyrics)), convertLyrics_(std::move(convert)) {}
 
 dynamic_island::Media IslandMediaAdapter::Project(const music::MusicSnapshot& snapshot, bool lyricsEnabled) {
     dynamic_island::Media media;
-    if (!snapshot.current) return media;
-
+    const auto plan=lens_island_project_media(snapshot.current.has_value(),snapshot.status,lyricsEnabled,
+        snapshot.analysis.energy,snapshot.analysis.bins.data());
+    if (!plan.project) return media;
     media.session = snapshot.session; media.id = snapshot.current->id;
     media.artwork = resolveArtwork_(*snapshot.current);
     media.title = text::Wide(snapshot.current->title); media.artist = text::Wide(snapshot.current->artist);
-    media.available = snapshot.status != music::PlaybackStatus::Error;
+    media.available = plan.available;
     media.playing = snapshot.playing; media.position = snapshot.position;
     media.duration = snapshot.current->duration;
-    media.energy = static_cast<float>(snapshot.analysis.energy);
-    if (lyricsEnabled) {
+    media.energy = plan.energy;
+    media.spectrum = plan.peaks;
+    if (plan.read) {
         const auto lines = readLyrics_();
-        // Preserve the existing track/count/first-text identity and cache
-        // lifetime; projection does not introduce another lyric fetch policy.
-        const auto key = snapshot.current->id + "#" + std::to_string(lines.size()) + "#" +
-            (lines.empty() ? std::string{} : lines.front().fullText);
-        if (key != lyricsKey_) { lyricsKey_ = key; lyrics_ = convertLyrics_(lines); }
+        const auto first=lines.empty()?Bytes{}:Borrow(lines.front().fullText);
+        if(lens_island_cue_key(Borrow(media.id),lines.size(),first,Borrow(lyricsKey_),Write(lyricsKey_)))
+            lyrics_=convertLyrics_(lines);
         media.lyrics = lyrics_;
-    }
-    for (std::size_t i = 0; i < media.spectrum.size(); ++i) {
-        const auto begin = i * music::kMusicAnalysisBins / media.spectrum.size();
-        const auto end = std::max(begin + 1, (i + 1) * music::kMusicAnalysisBins / media.spectrum.size());
-        float peak = 0;
-        for (auto n = begin; n < end; ++n) peak = std::max(peak, static_cast<float>(snapshot.analysis.bins[n]));
-        media.spectrum[i] = peak;
     }
     return media;
 }

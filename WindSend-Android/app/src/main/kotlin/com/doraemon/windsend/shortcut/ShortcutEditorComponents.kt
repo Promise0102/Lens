@@ -1,24 +1,22 @@
 package com.doraemon.windsend.shortcut
 
+import com.doraemon.windsend.runtime.RustRuntime
+import com.doraemon.windsend.ui.rust.RustColumn
+import com.doraemon.windsend.ui.rust.RustRow
+import com.doraemon.windsend.ui.rust.RustStackScope
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Close
+import com.doraemon.windsend.ui.rust.rustScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import com.doraemon.windsend.ui.rust.RustIcon
+import com.doraemon.windsend.ui.rust.RustIconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
+import com.doraemon.windsend.ui.rust.RustModalBottomSheet
+import com.doraemon.windsend.ui.rust.RustField
+import com.doraemon.windsend.ui.rust.RustText
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -33,21 +31,21 @@ internal fun ShortcutEditorSheet(
     @StringRes title: Int,
     spacing: Dp,
     onDismiss: () -> Unit,
-    content: @Composable ColumnScope.() -> Unit,
+    content: @Composable RustStackScope.() -> Unit,
 ) {
-    ModalBottomSheet(
+    RustModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        skipPartiallyExpanded = true,
     ) {
-        Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp)
+        RustColumn(
+            Modifier.fillMaxWidth().rustScroll(rememberScrollState()).padding(horizontal = 24.dp)
                 .padding(bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(spacing),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(stringResource(title), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                IconButton(onClick = onDismiss) {
-                    Icon(Icons.Outlined.Close, stringResource(R.string.common_close))
+            RustRow(verticalAlignment = Alignment.CenterVertically) {
+                RustText(stringResource(title), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                RustIconButton(onClick = onDismiss) {
+                    RustIcon("close", stringResource(R.string.common_close))
                 }
             }
             content()
@@ -65,17 +63,17 @@ internal fun ShortcutNameField(
     suffix: @Composable (() -> Unit)? = null,
     onChange: (String) -> Unit,
 ) {
-    OutlinedTextField(
+    RustField(
         value = name,
         onValueChange = {
-            if (it.codePointCount(0, it.length) <= maxLength) onChange(it.replace('\n', ' ').replace('\r', ' '))
+            RustRuntime.shortcutLabel(it, maxLength, restore = false)?.let(onChange)
         },
-        label = { Text(stringResource(label)) },
-        placeholder = { Text(placeholder) },
+        label = { RustText(stringResource(label)) },
+        placeholder = { RustText(placeholder) },
         trailingIcon = if (name.isEmpty()) null else {
             {
-                IconButton(onClick = { onChange("") }, enabled = enabled) {
-                    Icon(Icons.Outlined.Close, stringResource(R.string.common_clear))
+                RustIconButton(onClick = { onChange("") }, enabled = enabled) {
+                    RustIcon("close", stringResource(R.string.common_clear))
                 }
             }
         },

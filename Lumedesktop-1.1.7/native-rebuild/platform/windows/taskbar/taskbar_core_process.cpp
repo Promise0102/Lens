@@ -1,44 +1,37 @@
 #include "platform/windows/taskbar/taskbar_core_process.h"
 #include "platform/windows/diagnostics/runtime_log.h"
-#include "vendor/nlohmann/json.hpp"
+#include "core/widget/widget_bridge.h"
 #include <string>
 #include <windows.h>
 #include <atomic>
 #include <cwchar>
-#include <cwctype>
-#include <limits>
-#include <optional>
 #include <thread>
 #include <utility>
 #include <vector>
 
 namespace lume::platform::windows {
 using taskbar::Error;
+namespace {
+struct Wide {const wchar_t* data;std::size_t size;};
+struct Report {
+    char effect[16],kind[8],stage[97];
+    std::int32_t hr;
+    std::uint32_t registered,backgrounds,applied;
+    Error error;
+    bool valid,ready;
+};
+static_assert(sizeof(Report)==148 && offsetof(Report,hr)==124 && sizeof(Wide)==16);
+static_assert(int(Error::CoreAccessDenied)==23 && int(Error::CoreRestartRequired)==24 &&
+    int(Error::CoreAttachTimeout)==25 && int(Error::CoreEffectUnconfirmed)==26 && int(Error::CoreFailure)==27);
+extern "C" {
+Error lens_taskbar_dialog(Wide);
+bool lens_taskbar_fresh(std::uint64_t,std::uint64_t);
+bool lens_taskbar_report(widget::bridge::Str,DWORD,DWORD,Report*);
+Error lens_taskbar_failure(Error,bool,bool,Error);
+}
+}
 Error TaskbarCoreDialogError(std::wstring_view text) {
-    // The upstream uses the same restart notice for both a pinned DLL that
-    // cannot be replaced and an incompatible COM API. Preserve that distinction
-    // in structured diagnostics, and never retry either through a timer.
-    if (text.find(L"已更新。请重启 Windows") != std::wstring_view::npos ||
-        text.find(L"has been updated. Please restart Windows") != std::wstring_view::npos)
-        return Error::CoreRestartRequired;
-    // Only call this for a dialog owned by the verified child. Unknown or
-    // unreadable text is still a core failure, never permission to relaunch it.
-    // The pinned core uses this fixed English stage label; the HRESULT is
-    // stable even when Windows localizes its accompanying description.
-    if (text.find(L"Failed to initialize XAML Diagnostics.") == std::wstring_view::npos)
-        return Error::CoreFailure;
-    std::wstring lower(text);
-    for (auto& c : lower) c = static_cast<wchar_t>(std::towlower(c));
-    for (const auto& [code, error] : {
-             std::pair{std::wstring_view(L"0x80070005"), Error::CoreAccessDenied},
-             std::pair{std::wstring_view(L"0x80070102"), Error::CoreAttachTimeout}}) {
-        const auto at = lower.find(code);
-        if (at != std::wstring::npos) {
-            const auto end = at + code.size();
-            if (end == lower.size() || !std::iswxdigit(lower[end])) return error;
-        }
-    }
-    return Error::CoreFailure;
+    return lens_taskbar_dialog({text.data(),text.size()});
 }
 TaskbarCoreDiagnostics ReadTaskbarCoreDiagnostics(const std::filesystem::path& path, DWORD corePid, DWORD explorerPid) {
     TaskbarCoreDiagnostics result;
@@ -72,68 +65,20 @@ TaskbarCoreDiagnostics ReadTaskbarCoreDiagnostics(const std::filesystem::path& p
             return (static_cast<std::uint64_t>(value.dwHighDateTime) << 32) | value.dwLowDateTime;
         };
         const auto current = ticks(now), written = ticks(info.ftLastWriteTime);
-        if (written > current + 10000000ULL || current > written + 50000000ULL) {
+        if (!lens_taskbar_fresh(current,written)) {
             result.transparency.stage = "core-report-stale"; return result;
         }
         std::string bytes(info.nFileSizeLow, '\0');
         DWORD read = 0;
         if (!ReadFile(file, bytes.data(), info.nFileSizeLow, &read, nullptr) ||
             read != info.nFileSizeLow) return result;
-        const auto json = nlohmann::json::parse(bytes, nullptr, false);
-        if (!json.is_object()) return result;
-        const auto integer = [&](const char* key, std::uint64_t maximum) -> std::optional<std::uint64_t> {
-            const auto it = json.find(key);
-            if (it == json.end() || !it->is_number_integer() || it->get<std::int64_t>() < 0) return {};
-            const auto value = it->get<std::uint64_t>();
-            return value <= maximum ? std::optional<std::uint64_t>{value} : std::nullopt;
-        };
-        if (integer("schemaVersion", 1) != 1 || integer("pid", MAXDWORD) != corePid) return result;
-        const auto reportedExplorer = integer("explorerPid", MAXDWORD);
-        if (!reportedExplorer || (explorerPid && *reportedExplorer != explorerPid)) return result;
-        const auto registered = integer("registeredTaskbars", 32), backgrounds = integer("backgrounds", 32), applied = integer("appliedTaskbars", 32);
-        if (!registered || !backgrounds || !applied || *applied > *backgrounds || *backgrounds > *registered) return result;
-        const auto effect = json.find("effectStatus"), stage = json.find("stage"), hr = json.find("hresult"), ready = json.find("serviceReady");
-        if (effect == json.end() || !effect->is_string() || stage == json.end() || !stage->is_string() ||
-            hr == json.end() || !hr->is_number_integer() || ready == json.end() || !ready->is_boolean()) return result;
-        const auto name = effect->get<std::string>();
-        if (name != "inactive" && name != "initializing" && name != "pending" && name != "applied" && name != "failed") return result;
-        const auto signedHr = hr->get<std::int64_t>();
-        if (signedHr < (std::numeric_limits<std::int32_t>::min)() || signedHr > (std::numeric_limits<std::int32_t>::max)()) return result;
-        const auto& stageText = stage->get_ref<const std::string&>();
-        if (stageText.size() > 96) return result;
-        for (const auto c : stageText) {
-            if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
-                  c == '_' || c == '.' || c == ':' || c == '-')) return result;
-        }
-        const auto type = json.find("taskbarType");
-        if (type != json.end()) {
-            if (!type->is_string()) return result;
-            const auto value = type->get<std::string>();
-            if (value != "unknown" && value != "classic" && value != "mixed" && value != "xaml") return result;
-            result.transparency.taskbarType = value;
-        }
-        result.transparency.effectStatus = name;
-        result.transparency.stage = stage->get<std::string>();
-        result.transparency.hresult = static_cast<std::int32_t>(signedHr);
-        result.transparency.registeredTaskbars = static_cast<std::uint32_t>(*registered);
-        result.transparency.backgrounds = static_cast<std::uint32_t>(*backgrounds);
-        result.transparency.appliedTaskbars = static_cast<std::uint32_t>(*applied);
-        result.serviceReady = ready->get<bool>();
-        if (name == "applied" && (!result.serviceReady || !explorerPid || !*registered || *applied != *registered)) {
-            result.transparency.effectStatus = "pending";
-            result.transparency.stage = "invalid-effect-confirmation";
-            return result;
-        }
-        if (name == "failed") {
-            switch (static_cast<std::uint32_t>(signedHr)) {
-                case 0x80070005: result.error = Error::CoreAccessDenied; break;
-                case 0x80070102: result.error = Error::CoreAttachTimeout; break;
-                case 0x80070666: // ERROR_PRODUCT_VERSION
-                case 0x80070020: result.error = Error::CoreRestartRequired; break;
-                default: result.error = result.serviceReady ? Error::CoreEffectUnconfirmed : Error::CoreFailure; break;
-            }
-        }
-        result.valid = true;
+        Report parsed{};
+        if (!lens_taskbar_report(widget::bridge::Text(bytes),corePid,explorerPid,&parsed)) return result;
+        result.transparency = {parsed.effect,parsed.kind,parsed.stage,parsed.hr,
+                               parsed.registered,parsed.backgrounds,parsed.applied};
+        result.error=parsed.error;
+        result.valid=parsed.valid;
+        result.serviceReady=parsed.ready;
     } catch (...) { /* An incomplete or replaced file is pending, never success. */ }
     return result;
 }
@@ -288,9 +233,7 @@ struct TaskbarCoreProcess::Impl {
         // A query of an already connected background can fail temporarily and
         // recover on the next heartbeat. Do not turn it into a sticky launch
         // failure; the independent effect status still reports that failure.
-        if (report.valid && !report.serviceReady && report.error != Error::None &&
-            !taskbar::RequiresExplicitRetry(reportedFailure.load())) reportedFailure = report.error;
-        else if (report.valid && report.serviceReady && !taskbar::RequiresExplicitRetry(reportedFailure.load())) reportedFailure = Error::None;
+        reportedFailure=lens_taskbar_failure(reportedFailure.load(),report.valid,report.serviceReady,report.error);
         return report;
     }
     Error Start(bool recovery) {

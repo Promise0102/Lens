@@ -1,32 +1,33 @@
 package com.doraemon.windsend.ui.history
 
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.viewinterop.AndroidView
+import com.doraemon.windsend.ui.rust.NativeFeed
+import com.doraemon.windsend.ui.rust.RustUi
+import com.doraemon.windsend.ui.rust.bit
+import com.doraemon.windsend.ui.rust.Body
+import com.doraemon.windsend.ui.rust.HistoryCalendar
+import com.doraemon.windsend.ui.rust.HistoryTree
+import com.doraemon.windsend.ui.rust.RustBox
+import com.doraemon.windsend.ui.rust.RustColumn
 import android.net.Uri
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material3.CircularProgressIndicator
+import com.doraemon.windsend.ui.rust.RustRing
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
+import com.doraemon.windsend.ui.rust.RustDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.PrimaryTabRow
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Tab
-import androidx.compose.material3.Text
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import com.doraemon.windsend.ui.rust.RustScaffold
+import com.doraemon.windsend.ui.home.HistoryPullBox
+import com.doraemon.windsend.ui.rust.CanvasSegments
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -42,13 +43,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
 import com.doraemon.windsend.R
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
-import com.doraemon.windsend.history.HistoryContentType
-import com.doraemon.windsend.history.HistoryDateGrouper
 import com.doraemon.windsend.history.HistoryDirectionFilter
-import com.doraemon.windsend.history.HistoryFileItem
 import com.doraemon.windsend.history.HistoryPeerOption
 import com.doraemon.windsend.history.HistoryRetentionPolicy
 import com.doraemon.windsend.history.HistoryTabFilter
@@ -61,7 +58,6 @@ import com.doraemon.windsend.protocol.transfer.SavedDownloadItem
 import com.doraemon.windsend.runtime.AppUiSettings
 import com.doraemon.windsend.transfer.DownloadClipboardResult
 import com.doraemon.windsend.ui.feedback.ActionFeedback
-import com.doraemon.windsend.ui.layout.centeredMaxContentWidth
 import com.doraemon.windsend.ui.layout.withoutBottom
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -93,7 +89,7 @@ internal fun HistoryScreen(
     val layoutDirection = LocalLayoutDirection.current
     val resources = LocalResources.current
     val scope = rememberCoroutineScope()
-    val listState = rememberLazyListState()
+    val viewport = rememberSaveable(saver = historyPosition) { HistoryViewport() }
     val searchFocusRequester = remember { FocusRequester() }
 
     val devicesById = remember(devices) { devices.associateBy { it.id } }
@@ -108,14 +104,15 @@ internal fun HistoryScreen(
     var debouncedSearchQuery by rememberSaveable { mutableStateOf("") }
     var pinnedExpanded by rememberSaveable { mutableStateOf(true) }
 
-    var entries by remember { mutableStateOf<List<TransferHistoryEntry>>(emptyList()) }
+    // Calendar identity also versions the list. Never key a composition by
+    // a payload list whose structural comparison may visit every file.
+    var results by remember { mutableStateOf(HistoryCalendar(emptyList())) }
     var distinctPeers by remember { mutableStateOf<List<HistoryPeerOption>>(emptyList()) }
     var hasMore by remember { mutableStateOf(false) }
     var isInitialLoading by remember { mutableStateOf(true) }
     var initialLoadCompleted by remember { mutableStateOf(false) }
     var loadFailed by remember { mutableStateOf(false) }
     var isRefreshing by remember { mutableStateOf(false) }
-    var isLoadingMore by remember { mutableStateOf(false) }
     var manualRefreshTick by remember { mutableIntStateOf(0) }
     var retryTick by remember { mutableIntStateOf(0) }
 
@@ -155,23 +152,32 @@ internal fun HistoryScreen(
         onOpenEntryDetail = interactions::openFromList,
     )
 
-    BackHandler(enabled = searchActive) {
+    val request = remember(repository, currentFilter, changeVersion, manualRefreshTick, retryTick) { Any() }
+    var ready by remember(request) { mutableStateOf(false) }
+    var isLoadingMore by remember(request) { mutableStateOf(false) }
+    val historyPage = RustUi.page(
+        38, intArrayOf(
+            isCurrentRoute.bit(), (incomingOpId != null).bit(), searchActive.bit(), rawSearchQuery.isBlank().bit(),
+            ready.bit(), hasMore.bit(),
+        ),
+    )
+    BackHandler(enabled = historyPage[1] != 0) {
         searchActive = false
         rawSearchQuery = ""
         debouncedSearchQuery = ""
     }
 
     LaunchedEffect(searchActive) {
-        if (searchActive) {
+        if (historyPage[1] != 0) {
             runCatching { searchFocusRequester.requestFocus() }
         }
     }
 
     LaunchedEffect(rawSearchQuery) {
-        if (rawSearchQuery.isBlank()) {
+        if (historyPage[2] == 0) {
             debouncedSearchQuery = ""
         } else {
-            delay(SEARCH_DEBOUNCE_MS)
+            delay(historyPage[2].toLong())
             debouncedSearchQuery = rawSearchQuery.trim()
         }
     }
@@ -182,7 +188,7 @@ internal fun HistoryScreen(
         repository.scheduleOpenCleanupAsync()
     }
 
-    LaunchedEffect(currentFilter, changeVersion, manualRefreshTick, retryTick) {
+    LaunchedEffect(request) {
         val trigger = HistoryReloadPlanner.classifyTrigger(
             isInitialLoad = !initialLoadCompleted,
             previousFilter = lastFilter,
@@ -191,10 +197,10 @@ internal fun HistoryScreen(
             currentManualRefreshTick = manualRefreshTick,
         )
         lastManualRefreshTick = manualRefreshTick
-        if (HistoryReloadPlanner.shouldShowPullSpinner(trigger)) {
+        val reload = HistoryReloadPlanner.plan(trigger, results.entries.size, viewport.first)
+        if (reload[1] != 0) {
             isRefreshing = true
         }
-        val fetchLimit = HistoryReloadPlanner.computeFetchLimit(trigger, entries.size)
         val detailAtStart = interactions.detail
         try {
             val peers = repository.getDistinctPeers()
@@ -208,20 +214,21 @@ internal fun HistoryScreen(
             }
             lastFilter = effectiveFilter
 
-            val page = repository.queryPage(effectiveFilter.toQuery(offset = 0, limit = fetchLimit))
-            entries = page.items
+            val page = repository.queryPage(effectiveFilter.toQuery(offset = 0, limit = reload[0]))
+            results = HistoryCalendar(page.items)
             hasMore = page.hasMore
             loadFailed = false
             initialLoadCompleted = true
-            if (trigger == HistoryLoadTrigger.FILTER_CHANGE && listState.firstVisibleItemIndex > 0) {
-                listState.scrollToItem(0)
+            if (reload[2] != 0) {
+                viewport.toStart()
             }
+            ready = true
             interactions.refreshDetail(detailAtStart, page.items, repository::getEntryById)
         } catch (err: CancellationException) {
             throw err
         } catch (err: Throwable) {
             onRecordLoadFailure(null, err)
-            if (entries.isEmpty()) {
+            if (results.entries.isEmpty()) {
                 loadFailed = true
             } else {
                 postToastMessage(resources.getString(R.string.history_load_failed_toast), isError = true)
@@ -229,44 +236,44 @@ internal fun HistoryScreen(
         } finally {
             isInitialLoading = false
             isRefreshing = false
-            isLoadingMore = false
         }
     }
 
-    val shouldLoadMore by remember {
-        derivedStateOf {
-            val info = listState.layoutInfo
-            val total = info.totalItemsCount
-            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
-            total > 0 && lastVisible >= total - LOAD_MORE_PREFETCH_THRESHOLD
+    val calendar = results
+    val snapshot = calendar.entries
+    val tree = remember(calendar, isInitialLoading, loadFailed, pinnedExpanded, hasMore, isLoadingMore) {
+        HistoryTree(calendar, isInitialLoading, loadFailed, pinnedExpanded, hasMore, isLoadingMore)
+    }
+
+    val contentCount = tree.count - if (isLoadingMore) 1 else 0
+    // Loading inserts a footer, so neither footer visibility nor the loading
+    // flag is an effect key. A failed fetch can be retried by scrolling back.
+    LaunchedEffect(request, ready, hasMore, snapshot.size, contentCount) {
+        if (historyPage[3] == 0) return@LaunchedEffect
+        snapshotFlow {
+            val last = viewport.last
+            RustUi.page(21, intArrayOf(contentCount, last))[0] != 0
+        }.collect { nearEnd ->
+            if (!nearEnd) return@collect
+            isLoadingMore = true
+            try {
+                val nextPage = repository.queryPage(currentFilter.toQuery(offset = results.entries.size))
+                val existingIds = results.entries.mapTo(HashSet(results.entries.size)) { it.id }
+                val appended = nextPage.items.filterNot { it.id in existingIds }
+                results = HistoryCalendar(results.entries + appended)
+                hasMore = nextPage.hasMore
+            } catch (err: CancellationException) {
+                throw err
+            } catch (err: Throwable) {
+                onRecordLoadFailure(null, err)
+                postToastMessage(resources.getString(R.string.history_load_failed_toast), isError = true)
+            } finally {
+                isLoadingMore = false
+            }
         }
     }
 
-    LaunchedEffect(shouldLoadMore, hasMore, isLoadingMore, isInitialLoading, entries.size) {
-        if (!shouldLoadMore || !hasMore || isLoadingMore || isInitialLoading) return@LaunchedEffect
-        isLoadingMore = true
-        try {
-            val nextPage = repository.queryPage(currentFilter.toQuery(offset = entries.size))
-            val existingIds = entries.mapTo(HashSet(entries.size)) { it.id }
-            val appended = nextPage.items.filterNot { it.id in existingIds }
-            entries = entries + appended
-            hasMore = nextPage.hasMore
-        } catch (err: CancellationException) {
-            throw err
-        } catch (err: Throwable) {
-            onRecordLoadFailure(null, err)
-            postToastMessage(resources.getString(R.string.history_load_failed_toast), isError = true)
-        } finally {
-            isLoadingMore = false
-        }
-    }
-
-    val pinnedEntries = remember(entries) { entries.filter { it.isPinned } }
-    val unpinnedSections = remember(entries) {
-        HistoryDateGrouper.group(entries.filterNot { it.isPinned })
-    }
-
-    Scaffold(
+    RustScaffold(
         topBar = {
             HistoryTopBar(
                 interactions = interactions,
@@ -289,25 +296,16 @@ internal fun HistoryScreen(
             )
         },
     ) { innerPadding ->
-        Column(
+        RustColumn(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding.withoutBottom(layoutDirection)),
         ) {
-            PrimaryTabRow(selectedTabIndex = selectedTab.ordinal) {
-                HistoryTabFilter.entries.forEach { tab ->
-                    val labelRes = when (tab) {
-                        HistoryTabFilter.ALL -> R.string.history_tab_all
-                        HistoryTabFilter.TEXT -> R.string.history_tab_text
-                        HistoryTabFilter.FILES -> R.string.history_tab_files
-                    }
-                    Tab(
-                        selected = selectedTab == tab,
-                        onClick = { selectedTab = tab },
-                        text = { Text(stringResource(labelRes)) },
-                    )
-                }
-            }
+            CanvasSegments(listOf(
+                HistoryTabFilter.ALL to stringResource(R.string.history_tab_all),
+                HistoryTabFilter.TEXT to stringResource(R.string.history_tab_text),
+                HistoryTabFilter.FILES to stringResource(R.string.history_tab_files),
+            ), selectedTab) { selectedTab = it }
 
             HistoryFilterBar(
                 interactions = interactions,
@@ -323,26 +321,21 @@ internal fun HistoryScreen(
                 },
             )
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+            RustDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
 
-            when {
-                isInitialLoading -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
+            when (tree.body) {
+                Body.Loading -> RustBox(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    RustRing()
                 }
 
-                loadFailed && entries.isEmpty() -> HistoryErrorCanvas(
+                Body.Empty, Body.Failed -> HistoryStatus(
+                    failed = tree.body == Body.Failed,
                     onRetry = {
                         loadFailed = false
                         isInitialLoading = true
                         initialLoadCompleted = false
                         retryTick++
                     },
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(bottom = innerPadding.calculateBottomPadding()),
-                )
-
-                entries.isEmpty() -> HistoryEmptyCanvas(
                     filtered = currentFilter.hasActiveFilter,
                     onResetFilters = {
                         selectedTab = HistoryTabFilter.ALL
@@ -357,114 +350,47 @@ internal fun HistoryScreen(
                         .padding(bottom = innerPadding.calculateBottomPadding()),
                 )
 
-                else -> PullToRefreshBox(
+                Body.Content -> HistoryPullBox(
                     isRefreshing = isRefreshing,
                     onRefresh = { manualRefreshTick++ },
                     modifier = Modifier.weight(1f),
-                ) {
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(
-                            start = 12.dp,
-                            end = 12.dp,
-                            top = 8.dp,
-                            bottom = 24.dp + innerPadding.calculateBottomPadding(),
-                        ),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        if (pinnedEntries.isNotEmpty()) {
-                            item(key = "section_pinned_header") {
-                                PinnedSectionHeader(
-                                    count = pinnedEntries.size,
-                                    expanded = pinnedExpanded,
-                                    onToggle = { pinnedExpanded = !pinnedExpanded },
-                                    modifier = Modifier.animateItem(),
-                                )
-                            }
-                            if (pinnedExpanded) {
-                                // Share a single key namespace across pinned and unpinned sections
-                                // so Compose animates cards smoothly across sections on pin/unpin.
-                                items(items = pinnedEntries, key = { "entry_${it.id}" }) { entry ->
-                                    CenteredHistoryItem(
-                                        entry = entry,
-                                        peerDisplayName = entry.resolvePeerDisplayName(devicesById),
-                                        onPrimaryAction = { actions.performPrimaryAction(it, ::postToastMessage) },
-                                        interactions = interactions,
-                                        onOpenSavedFolder = { actions.openSavedFolder(it, ::postToastMessage) },
-                                        onOpenFileItem = { actions.openFileItem(entry, it, ::postToastMessage) },
-                                        onShare = { actions.shareEntry(it, ::postToastMessage) },
-                                        onTogglePin = { item ->
+                ) { listModifier, pull ->
+                    val scheme = MaterialTheme.colorScheme
+                    val bottom = with(LocalDensity.current) { innerPadding.calculateBottomPadding().roundToPx() }
+                    val reset = viewport.reset
+                    key(resources, scheme.surface, scheme.primary, scheme.onSurface) {
+                        AndroidView(
+                            modifier = listModifier,
+                            factory = { HistoryList(NativeFeed(it, resources, scheme), interactions, scope, viewport) },
+                            update = { list ->
+                                list.bind(calendar, tree, devicesById, settings, isCurrentRoute, pinnedExpanded,
+                                    bottom, reset, pull, HistoryListActions(
+                                        toggle = { pinnedExpanded = !pinnedExpanded },
+                                        primary = { actions.performPrimaryAction(it, ::postToastMessage) },
+                                        folder = { actions.openSavedFolder(it, ::postToastMessage) },
+                                        file = { entry, file -> actions.openFileItem(entry, file, ::postToastMessage) },
+                                        share = { actions.shareEntry(it, ::postToastMessage) },
+                                        pin = { item ->
                                             scope.launch { repository.setPinned(item.id, !item.isPinned) }
                                         },
-                                        modifier = Modifier.animateItem(),
-                                    )
-                                }
-                            }
-                        }
-
-                        unpinnedSections.forEach { section ->
-                            item(key = "date_${section.bucket}") {
-                                DateSectionHeader(
-                                    title = formatHistoryDateBucket(resources, section.bucket),
-                                    modifier = Modifier.animateItem(),
-                                )
-                            }
-                            items(items = section.items, key = { "entry_${it.id}" }) { entry ->
-                                CenteredHistoryItem(
-                                    entry = entry,
-                                    peerDisplayName = entry.resolvePeerDisplayName(devicesById),
-                                    onPrimaryAction = { actions.performPrimaryAction(it, ::postToastMessage) },
-                                    interactions = interactions,
-                                    onOpenSavedFolder = { actions.openSavedFolder(it, ::postToastMessage) },
-                                    onOpenFileItem = { actions.openFileItem(entry, it, ::postToastMessage) },
-                                    onShare = { actions.shareEntry(it, ::postToastMessage) },
-                                    onTogglePin = { item ->
-                                        scope.launch { repository.setPinned(item.id, !item.isPinned) }
-                                    },
-                                    modifier = Modifier.animateItem(),
-                                )
-                            }
-                        }
-
-                        if (isLoadingMore) {
-                            item(key = "loading_more") {
-                                Box(
-                                    modifier = Modifier.fillMaxWidth().padding(16.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp)
-                                }
-                            }
-                        } else if (!hasMore && entries.isNotEmpty()) {
-                            item(key = "end_of_list") {
-                                Box(
-                                    modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = stringResource(R.string.history_end_of_list),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
-                                    )
-                                }
-                            }
-                        }
+                                    ))
+                            },
+                        )
                     }
                 }
             }
         }
     }
 
-    // AnimatedContent retains outgoing screens. Transfer the intent to the page before any
+    // RustTransition retains outgoing screens. Transfer the intent to the page before any
     // suspension, so a late SQLite result never needs to write to navigation state.
-    if (!isCurrentRoute) {
+    if (historyPage[0] == 0) {
         SideEffect { interactions.show(HistoryInteraction.Browsing) }
         return@ProvideAppClipboard
     }
-    if (incomingOpId != null) {
+    if (historyPage[0] == 1) {
         SideEffect {
-            interactions.show(HistoryInteraction.Lookup.Incoming(incomingOpId))
+            interactions.show(HistoryInteraction.Lookup.Incoming(checkNotNull(incomingOpId)))
             onIncomingRequestConsumed()
         }
         return@ProvideAppClipboard
@@ -559,28 +485,37 @@ internal fun HistoryScreen(
         }
 
         // Devices can also disappear while the picker is already open.
-        is HistoryInteraction.Resend -> if (devices.isEmpty()) {
-            SideEffect {
-                if (interactions.dismiss(modal)) {
-                    val message = resources.getString(R.string.history_resend_no_devices)
-                    if (modal.parent != null) detailFeedback.post(message, true) else postToastMessage(message, true)
-                }
-            }
-        } else key(modal) {
-            val summary = when (modal.entry.contentType) {
-                HistoryContentType.TEXT -> modal.entry.textPreview.orEmpty().take(RESEND_SUMMARY_LENGTH)
-                HistoryContentType.IMAGE, HistoryContentType.FILE -> modal.entry.filesPayload.firstItem?.name
-                    ?: resources.getString(R.string.history_type_file)
-                HistoryContentType.BATCH -> formatBatchSummary(resources, modal.entry.filesPayload)
-            }
-            HistoryResendDeviceDialog(
-                devices = devices,
-                contentSummary = summary,
-                onSelectDevice = { chosen ->
-                    interactions.confirm(modal) { entry -> actions.resendToDevice(entry, chosen, ::postToastMessage) }
-                },
-                onDismiss = { interactions.dismiss(modal) },
+        is HistoryInteraction.Resend -> key(modal) {
+            val payload = modal.entry.filesPayload
+            val plan = RustUi.page(
+                40, intArrayOf(
+                    devices.size, (modal.parent != null).bit(), modal.entry.contentType.dbValue,
+                    (payload.firstItem != null).bit(),
+                ),
             )
+            if (plan[0] <= 0) {
+                SideEffect {
+                    if (interactions.dismiss(modal)) {
+                        val message = resources.getString(R.string.history_resend_no_devices)
+                        if (plan[0] == -1) detailFeedback.post(message, true) else postToastMessage(message, true)
+                    }
+                }
+            } else {
+                val summary = when (plan[1]) {
+                    1 -> modal.entry.textPreview.orEmpty().take(plan[2])
+                    2 -> checkNotNull(payload.firstItem).name
+                    3 -> formatBatchSummary(resources, payload)
+                    else -> resources.getString(R.string.history_type_file)
+                }
+                HistoryResendDeviceDialog(
+                    devices = devices,
+                    contentSummary = summary,
+                    onSelectDevice = { chosen ->
+                        interactions.confirm(modal) { entry -> actions.resendToDevice(entry, chosen, ::postToastMessage) }
+                    },
+                    onDismiss = { interactions.dismiss(modal) },
+                )
+            }
         }
 
         is HistoryInteraction.Cleanup -> {
@@ -639,43 +574,19 @@ private class HistoryModalFeedback {
     }
 }
 
-@Composable
-private fun CenteredHistoryItem(
-    entry: TransferHistoryEntry,
-    peerDisplayName: String,
-    onPrimaryAction: (TransferHistoryEntry) -> Unit,
-    interactions: HistoryInteractions,
-    onOpenSavedFolder: (TransferHistoryEntry) -> Unit,
-    onOpenFileItem: (HistoryFileItem) -> Unit,
-    onShare: (TransferHistoryEntry) -> Unit,
-    onTogglePin: (TransferHistoryEntry) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Box(modifier = modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-        HistoryItemCard(
-            entry = entry,
-            peerDisplayName = peerDisplayName,
-            onPrimaryAction = onPrimaryAction,
-            onOpenDetail = interactions::openFromList,
-            onOpenFileItem = onOpenFileItem,
-            trailingControls = {
-                CardTrailingControls(
-                    entry = entry,
-                    interactions = interactions,
-                    onOpenDetail = { interactions.openFromList(entry) },
-                    onPrimaryAction = { onPrimaryAction(entry) },
-                    onOpenSavedFolder = { onOpenSavedFolder(entry) },
-                    onShare = { onShare(entry) },
-                    onResend = { interactions.show(HistoryInteraction.Resend(HistoryEntrySource.Row(entry))) },
-                    onTogglePin = { onTogglePin(entry) },
-                    onRequestDelete = { interactions.show(HistoryInteraction.Delete(HistoryEntrySource.Row(entry))) },
-                )
-            },
-            modifier = Modifier.centeredMaxContentWidth(),
-        )
+internal class HistoryViewport(var first: Int = 0, var inset: Int = 0) {
+    var last by mutableIntStateOf(-1)
+    var reset by mutableIntStateOf(0)
+        private set
+    fun toStart() {
+        first = 0
+        inset = 0
+        last = -1
+        reset++
     }
 }
 
-private const val SEARCH_DEBOUNCE_MS: Long = 250L
-private const val LOAD_MORE_PREFETCH_THRESHOLD: Int = 4
-private const val RESEND_SUMMARY_LENGTH = 120
+private val historyPosition = listSaver<HistoryViewport, Int>(
+    save = { listOf(it.first, it.inset) },
+    restore = { HistoryViewport(it[0], it[1]) },
+)

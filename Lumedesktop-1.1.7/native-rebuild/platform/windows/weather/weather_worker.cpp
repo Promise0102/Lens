@@ -1,212 +1,102 @@
-#include "platform/windows/weather/weather_worker.h"
-#include <algorithm>
-#include <condition_variable>
-#include <mutex>
-#include <random>
-#include <thread>
+#include "platform/windows/weather/weather_reading.h"
+#include <new>
 namespace lume::platform::windows {
 using namespace weather;
-using Steady = std::chrono::steady_clock;
+using namespace weather::bridge;
+namespace {
+struct Host {
+    void* ctx;
+    bool (*open)(void*);
+    void (*close)(void*);
+    Millis (*clock)(void*);
+    void (*notify)(void*);
+    bool (*prepare)(void*);
+    void (*cancel)(void*);
+    void (*load)(void*,Str,Output);
+    ProviderError (*fetch)(void*,Str,bool,Output,Millis*,bool*);
+};
+extern "C" {
+void* lens_weather_worker_new(Host,Millis);
+void lens_weather_worker_free(void*);
+bool lens_weather_worker_start(void*,Str,bool);
+void lens_weather_worker_stop(void*);
+bool lens_weather_worker_running(const void*);
+void lens_weather_worker_latest(const void*,Output,weather_port::Status*);
+void lens_weather_worker_refresh(const void*);
+}
+void Publish(Output out,const std::optional<Snapshot>& snapshot) {
+    if (snapshot) {
+        const auto view=Borrow(*snapshot);
+        out.write(out.context,&view);
+    }
+}
+}
 struct WeatherWorker::State {
-    State(WeatherBackendFactory f, std::function<void()> n, Clock c, std::chrono::milliseconds i)
-        : factory(std::move(f)), notify(std::move(n)), clock(std::move(c)), interval(i) {}
-    bool Usable(const Snapshot& value, std::string_view expected) const {
-        const auto now = clock();
-        return value.cityId == expected && ValidSnapshot(value) &&
-            now >= value.updatedAt && now - value.updatedAt <= Day;
-    }
-    void Notify() const noexcept {
-        try { if (notify) notify(); } catch (...) {}
-    }
-    void Run() noexcept {
-        try {
-            auto backend = factory();
-            if (!backend) throw std::runtime_error("Weather backend unavailable");
-            // Original uses a fixed interval per enabled instance with up to
-            // one minute of jitter. No periodic wake/poll while it is idle.
-            const auto delay = interval.count() > 0 ? interval :
-                std::chrono::milliseconds(600000 + std::random_device{}() % 60000);
-            auto deadline = Steady::now();
-            std::uint64_t loadedGeneration = 0;
-            bool locationRetryUsed = false;
-            for (;;) {
-                std::string requested;
-                std::uint64_t requestGeneration = 0;
-                std::shared_ptr<Cancellation> token;
-                {
-                    std::unique_lock lock(mutex);
-                    wake.wait_until(lock, deadline, [&] { return stop || pending; });
-                    if (stop) break;
-                    requested = city;
-                    requestGeneration = generation;
-                    token = cancel;
-                    pending = false;
-                    busy = true;
-                    latest.loading = true;
-                    if (latest.snapshot && !Usable(*latest.snapshot, requested)) latest.snapshot.reset();
-                }
-                if (loadedGeneration != requestGeneration) {
-                    std::optional<Snapshot> cached;
-                    try { cached = backend->Load(requested); } catch (...) {}
-                    {
-                        std::lock_guard lock(mutex);
-                        if (stop) break;
-                        if (generation != requestGeneration) continue;
-                        if (cached && Usable(*cached, requested)) latest.snapshot = std::move(cached);
-                    }
-                    loadedGeneration = requestGeneration;
-                    locationRetryUsed = false;
-                }
-                Notify();
-                bool invalidateLocation = false;
-                {
-                    std::lock_guard lock(mutex);
-                    invalidateLocation = refreshLocation;
-                    refreshLocation = false;
-                }
-                if (invalidateLocation) backend->InvalidateLocation();
-                WeatherFetch fetched;
-                try { fetched = backend->Fetch(requested, *token); }
-                catch (...) { fetched.result.error = ProviderError::Unavailable; }
-                {
-                    std::lock_guard lock(mutex);
-                    if (stop) break;
-                    if (generation != requestGeneration) continue;
-                    auto& result = fetched.result;
-                    if (result.snapshot && Usable(*result.snapshot, requested)) {
-                        latest.snapshot = std::move(result.snapshot);
-                        latest.error = ProviderError::None;
-                    } else {
-                        latest.error = result.error == ProviderError::None ? ProviderError::Unavailable : result.error;
-                        // A display cache is not evidence that its old automatic
-                        // coordinates are still valid after the location expires.
-                        if (latest.error == ProviderError::InvalidLocation) latest.snapshot.reset();
-                        if (latest.snapshot && !Usable(*latest.snapshot, requested)) latest.snapshot.reset();
-                    }
-                    latest.loading = false;
-                    latest.cacheWriteFailed = fetched.cacheWriteFailed;
-                    busy = false;
-                    const auto completed = Steady::now();
-                    deadline = completed + delay;
-                    const auto now = clock();
-                    const bool locationMiss = requested == "auto" && latest.error == ProviderError::InvalidLocation;
-                    if (!locationMiss) locationRetryUsed = false;
-                    if (result.retryAt > now) {
-                        const auto retry = completed + std::chrono::milliseconds(std::min(result.retryAt - now, Day));
-                        if (locationMiss && !locationRetryUsed) {
-                            // Give a transient location failure one early retry.
-                            // Persistent failures return to the normal refresh interval.
-                            deadline = std::min(deadline, retry);
-                            locationRetryUsed = true;
-                        } else {
-                            deadline = std::max(deadline, retry);
-                        }
-                    }
-                }
-                Notify();
-            }
-        } catch (...) {
-            bool publish = false;
-            {
-                std::lock_guard lock(mutex);
-                publish = !stop;
-                if (publish) {
-                    latest.loading = false;
-                    latest.error = ProviderError::Unavailable;
-                }
-            }
-            if (publish) Notify();
-        }
-        std::lock_guard lock(mutex);
-        running = false;
-        busy = false;
-    }
     WeatherBackendFactory factory;
     std::function<void()> notify;
     Clock clock;
-    std::chrono::milliseconds interval;
-    mutable std::mutex mutex;
-    std::condition_variable wake;
-    std::thread thread;
-    std::shared_ptr<Cancellation> cancel;
-    WeatherReading latest;
-    std::string city;
-    std::uint64_t generation = 0;
-    bool stop = true, pending = false, busy = false, running = false, refreshLocation = false;
+    std::unique_ptr<IWeatherBackend> backend;
+    std::unique_ptr<Cancellation> token;
+    // Rust joins before the context, backend and callbacks can be released.
+    std::unique_ptr<void,void(*)(void*)> worker;
+    State(WeatherBackendFactory f,std::function<void()> n,Clock c,Millis interval)
+        : factory(std::move(f)),notify(std::move(n)),clock(std::move(c)),
+          worker(lens_weather_worker_new(Ports(),interval),lens_weather_worker_free) {}
+    Host Ports() {
+        return {this,
+            [](void* ctx) noexcept {
+                auto& s=*static_cast<State*>(ctx);
+                try {s.backend=s.factory();return bool(s.backend);} catch (...) {return false;}
+            },
+            [](void* ctx) noexcept {
+                auto& s=*static_cast<State*>(ctx);
+                s.token.reset();s.backend.reset();
+            },
+            [](void* ctx) noexcept -> Millis {
+                try {return static_cast<State*>(ctx)->clock();} catch (...) {return -1;}
+            },
+            [](void* ctx) noexcept {
+                auto& s=*static_cast<State*>(ctx);
+                try {if(s.notify)s.notify();} catch (...) {}
+            },
+            [](void* ctx) noexcept {
+                auto& s=*static_cast<State*>(ctx);
+                s.token.reset(new(std::nothrow) Cancellation);
+                return bool(s.token);
+            },
+            [](void* ctx) noexcept {
+                auto& s=*static_cast<State*>(ctx);
+                if(s.token)s.token->Cancel();
+            },
+            [](void* ctx,Str city,Output out) noexcept {
+                try {Publish(out,static_cast<State*>(ctx)->backend->Load(city.View()));} catch (...) {}
+            },
+            [](void* ctx,Str city,bool invalidate,Output out,Millis* retry,bool* failed) noexcept {
+                auto& s=*static_cast<State*>(ctx);
+                try {
+                    if(invalidate)s.backend->InvalidateLocation();
+                    const auto value=s.backend->Fetch(city.View(),*s.token);
+                    Publish(out,value.result.snapshot);
+                    *retry=value.result.retryAt;*failed=value.cacheWriteFailed;
+                    return value.result.error;
+                } catch (...) {return ProviderError::Unavailable;}
+            }};
+    }
 };
-WeatherWorker::WeatherWorker(WeatherBackendFactory factory, std::function<void()> notify, Clock clock,
-    std::chrono::milliseconds interval)
-    : state_(std::make_unique<State>(std::move(factory), std::move(notify), std::move(clock), interval)) {}
-WeatherWorker::~WeatherWorker() { Stop(); }
-bool WeatherWorker::Start(std::string city) {
-    if (!ValidCity(city)) return false;
-    if (Running()) return SetCity(std::move(city));
-    Stop();
-    std::lock_guard lock(state_->mutex);
-    try {
-        state_->city = std::move(city);
-        ++state_->generation;
-        state_->cancel = std::make_shared<Cancellation>();
-        state_->stop = false;
-        state_->pending = state_->running = state_->latest.loading = true;
-        state_->thread = std::thread([state = state_.get()] { state->Run(); });
-        return true;
-    } catch (...) {
-        state_->stop = true;
-        state_->running = state_->pending = state_->latest.loading = false;
-        state_->latest.error = ProviderError::Unavailable;
-        state_->cancel.reset();
-        return false;
-    }
-}
-bool WeatherWorker::SetCity(std::string city) {
-    if (!ValidCity(city)) return false;
-    {
-        std::lock_guard lock(state_->mutex);
-        if (!state_->running) return false;
-        if (state_->city == city) return true;
-        auto next = std::make_shared<Cancellation>();
-        state_->cancel->Cancel();
-        state_->cancel = std::move(next);
-        state_->city = std::move(city);
-        ++state_->generation;
-        state_->latest = {};
-        state_->latest.loading = true;
-        state_->pending = true;
-    }
-    state_->wake.notify_one();
-    return true;
-}
-void WeatherWorker::Refresh() {
-    {
-        std::lock_guard lock(state_->mutex);
-        if (!state_->running || state_->stop || state_->busy) return;
-        state_->pending = true;
-        state_->latest.loading = true;
-        state_->refreshLocation = true;
-    }
-    state_->wake.notify_one();
-}
-void WeatherWorker::Stop() {
-    {
-        std::lock_guard lock(state_->mutex);
-        state_->stop = true;
-        if (state_->cancel) state_->cancel->Cancel();
-    }
-    state_->wake.notify_one();
-    if (state_->thread.joinable()) state_->thread.join();
-    std::lock_guard lock(state_->mutex);
-    state_->running = state_->pending = state_->busy = state_->refreshLocation = false;
-    state_->latest = {};
-    state_->cancel.reset();
-    state_->city.clear();
-}
-bool WeatherWorker::Running() const {
-    std::lock_guard lock(state_->mutex);
-    return state_->running;
-}
+WeatherWorker::WeatherWorker(WeatherBackendFactory factory,std::function<void()> notify,Clock clock,
+        std::chrono::milliseconds interval)
+    : state_(std::make_unique<State>(std::move(factory),std::move(notify),std::move(clock),interval.count())) {}
+WeatherWorker::~WeatherWorker()=default;
+bool WeatherWorker::Start(std::string city) {return lens_weather_worker_start(state_->worker.get(),Text(city),true);}
+bool WeatherWorker::SetCity(std::string city) {return lens_weather_worker_start(state_->worker.get(),Text(city),false);}
+void WeatherWorker::Refresh() {lens_weather_worker_refresh(state_->worker.get());}
+void WeatherWorker::Stop() {lens_weather_worker_stop(state_->worker.get());}
+bool WeatherWorker::Running() const {return lens_weather_worker_running(state_->worker.get());}
 WeatherReading WeatherWorker::Latest() const {
-    std::lock_guard lock(state_->mutex);
-    return state_->latest;
+    WeatherReading value;
+    weather_port::Status status{};
+    lens_weather_worker_latest(state_->worker.get(),To(value.snapshot),&status);
+    value.error=status.error;value.loading=status.loading;value.cacheWriteFailed=status.failed;
+    return value;
 }
 }

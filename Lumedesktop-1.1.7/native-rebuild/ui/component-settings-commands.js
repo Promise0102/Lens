@@ -1,4 +1,6 @@
+import {dockModel} from './home-model.js';
 import {t} from './localization.js';
+import {timeControls} from './island-time.js';
 import {searchWeatherCities,selectWeatherLocation} from './weather.js';
 import {isGeoWeatherCity} from './weather-location.js';
 
@@ -17,11 +19,8 @@ const selects={
   'dock-material':['dock','material'],'dynamicIsland-size':['dynamicIsland','size'],
   'dynamicIsland-material':['dynamicIsland','material'],
 };
-const dockRanges={
-  'dock-icon-scale':'iconScale','dock-position':'position',
-  'dock-position-offset':'positionOffset',
-  'dock-bottom-offset':'bottomOffset','dock-icon-spacing':'iconSpacing',
-};
+const dockRanges={'dock-position':'position',
+  ...Object.fromEntries(['iconScale','positionOffset','bottomOffset','iconSpacing'].map(key=>[dockModel.sliders[key].id,key]))};
 import {countdownDays} from './countdown.js';
 const toggles={
   toggle:['clock','enabled','enabled'],
@@ -30,14 +29,8 @@ const toggles={
   'pomodoro-autoStart':['pomodoro','autoStart','autoStart'],'pomodoro-sound':['pomodoro','sound','sound'],
   'countdown-yearly':['countdown','yearly','yearly'],
   'moments-shuffle':['moments','shuffle','shuffle'],
-  'dock-reflection':['dock','reflection','reflection'],'dock-show-running':['dock','showRunning','showRunning'],
-  ...Object.fromEntries(['animation','animateRestore','animateLaunch','animateClose'].map(key=>['dock-'+key,['dock',key,key]])),
-  'dock-launchpad-enabled':['dock','launchpadEnabled','launchpadEnabled'],
+  ...dockModel.toggles,
   'organizer-show-names':['organizer','showNames','showNames'],
-  'dock-show-start-menu':['dock','showStartMenu','showStartMenu'],
-  'dock-system-tray':['dock','systemTray','systemTray'],
-  'dock-show-notification-area':['dock','showNotificationArea','showNotificationArea'],
-  'dock-summon-enabled':['dock','summonEnabled','summonEnabled'],
   'icons-autoHide':['icons','autoHide','enableAutoHide'],'icons-restoreOnInput':['icons','restoreOnInput','showIconsOnAnyInput'],
   'taskbar-transparent':['taskbar','transparent','transparentTaskbar'],'taskbar-autoHide':['taskbar','autoHide','autoHideTaskbar'],
   ...Object.fromEntries(['restore','launch','multiMonitor','unhideTaskbar'].map(key=>[`minimize-${key}`,['minimize',key,key]])),
@@ -98,7 +91,8 @@ export function createComponentSettingsCommands({getState,request,send,showNotic
         const key=action.slice('dynamicIsland-'.length);
         if(key==='toggle')request('dynamicIsland','enabled',!state.dynamicIsland.enabled);
         else if(key==='lock')request('dynamicIsland','locked',!state.dynamicIsland.locked);
-        else if(['hideFullscreen','topmost','hover','autoHide','autoPopupEnabled','compactTimeEnabled'].includes(key))request('dynamicIsland',key,!state.dynamicIsland[key]);
+        else if(key==='compactTimeEnabled')request('dynamicIsland',key,timeControls(state.dynamicIsland).nextEnabled);
+        else if(['hideFullscreen','topmost','hover','autoHide','autoPopupEnabled'].includes(key))request('dynamicIsland',key,!state.dynamicIsland[key]);
         else if(['reset','resetAppearance','expand','collapse','focus','stopFocus'].includes(key)){
           request('dynamicIsland',key);
           if(key==='reset')resetGlass?.('dynamicIsland');

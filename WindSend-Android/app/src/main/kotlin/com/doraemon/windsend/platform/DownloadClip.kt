@@ -1,12 +1,12 @@
 package com.doraemon.windsend.platform
 
 import com.doraemon.windsend.protocol.transfer.SavedDownloadItem
+import com.doraemon.windsend.runtime.RustRuntime
 import com.doraemon.windsend.transfer.DownloadClipboardResult
 import kotlinx.coroutines.CancellationException
 import java.io.DataInputStream
 import java.io.IOException
 import java.io.InputStream
-import java.nio.charset.CharacterCodingException
 
 // Binder also carries metadata and encodes strings as UTF-16. Leave headroom even for ASCII.
 internal const val MAX_INLINE_TEXT_BYTES = 256 * 1024
@@ -39,20 +39,12 @@ internal inline fun readDownloadClip(item: SavedDownloadItem, open: () -> InputS
 
 internal fun prepareDownloadClip(item: SavedDownloadItem, input: InputStream): RemoteClip {
     val file = RemoteClip.File(item.locationUri, item.mimeType, item.displayName, item.sizeBytes)
-    val mime = item.mimeType.substringBefore(';').trim().lowercase()
-    if (mime != "text/plain" && mime != "text/html") return file
-    if (item.sizeBytes !in 1L..MAX_INLINE_TEXT_BYTES.toLong()) return file
-
-    // Never publish a truncated prefix or substitute replacement characters for binary data.
-    val bytes = ByteArray(item.sizeBytes.toInt())
+    val count = RustRuntime.inlineLength(item.mimeType.encodeToByteArray(), item.sizeBytes, MAX_INLINE_TEXT_BYTES)
+    if (count <= 0) return file
+    val bytes = ByteArray(count)
     DataInputStream(input).readFully(bytes)
     if (input.read() != -1) throw IOException("Saved text length changed")
-    val text = try {
-        bytes.decodeToString(throwOnInvalidSequence = true).removePrefix("\uFEFF")
-    } catch (_: CharacterCodingException) {
-        return file
-    }
-    if (text.isEmpty() || '\u0000' in text) return file
+    val text = RustRuntime.inlineText(bytes)?.decodeToString() ?: return file
     return RemoteClip.Text(text)
 }
 

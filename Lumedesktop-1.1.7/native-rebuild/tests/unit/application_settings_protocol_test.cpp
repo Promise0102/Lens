@@ -39,17 +39,20 @@ int main() {
             Check(!ParseApplicationSettingsPageJson(std::wstring(L"{\"version\":1,\"scope\":\"app-settings\",\"action\":\"")+
                 action+L"\",\"value\":"+value+L"}"),"reject invalid scale commands");
     }
-    for (const auto* action : {L"snapshot", L"checkUpdate", L"downloadUpdate", L"installUpdate"}) {
-        Check(ParseApplicationSettingsPageJson(std::wstring(L"{\"version\":1,\"scope\":\"app-settings\",\"action\":\"") +
-            action + L"\"}").has_value(), "read-only actions contain no value");
-    }
+    Check(ParseApplicationSettingsPageJson(
+        LR"({"version":1,"scope":"app-settings","action":"snapshot"})").has_value(), "read-only snapshot");
     Check(ParseApplicationSettingsPageJson(
         LR"({"version":1,"scope":"app-settings","action":"autostart","value":true})").has_value(), "autostart is boolean");
+    // This host has no installer, update transport or scheduler. Do not expose
+    // those actions to a page, even with well-formed legacy parameters.
+    for (const auto* action : {L"checkUpdate", L"downloadUpdate", L"installUpdate"}) {
+        Check(!ParseApplicationSettingsPageJson(std::wstring(L"{\"version\":1,\"scope\":\"app-settings\",\"action\":\"") +
+            action + L"\"}"), "disabled update operations stay inaccessible");
+    }
     for (const auto* value : {L"true", L"false"}) {
-        const auto command = ParseApplicationSettingsPageJson(std::wstring(
-            L"{\"version\":1,\"scope\":\"app-settings\",\"action\":\"updateReminders\",\"value\":") + value + L"}");
-        Check(command && command->action == ApplicationSettingsAction::UpdateReminders &&
-              command->flag == (std::wstring_view(value) == L"true"), "update reminder preference is a typed boolean command");
+        Check(!ParseApplicationSettingsPageJson(std::wstring(
+            L"{\"version\":1,\"scope\":\"app-settings\",\"action\":\"updateReminders\",\"value\":") + value + L"}"),
+            "disabled update reminder controls stay inaccessible");
     }
     for (const auto* input : {
         LR"({"version":1,"scope":"app-settings","action":"language","value":"fr"})",

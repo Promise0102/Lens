@@ -21,6 +21,10 @@ template<class T> T Function(HMODULE module, const char* name) {
     std::memcpy(&result, &address, sizeof(result)); return result;
 }
 struct Accent { DWORD state, flags, color, animation; };
+extern "C" Accent lens_taskbar_accent();
+extern "C" taskbar::Mode lens_taskbar_mode_for(DWORD,bool,bool);
+extern "C" UINT_PTR lens_taskbar_auto_hide(UINT_PTR,bool);
+static_assert(sizeof(Accent)==16 && ABS_AUTOHIDE==1);
 struct Attribute { int attribute; void* data; SIZE_T bytes; };
 using Composition = BOOL (WINAPI*)(HWND, Attribute*);
 std::uint64_t Created(HANDLE process) {
@@ -199,10 +203,10 @@ struct WindowsTaskbarPort::Impl {
         if (!read || read(&version) != 0 || version.dwMajorVersion < 10) return fail(Error::Unsupported);
         SYSTEM_INFO info{}; GetNativeSystemInfo(&info);
         const bool arm64 = info.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_ARM64;
-        if (version.dwBuildNumber < 22000) mode = taskbar::Mode::Classic;
-        else if (arm64) mode = taskbar::Mode::Windows11Arm64;
-        else if (info.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_AMD64) mode = taskbar::Mode::Windows11X64;
-        else return fail(Error::Unsupported);
+        const auto supported=lens_taskbar_mode_for(version.dwBuildNumber,arm64,
+            info.wProcessorArchitecture==PROCESSOR_ARCHITECTURE_AMD64);
+        if(supported==taskbar::Mode::Unknown)return fail(Error::Unsupported);
+        mode=supported;
         output = mode;
         if (transparency) {
             if (!core->HasProcess() && Conflict()) return fail(Error::Conflict);
@@ -257,7 +261,7 @@ Error WindowsTaskbarPort::SetAutoHide(bool value) {
     if (!window) return Error::ApplyAutoHide;
     APPBARDATA data{}; data.cbSize = sizeof(data); data.hWnd = window;
     const auto current = SHAppBarMessage(ABM_GETSTATE, &data);
-    data.lParam = static_cast<LPARAM>(value ? current | ABS_AUTOHIDE : current & ~static_cast<UINT_PTR>(ABS_AUTOHIDE));
+    data.lParam = static_cast<LPARAM>(lens_taskbar_auto_hide(current,value));
     SHAppBarMessage(ABM_SETSTATE, &data);
     data.lParam = 0;
     // Windows 11 applies the change asynchronously: an immediate read can still
@@ -347,7 +351,7 @@ Error WindowsTaskbarPort::MakeTransparent(const taskbar::Appearance& target) {
     if (!Current(target) || !impl_->set) return Error::ApplyAppearance;
     // ACCENT_ENABLE_TRANSPARENTGRADIENT uses the zero gradient color only with
     // flag 2; flag 0 falls back to the theme tint (same flags as TranslucentTB).
-    Accent accent{2, 2, 0, 0}; Attribute attribute{19, &accent, sizeof(accent)};
+    Accent accent=lens_taskbar_accent(); Attribute attribute{19, &accent, sizeof(accent)};
     return impl_->set(reinterpret_cast<HWND>(static_cast<std::uintptr_t>(target.window)), &attribute)
         ? Error::None : Error::ApplyAppearance;
 }

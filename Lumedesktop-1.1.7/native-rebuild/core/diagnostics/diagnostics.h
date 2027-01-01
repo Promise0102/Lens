@@ -3,14 +3,15 @@
 #include "vendor/nlohmann/json.hpp"
 
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
-#include <unordered_map>
-#include <vector>
 
+namespace lume::shell { class DiagnosticOperations; }
 namespace lume::diagnostics {
+struct DiagnosticState;
 
 inline constexpr bool FeatureEnabled = false; // Hidden and disabled in this release; collector retained for later use.
 
@@ -95,31 +96,16 @@ public:
     static std::string BoundedText(std::string_view value);
 
 private:
-    struct Operation {
-        std::string module;
-        std::string action;
-    };
-
-    static std::uint64_t NowMillis();
-    static std::string JsonValueText(const Json& value);
-    static std::string OperationId();
-    static bool IsTerminalStatus(std::string_view status);
-    static bool IsFailureStatus(std::string_view status);
-    static bool IsMeaningfulError(std::string_view error);
-
+    friend class shell::DiagnosticOperations;
+    void BeginConfiguration(std::string_view module, std::uint64_t revision);
+    bool Observe(std::string_view message, bool configure, const Json* native = nullptr);
     bool LoadLocked();
     bool PersistLocked() const;
-    bool RecordEventLocked(Event event);
-    bool UpdateHealthLocked(const Json& message);
-    Json SnapshotLocked() const;
+    std::string SnapshotLocked() const;
 
     mutable std::mutex mutex_;
     std::string path_;
-    std::uint64_t revision_ = 0;
-    std::vector<Event> events_;
-    Json health_ = Json::object();
-    std::unordered_map<std::string, Event> activeMismatches_;
-    std::unordered_map<std::string, Operation> operations_;
+    std::unique_ptr<DiagnosticState, void (*)(DiagnosticState*)> state_;
     bool storageAvailable_ = true;
 };
 

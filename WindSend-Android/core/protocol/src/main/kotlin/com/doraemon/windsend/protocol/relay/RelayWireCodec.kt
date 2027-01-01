@@ -1,14 +1,13 @@
 package com.doraemon.windsend.protocol.relay
 
 import com.doraemon.windsend.protocol.ProtocolException
+import com.doraemon.windsend.protocol.RustProtocol
 import com.doraemon.windsend.protocol.WireFrameCodec
 import com.doraemon.windsend.protocol.crypto.AesGcmCipher
 import kotlinx.serialization.encodeToString
 import java.io.EOFException
 import java.io.InputStream
 import java.io.OutputStream
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
 
 /**
@@ -55,10 +54,8 @@ object RelayWireCodec {
         cipher: AesGcmCipher? = null,
     ): T {
         val lenBytes = readExact(input, LENGTH_PREFIX_BYTES)
-        val length = ByteBuffer.wrap(lenBytes).order(ByteOrder.LITTLE_ENDIAN).int
-        if (length <= 0 || length > MAX_RELAY_HEAD_BYTES) {
-            throw ProtocolException.Framing("Invalid relay header length: $length")
-        }
+        val length = RustProtocol.headerLength(lenBytes, MAX_RELAY_HEAD_BYTES)
+        if (length <= 0) throw ProtocolException.Framing("Invalid relay header length")
         val wireBytes = readExact(input, length)
         val plainBytes = cipher?.decrypt(wireBytes, EMPTY_AAD) ?: wireBytes
         val jsonText = String(plainBytes, StandardCharsets.UTF_8)
@@ -83,11 +80,8 @@ object RelayWireCodec {
     }
 
     internal fun writeLengthPrefixed(output: OutputStream, payload: ByteArray) {
-        val prefix = ByteBuffer.allocate(LENGTH_PREFIX_BYTES)
-            .order(ByteOrder.LITTLE_ENDIAN)
-            .putInt(payload.size)
-            .array()
-        output.write(prefix)
-        output.write(payload)
+        val frame = RustProtocol.prefixed(payload, MAX_RELAY_HEAD_BYTES)
+            ?: throw ProtocolException.Framing("Invalid outgoing relay header length")
+        output.write(frame)
     }
 }

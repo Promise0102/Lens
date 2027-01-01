@@ -16,6 +16,8 @@
 namespace lume::platform::windows {
 namespace {
 using paste::Effect;
+using paste::Field;
+using paste::Gate;
 constexpr UINT Step=WM_APP+512,StopMessage=WM_APP+513,HistoryReduced=WM_APP+514;
 constexpr UINT_PTR Hold=33,Retry=34,Commit=35;
 constexpr auto Class=L"Lens.LocalTextPicker.1";
@@ -63,6 +65,11 @@ struct FieldCheck {
     bool password=false;
     std::vector<int> id;
 };
+Field Status(const std::shared_ptr<FieldCheck>& check){
+    if(!check)return Field::Missing;
+    if(!check->ready)return Field::Pending;
+    return check->password?Field::Secret:Field::Clear;
+}
 std::atomic_flag checkingField=ATOMIC_FLAG_INIT;
 void InspectFocusedField(FieldCheck& field){
     using Microsoft::WRL::ComPtr;
@@ -161,13 +168,14 @@ void Insert(const Destination& where,const std::wstring& text){
     for(std::size_t at=0;at<text.size();){
         if(!where.Current()||OtherModifier()||Down(VK_CONTROL))return;
         INPUT keys[256]{};UINT n=0;
-        do{
-            wchar_t ch=text[at++];
-            if(ch==L'\r'&&at<text.size()&&text[at]==L'\n')++at;
-            if(ch==L'\n')ch=L'\r';
-            INPUT part{};part.type=INPUT_KEYBOARD;part.ki.wScan=ch;part.ki.dwFlags=KEYEVENTF_UNICODE;
+        wchar_t batch[128]{};
+        const auto count=paste::lens_paste_batch({text.data(),text.size()},&at,batch);
+        if(!count)return;
+        for(std::size_t j=0;j<count;++j){
+            INPUT part{};part.type=INPUT_KEYBOARD;part.ki.wScan=batch[j];part.ki.dwFlags=KEYEVENTF_UNICODE;
             keys[n++]=part;part.ki.dwFlags|=KEYEVENTF_KEYUP;keys[n++]=part;
-        }while(at<text.size()&&(n<254||(n==254&&text[at]>=0xdc00&&text[at]<=0xdfff)));
+        }
+        SecureZeroMemory(batch,sizeof(batch));
         const auto sent=SendInput(n,keys,sizeof(INPUT));SecureZeroMemory(keys,sizeof(keys));
         if(sent!=n)return;
     }
@@ -193,7 +201,8 @@ struct PasteHistory::Worker {
     bool skipCleared=false;
     paste::Selection selection;
     Destination destination;
-    bool locked=false,consume=false,consumeEsc=false,inView=false,currentText=false;
+    paste::Keys keys;
+    bool locked=false,inView=false,currentText=false;
     DWORD sequence=0,chordSequence=0;
     bool waitingForField=false;
     unsigned retries=0;
@@ -248,25 +257,22 @@ struct PasteHistory::Worker {
         if(chordRevision!=revision||!destination.Current()||OtherModifier()||Down(VK_LBUTTON)||Down(VK_RBUTTON)||
            chordSequence!=GetClipboardSequenceNumber()){Reset();return;}
         const auto elapsed=now-selection.since;
-        if(elapsed>=150&&!initial)initial=BeginCheck(destination.window);
-        if(initial&&initial->ready&&initial->password){Reset();return;}
-        if(elapsed>=paste::HoldMs&&(!initial||!initial->ready)){
-            // A slow accessibility provider must not silently swallow Ctrl+V.
-            // Show a content-free placeholder until the password check returns.
-            if(!waitingForField&&Down(VK_CONTROL)&&OnInputDesktop()){
-                if(!popup)popup=std::make_unique<PastePopup>();
-                PasteAppearance current;
-                {std::lock_guard lock(settings);current=look;}
-                waitingForField=popup->Show(destination.window,destination.focus,{},1,current);
-                if(waitingForField)AttachWheel();
-            }
-            if(elapsed>=2500)Reset();
-            return;
+        const auto poll=[&](bool attempted){
+            return paste::lens_paste_poll(elapsed,Status(initial),attempted,waitingForField,Down(VK_CONTROL));
+        };
+        auto gate=poll(false);
+        if(gate==Gate::Inspect){initial=BeginCheck(destination.window);gate=poll(true);}
+        if(gate==Gate::Abort){Reset();return;}
+        if(gate==Gate::Placeholder&&OnInputDesktop()){
+            // Never expose any rows while the field check is pending.
+            if(!popup)popup=std::make_unique<PastePopup>();
+            PasteAppearance current;
+            {std::lock_guard lock(settings);current=look;}
+            waitingForField=popup->Show(destination.window,destination.focus,{},1,current);
+            if(waitingForField)AttachWheel();
         }
-        if(!selection.showing){
-            selection.count=static_cast<std::size_t>(Count());
-            selection.index=currentText&&sequence==chordSequence?0:selection.count;
-        }
+        if(gate!=Gate::Proceed)return;
+        if(!selection.showing)selection.Refresh(static_cast<std::size_t>(Count()),currentText&&sequence==chordSequence);
         Dispatch(selection.Tick(now,Down(VK_CONTROL)));
     }
     void Reset(){
@@ -300,7 +306,7 @@ struct PasteHistory::Worker {
             if(skipCleared&&clearedSequence==sequence)return;
         }
         if(!OpenClipboard(hwnd)){
-            if(++retries<=10)SetTimer(hwnd,Retry,retries<=4?30u:90u,nullptr);
+            if(const auto delay=paste::lens_paste_retry(++retries))SetTimer(hwnd,Retry,delay,nullptr);
             return;
         }
         struct Close {~Close(){CloseClipboard();}} close;
@@ -358,74 +364,57 @@ struct PasteHistory::Worker {
             waitingForField=false;inView=true;return;
         }
         if(effect==Effect::Insert){
-            if(!inView||!initial||!initial->ready||initial->password){Reset();return;}
+            const auto check=[&]{
+                const auto before=Status(initial),after=Status(recheck);
+                const bool same=before==Field::Clear&&after==Field::Clear&&initial->id==recheck->id;
+                return paste::lens_paste_recheck(inView,before,after,GetTickCount64()-recheckAt,Down(VK_CONTROL),same);
+            };
             insertQueued=true;
-            if(!recheck){
+            auto gate=check();
+            if(gate==Gate::Inspect){
                 recheckAt=GetTickCount64();
                 recheck=BeginCheck(destination.window);
-                if(!recheck){Reset();return;}
+                gate=check();
             }
-            if(Down(VK_CONTROL)||!recheck->ready){
-                if(GetTickCount64()-recheckAt>320||!SetTimer(hwnd,Commit,15,nullptr))Reset();
+            if(gate==Gate::Wait){
+                if(!SetTimer(hwnd,Commit,15,nullptr))Reset();
                 return;
             }
-            if(recheck->password||initial->id!=recheck->id){Reset();return;}
+            if(gate!=Gate::Proceed){Reset();return;}
         }
         const auto index=selection.index;
         const bool picked=inView&&index<static_cast<std::size_t>(Count());
-        if(effect==Effect::ShortPaste&&waitingForField){Reset();return;}
+        const bool waiting=waitingForField;
         Reset();
         if(chordRevision!=revision||!destination.Current()||OtherModifier())return;
-        if(effect==Effect::ShortPaste)NativePaste();
-        else if(effect==Effect::Insert&&picked&&!Down(VK_CONTROL)){
-            if(index==0&&currentText&&sequence==GetClipboardSequenceNumber())NativePaste();
-            else {
-                std::wstring value;
-                {std::lock_guard lock(settings);
-                    if(chordRevision!=revision||index>=entries.size())return;
-                    value=entries[index];}
-                if(chordRevision==revision)Insert(destination,value);
-                paste::Wipe(value);
-            }
+        const auto delivery=paste::lens_paste_delivery(effect,waiting,picked,Down(VK_CONTROL),index,
+            currentText&&sequence==GetClipboardSequenceNumber());
+        if(delivery==paste::Delivery::Native)NativePaste();
+        else if(delivery==paste::Delivery::Selected){
+            std::wstring value;
+            {std::lock_guard lock(settings);
+                if(chordRevision!=revision||index>=entries.size())return;
+                value=entries[index];}
+            if(chordRevision==revision)Insert(destination,value);
+            paste::Wipe(value);
         }
     }
     bool HandleKey(DWORD key,bool down){
-        // Only the selector chord, its modifiers and cancellation have state.
-        // Never process arbitrary typed characters or synthesized strokes.
-        if(key==VK_ESCAPE){
-            if(!down&&consumeEsc){consumeEsc=false;return true;}
-            if(down&&(selection.active||consumeEsc||inView)){
-                consumeEsc=true;Post(selection.Cancel());return true;
-            }
-            return false;
-        }
-        if(key==VK_LCONTROL||key==VK_RCONTROL||key==VK_CONTROL){
-            if(!down&&selection.active&&!Down(key==VK_RCONTROL?VK_LCONTROL:VK_RCONTROL))
-                Post(selection.ReleaseCtrl());
-            return false;
-        }
-        if(key!='V'){
-            if(down&&(selection.active||inView))Post(selection.Cancel());
-            return false;
-        }
-        if(!down){
-            if(!consume)return false;
-            consume=false;
-            if(selection.active)Post(selection.ReleaseV(Down(VK_CONTROL)));
-            return true;
-        }
-        if(consume)return true;
-        // A screenshot, a file or a protected clipboard update must not
-        // disable the chooser. The user must explicitly select older text.
-        if(stopping||locked||!Down(VK_CONTROL)||OtherModifier())return false;
-        if(selection.active){
-            consume=true;Post(selection.PressV(true));return true;
-        }
-        if(inView||pending!=Effect::None||!destination.Read()||!CanDeliver(destination.focus))return false;
-        if(!SetTimer(hwnd,Hold,25,nullptr))return false;
+        using K=paste::SelectorKey;
+        const auto kind=key==VK_ESCAPE?K::Escape:key=='V'?K::LetterV:
+            key==VK_LCONTROL||key==VK_RCONTROL||key==VK_CONTROL?K::Control:K::Other;
+        const bool ctrl=kind==K::Control?(!down&&Down(key==VK_RCONTROL?VK_LCONTROL:VK_RCONTROL)):
+            kind==K::LetterV&&Down(VK_CONTROL);
+        const bool blocked=kind==K::LetterV&&down&&(stopping||locked||OtherModifier());
+        const auto action=paste::lens_paste_key(&selection,&keys,kind,down,ctrl,blocked,inView,pending!=Effect::None);
+        Post(action.effect);
+        if(!action.start)return action.consume;
+        if(!destination.Read()||!CanDeliver(destination.focus)||!SetTimer(hwnd,Hold,25,nullptr))return false;
         chordSequence=GetClipboardSequenceNumber();
         chordRevision=revision.load();
-        ++serial;selection.Begin(GetTickCount64(),static_cast<std::size_t>(Count()),currentText&&sequence==chordSequence);consume=true;
+        ++serial;
+        selection.Begin(GetTickCount64(),static_cast<std::size_t>(Count()),currentText&&sequence==chordSequence);
+        keys.consume=true;
         return true;
     }
     static LRESULT CALLBACK Mouse(int code,WPARAM msg,LPARAM arg){
@@ -467,7 +456,7 @@ struct PasteHistory::Worker {
             }
             if(msg==WM_WTSSESSION_CHANGE){
                 if(wp==WTS_SESSION_LOCK||wp==WTS_SESSION_LOGOFF||wp==WTS_CONSOLE_DISCONNECT||wp==WTS_REMOTE_DISCONNECT){
-                    self->locked=true;self->consume=self->consumeEsc=false;self->Purge();
+                    self->locked=true;self->keys={};self->Purge();
                 }else if(wp==WTS_SESSION_UNLOCK||wp==WTS_CONSOLE_CONNECT||wp==WTS_REMOTE_CONNECT){
                     self->sequence=GetClipboardSequenceNumber();self->locked=wp!=WTS_SESSION_UNLOCK&&!OnInputDesktop();
                 }

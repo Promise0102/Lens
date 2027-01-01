@@ -2,6 +2,7 @@ package com.doraemon.windsend.transfer
 
 import com.doraemon.windsend.diagnostics.DiagnosticErrorKind
 import com.doraemon.windsend.history.IncomingRecord
+import com.doraemon.windsend.protocol.RustProtocol
 import com.doraemon.windsend.protocol.transfer.ConnectionMode
 import com.doraemon.windsend.protocol.transfer.DownloadResult
 import com.doraemon.windsend.protocol.transfer.UploadResult
@@ -40,12 +41,8 @@ data class ActiveTransferState(
     val connectionMode: ConnectionMode? = null,
 ) {
     val progressFraction: Float?
-        get() = when {
-            phase == TransferPhase.PREPARING -> null
-            totalBytes > 0L -> (transferredBytes.toDouble() / totalBytes.toDouble()).toFloat().coerceIn(0f, 1f)
-            totalFiles > 0 -> (completedFiles.toFloat() / totalFiles.toFloat()).coerceIn(0f, 1f)
-            else -> 1f
-        }
+        get() = if (phase == TransferPhase.PREPARING) null
+        else RustProtocol.fraction(transferredBytes, totalBytes, completedFiles, totalFiles)
 }
 
 sealed interface CompletedTransfer {

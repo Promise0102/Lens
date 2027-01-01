@@ -31,11 +31,10 @@ struct Surface {
     void Clear(HDC,RECT) const;
     void Background(HDC,RECT) const;
     void Label(HDC,const std::wstring &,CalendarRect,unsigned align=DT_LEFT,int size=12) const;
+    bool Capturing() const;
     enum class Appearance { Plain, Filled, Schedule, Swatch };
     void Button(const DRAWITEMSTRUCT &,bool selected=false,COLORREF swatch=CLR_INVALID,Appearance = Appearance::Plain,
                 bool today=false,bool muted=false,int fontSize=13) const;
-    void EditFrame(HDC,CalendarRect) const;
-    void Separator(HDC,float y,float width) const;
     LRESULT Color(HDC,HWND) const;
     unsigned dpi;
     COLORREF foreground,accent;
@@ -45,11 +44,36 @@ private:
     struct MaterialLayer;
     std::unique_ptr<MaterialLayer> material_;
     calendar::Preferences preferences_;
-    bool capturing_=false;
+    int Matte() const;
     bool opaque_=false;
     float opaqueRadius_=24.f;
     bool popoverShadow_=false;
-    COLORREF matte_=RGB(0,0,0);
     ULONG_PTR graphicsToken_=0;
 };
+// Lifecycle and drawing callbacks shared by Rust-hosted calendar popups.
+struct NativeSurface {
+    void* context;
+    HFONT font;
+    bool (*attachEdit)(HWND);
+    void (*attach)(void*,HWND,bool,float,bool);
+    void (*show)(void*,HWND);
+    void (*refresh)(void*);
+    void (*background)(void*,HDC,RECT);
+    LRESULT (*color)(void*,HDC,HWND);
+    void (*button)(void*,const DRAWITEMSTRUCT*,bool,COLORREF,int,bool,bool,int);
+    void (*registerPopup)(HWND,HWND);
+    void (*roundWindow)(HWND,float);
+    COLORREF foreground;
+};
+NativeSurface BorrowSurface(Surface&);
+using MakeSurface=NativeSurface(*)(void*,unsigned);
+struct NativePanel {
+    NativeSurface surface;
+    MakeSurface make;
+    void (*dispose)(Surface*);
+    void (*registerEditor)(HWND,HWND);
+    void (*clear)(Surface*,HDC,RECT);
+    bool (*capturing)(Surface*);
+};
+NativePanel BorrowPanel(Surface&,MakeSurface);
 }

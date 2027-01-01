@@ -1,14 +1,15 @@
 package com.doraemon.windsend.shortcut
 
+import com.doraemon.windsend.ui.rust.RustBox
+import com.doraemon.windsend.ui.rust.RustColumn
+import com.doraemon.windsend.ui.rust.RustRow
+import com.doraemon.windsend.ui.rust.RustStackScope
+import com.doraemon.windsend.ui.rust.RustLabelAction
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import com.doraemon.windsend.ui.rust.Chrome
+import com.doraemon.windsend.ui.rust.rustChrome
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -17,18 +18,18 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material3.Icon
+import com.doraemon.windsend.ui.rust.RustIcon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.doraemon.windsend.ui.rust.RustField
+import com.doraemon.windsend.ui.rust.RustText
+import com.doraemon.windsend.ui.rust.RustTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -55,45 +56,44 @@ internal fun ColorChoices(
     enabled: Boolean,
 ) {
     val selected = parseShortcutColor(rgb)
-    Column {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
+    RustColumn {
+        RustRow(verticalAlignment = Alignment.CenterVertically) {
+            RustText(
                 stringResource(R.string.shortcut_background_color),
                 modifier = Modifier.weight(1f),
                 style = MaterialTheme.typography.titleSmall,
             )
-            TextButton(onClick = { onShowHex(!showHex) }, enabled = enabled && selected != null) {
-                Text(if (selected == null) "#" else "#" + selected.rgbHex())
-                Icon(Icons.Outlined.Edit, null, Modifier.padding(start = 6.dp).size(16.dp))
+            RustTextButton(onClick = { onShowHex(!showHex) }, enabled = enabled && selected != null) {
+                RustText(if (selected == null) "#" else "#" + selected.rgbHex())
+                RustIcon("edit", null, Modifier.padding(start = 6.dp).size(16.dp))
             }
         }
-        Row(Modifier.fillMaxWidth().selectableGroup()) {
+        RustRow(Modifier.fillMaxWidth().selectableGroup()) {
             for (color in palette) {
                 val active = selected == color
-                Box(
+                RustBox(
                     Modifier.weight(1f).height(48.dp).clip(CircleShape)
                         .selectable(active, enabled, Role.RadioButton) { onColor(color.rgbHex()) }
                         .semantics { contentDescription = "#" + color.rgbHex() },
                     contentAlignment = Alignment.Center,
                 ) {
-                    val ring = if (active) Modifier.border(2.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
-                    else Modifier
-                    Box(ring.padding(4.dp).size(34.dp).background(Color(color), CircleShape))
+                    RustBox(Modifier.size(42.dp).rustChrome(Chrome.Swatch, fill = Color(color),
+                        ink = MaterialTheme.colorScheme.onSurface, selected = active))
                 }
             }
         }
         if (showHex) {
-            OutlinedTextField(
+            RustField(
                 value = rgb,
                 onValueChange = { onColor(it.trim().removePrefix("#")) },
-                label = { Text(stringResource(R.string.shortcut_background_color)) },
-                prefix = { Text("#") },
+                label = { RustText(stringResource(R.string.shortcut_background_color)) },
+                prefix = { RustText("#") },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, autoCorrectEnabled = false),
                 enabled = enabled,
                 singleLine = true,
                 isError = selected == null,
                 supportingText = if (selected == null) {
-                    { Text(stringResource(R.string.shortcut_color_invalid)) }
+                    { RustText(stringResource(R.string.shortcut_color_invalid)) }
                 } else null,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -108,19 +108,17 @@ internal fun ArtworkChoices(
     onPickPhoto: () -> Unit,
     enabled: Boolean,
 ) {
-    Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
+    RustColumn(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        RustRow(verticalAlignment = Alignment.CenterVertically) {
+            RustText(
                 stringResource(R.string.shortcut_icon),
                 modifier = Modifier.weight(1f),
                 style = MaterialTheme.typography.titleSmall,
             )
-            TextButton(onClick = onPickPhoto, enabled = enabled) {
-                Text(stringResource(R.string.shortcut_pick_image))
-            }
+            RustLabelAction(stringResource(R.string.shortcut_pick_image), onClick = onPickPhoto, enabled = enabled)
         }
         ShortcutArtwork.Symbol.entries.chunked(SYMBOLS_PER_ROW).forEach { row ->
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            RustRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 row.forEach { symbol ->
                     ShortcutIconChoice(symbol.glyph, symbol.description, selected == symbol, enabled) {
                         onSelect(symbol)
@@ -132,7 +130,7 @@ internal fun ArtworkChoices(
 }
 
 @Composable
-internal fun RowScope.ShortcutIconChoice(
+internal fun RustStackScope.ShortcutIconChoice(
     @DrawableRes glyph: Int,
     @StringRes description: Int,
     selected: Boolean,
@@ -140,16 +138,18 @@ internal fun RowScope.ShortcutIconChoice(
     onSelect: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    Box(
+    RustBox(
         Modifier.weight(1f).height(48.dp).clip(MaterialTheme.shapes.medium)
-            .background(if (selected) colors.primaryContainer else colors.surfaceContainerHigh)
+            .rustChrome(Chrome.Page, fill = if (selected) colors.primaryContainer else colors.surfaceContainerHigh)
             .selectable(selected, enabled, Role.RadioButton, onClick = onSelect),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
+        // Preview the actual launcher or Quick Settings artwork, including its system mask.
+        Image(
             painterResource(glyph),
             stringResource(description),
-            tint = if (selected) colors.onPrimaryContainer else colors.onSurfaceVariant,
+            modifier = Modifier.size(24.dp),
+            colorFilter = ColorFilter.tint(if (selected) colors.onPrimaryContainer else colors.onSurfaceVariant),
         )
     }
 }

@@ -7,11 +7,14 @@ import com.doraemon.windsend.data.DeviceNameResolver
 import com.doraemon.windsend.diagnostics.DiagnosticOperationContext
 import com.doraemon.windsend.protocol.client.MatchOutcome
 import com.doraemon.windsend.protocol.device.DeviceEndpoint
+import com.doraemon.windsend.ui.rust.RustUi
+import com.doraemon.windsend.ui.rust.bit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 internal enum class PairingMode { AUTO, DIRECT, MANUAL }
@@ -44,28 +47,45 @@ internal class PairingSession(dispatcher: CoroutineDispatcher = Dispatchers.Main
     var autoSelect by mutableStateOf(true)
     var validationError by mutableStateOf<String?>(null)
 
-    fun selectMode(next: PairingMode) {
-        if (mode == next || attempt is PairingAttempt.Running) return
-        mode = next
-        autoSelect = next == PairingMode.AUTO
-        invalidateMatch()
+    private enum class Event { Select, Edit, Start, Ready, Failure, Cancel, Close }
+
+    @Synchronized
+    private fun transition(
+        event: Event,
+        next: PairingMode = mode,
+        payload: PairingAttempt = PairingAttempt.Idle,
+        names: List<String> = emptyList(),
+    ): Int {
+        val p = RustUi.page(51, intArrayOf(event.ordinal, mode.ordinal, next.ordinal,
+            (attempt is PairingAttempt.Running).bit(), scope.isActive.bit()))
+        when (p[0]) {
+            0 -> return 0
+            1 -> attempt = PairingAttempt.Idle
+            2 -> {
+                mode = next
+                autoSelect = p[1] != 0
+                attempt = PairingAttempt.Idle
+            }
+            3, 5 -> attempt = payload
+            4 -> {
+                val ready = payload as PairingAttempt.Ready
+                pairedDeviceName = DeviceNameResolver.nextAvailableName(ready.outcome.deviceName, names)
+                updateExistingOnMatch = false
+                attempt = ready
+            }
+        }
+        validationError = null
+        return if (p[2] != 0) 2 else 1
     }
 
+    fun selectMode(next: PairingMode) = transition(Event.Select, next) == 2
+
     fun changeHost(value: String) {
-        if (attempt is PairingAttempt.Running) return
-        host = value
-        invalidateMatch()
+        if (transition(Event.Edit) != 0) host = value
     }
 
     fun changePort(value: String) {
-        if (attempt is PairingAttempt.Running) return
-        portText = value.filter(Char::isDigit)
-        invalidateMatch()
-    }
-
-    private fun invalidateMatch() {
-        validationError = null
-        attempt = PairingAttempt.Idle
+        if (transition(Event.Edit) != 0) portText = value.filter(Char::isDigit)
     }
 
     fun start(
@@ -74,23 +94,21 @@ internal class PairingSession(dispatcher: CoroutineDispatcher = Dispatchers.Main
         existingNames: List<String>,
         match: suspend () -> MatchOutcome,
     ) {
-        if (attempt is PairingAttempt.Running) return
-        validationError = null
-        attempt = PairingAttempt.Running(endpoint?.authority)
+        if (transition(Event.Start, payload = PairingAttempt.Running(endpoint?.authority)) == 0) return
         scope.launch(DiagnosticOperationContext(opId)) {
             try {
-                val outcome = match()
-                pairedDeviceName = DeviceNameResolver.nextAvailableName(outcome.deviceName, existingNames)
-                updateExistingOnMatch = false
-                attempt = PairingAttempt.Ready(outcome)
+                transition(Event.Ready, payload = PairingAttempt.Ready(match()), names = existingNames)
             } catch (err: CancellationException) {
-                attempt = PairingAttempt.Idle
+                transition(Event.Cancel)
                 throw err
             } catch (err: Throwable) {
-                attempt = PairingAttempt.Failed(err, opId)
+                transition(Event.Failure, payload = PairingAttempt.Failed(err, opId))
             }
         }
     }
 
-    fun close() = scope.cancel()
+    fun close() {
+        scope.cancel()
+        transition(Event.Close)
+    }
 }

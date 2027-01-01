@@ -10,7 +10,6 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
 
 data class WireResponseFrame(
@@ -111,11 +110,30 @@ object WireFrameCodec {
             )
         }
 
+        streamRange(
+            output, head.fileID, source, start, expectedBytes, buffer, onBytesWritten, checkActive,
+        ) { encodeRequestHead(head) }
+    }
+
+    internal fun streamRange(
+        output: OutputStream,
+        fileId: Long,
+        source: PositionedByteSource,
+        start: Long,
+        expectedBytes: Long,
+        buffer: ByteArray,
+        onBytesWritten: (Int) -> Unit,
+        checkActive: () -> Unit,
+        header: () -> ByteArray,
+    ) {
+        require(buffer.isNotEmpty()) { "Streaming scratch buffer must not be empty" }
+        val end = start + expectedBytes
+
         fun readSource(position: Long, count: Int): Int {
             return try {
                 source.readAt(position, ByteBuffer.wrap(buffer, 0, count))
             } catch (err: StreamLengthException) {
-                throw ProtocolException.UploadLength(head.fileID, err)
+                throw ProtocolException.UploadLength(fileId, err)
             } catch (err: IOException) {
                 throw ProtocolException.IoSource(
                     "Failed reading source at offset $position/$end: ${err.message ?: err::class.java.simpleName}",
@@ -135,22 +153,28 @@ object WireFrameCodec {
                 checkActive()
             }
         }
-        output.write(encodeRequestHead(head))
+        output.write(header())
 
-        var cursor = start
-        while (cursor < end) {
-            checkActive()
-            val toRead = minOf(buffer.size.toLong(), end - cursor).toInt()
-            val bytesRead = readSource(cursor, toRead)
-            if (bytesRead <= 0) {
-                throw ProtocolException.IoSource(
-                    "Unexpected EOF reading source at offset $cursor (expected $end bytes)",
+        val io = object : RangePort {
+            override fun read(position: Long, count: Int): Int {
+                checkActive()
+                val n = readSource(position, count)
+                if (n <= 0) throw ProtocolException.IoSource(
+                    "Unexpected EOF reading source at offset $position (expected $end bytes)",
                 )
+                return n
             }
-            checkActive()
-            output.write(buffer, 0, bytesRead)
-            cursor += bytesRead
-            onBytesWritten(bytesRead)
+
+            override fun write(position: Long, offset: Int, count: Int): Int {
+                checkActive()
+                output.write(buffer, offset, count)
+                return count
+            }
+
+            override fun progress(count: Int) = onBytesWritten(count)
+        }
+        if (!RustProtocol.transfer(io, start, expectedBytes, buffer.size)) {
+            throw ProtocolException.IoSource("Invalid upload range or source read size")
         }
         output.flush()
     }
@@ -244,42 +268,35 @@ object WireFrameCodec {
             )
         }
 
-        var cursor = startPosition
-        var remaining = expectedBytes
-        while (remaining > 0L) {
-            checkActive()
-            val toRead = minOf(buffer.size.toLong(), remaining).toInt()
-            val bytesRead = input.read(buffer, 0, toRead)
-            if (bytesRead < 0) {
-                throw ProtocolException.Framing(
-                    "Unexpected EOF while streaming download (${expectedBytes - remaining}/$expectedBytes bytes)",
+        val io = object : RangePort {
+            override fun read(position: Long, count: Int): Int {
+                checkActive()
+                val n = input.read(buffer, 0, count)
+                if (n < 0) throw ProtocolException.Framing(
+                    "Unexpected EOF while streaming download (${position - startPosition}/$expectedBytes bytes)",
                     EOFException(),
                 )
+                return n
             }
-            if (bytesRead == 0) continue
 
-            val slice = ByteBuffer.wrap(buffer, 0, bytesRead)
-            var writtenTotal = 0
-            while (slice.hasRemaining()) {
+            override fun write(position: Long, offset: Int, count: Int): Int {
                 checkActive()
                 val written = try {
-                    sink.writeAt(cursor + writtenTotal, slice)
+                    sink.writeAt(position, ByteBuffer.wrap(buffer, offset, count))
                 } catch (err: IOException) {
                     throw ProtocolException.IoSource(
-                        "Failed writing download at offset ${cursor + writtenTotal}: ${err.message ?: err::class.java.simpleName}",
+                        "Failed writing download at offset $position: ${err.message ?: err::class.java.simpleName}",
                         err,
                     )
                 }
-                if (written <= 0) {
-                    throw ProtocolException.IoSource(
-                        "Destination sink accepted 0 bytes at offset ${cursor + writtenTotal}",
-                    )
-                }
-                writtenTotal += written
+                if (written <= 0) throw ProtocolException.IoSource("Destination sink accepted 0 bytes at offset $position")
+                return written
             }
-            cursor += writtenTotal
-            remaining -= writtenTotal
-            onBytesWritten(writtenTotal)
+
+            override fun progress(count: Int) = onBytesWritten(count)
+        }
+        if (!RustProtocol.transfer(io, startPosition, expectedBytes, buffer.size)) {
+            throw ProtocolException.Framing("Invalid download range or provider byte count")
         }
         return head
     }
@@ -302,29 +319,18 @@ object WireFrameCodec {
         return buffer
     }
 
-    private fun encodeJsonHeader(jsonText: String): ByteArray {
-        val body = jsonText.toByteArray(StandardCharsets.UTF_8)
-        if (body.isEmpty() || body.size > MAX_HEADER_BYTES) {
-            throw ProtocolException.Framing(
-                "Header length ${body.size} outside valid range 1..$MAX_HEADER_BYTES",
-            )
-        }
-        val frame = ByteArray(LENGTH_PREFIX_BYTES + body.size)
-        ByteBuffer.wrap(frame, 0, LENGTH_PREFIX_BYTES)
-            .order(ByteOrder.LITTLE_ENDIAN)
-            .putInt(body.size)
-        System.arraycopy(body, 0, frame, LENGTH_PREFIX_BYTES, body.size)
-        return frame
+    private fun encodeJsonHeader(jsonText: String): ByteArray =
+        encodeJsonHeader(jsonText.toByteArray(StandardCharsets.UTF_8))
+
+    internal fun encodeJsonHeader(body: ByteArray): ByteArray {
+        return RustProtocol.prefixed(body, MAX_HEADER_BYTES)
+            ?: throw ProtocolException.Framing("Header length ${body.size} outside valid range 1..$MAX_HEADER_BYTES")
     }
 
     private fun readHeaderPayload(input: InputStream): String {
         val lenBytes = readExactBytes(input, LENGTH_PREFIX_BYTES)
-        val headerLength = ByteBuffer.wrap(lenBytes).order(ByteOrder.LITTLE_ENDIAN).int
-        if (headerLength <= 0 || headerLength > MAX_HEADER_BYTES) {
-            throw ProtocolException.Framing(
-                "Invalid incoming header length: $headerLength (max $MAX_HEADER_BYTES)",
-            )
-        }
+        val headerLength = RustProtocol.headerLength(lenBytes, MAX_HEADER_BYTES)
+        if (headerLength <= 0) throw ProtocolException.Framing("Invalid incoming header length (max $MAX_HEADER_BYTES)")
         val bodyBytes = readExactBytes(input, headerLength)
         return String(bodyBytes, StandardCharsets.UTF_8)
     }

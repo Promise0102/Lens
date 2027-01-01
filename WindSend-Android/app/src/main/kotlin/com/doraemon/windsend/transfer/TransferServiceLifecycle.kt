@@ -1,9 +1,11 @@
 package com.doraemon.windsend.transfer
 
+import com.doraemon.windsend.runtime.RustRuntime
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.takeWhile
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
@@ -18,7 +20,10 @@ internal class TransferServiceLifecycle(
     private val publish: (ForegroundSessionId, Collection<ActiveTransferState>) -> Unit,
     private val stop: (ForegroundSessionId, Int) -> Unit,
 ) {
-    private data class Observation(val sessionId: ForegroundSessionId, val startId: Int, val job: Job)
+    private data class Observation(val sessionId: ForegroundSessionId, val job: Job)
+
+    // Owned by the main dispatcher: active, latest start ID, last publish time.
+    private val state = LongArray(3)
 
     private var observation: Observation? = null
 
@@ -28,34 +33,37 @@ internal class TransferServiceLifecycle(
         observation = null
         val initial = registry.transfersFor(sessionId)
         // Android still expects promotion if the transfer finished before onStartCommand.
-        if (!promote(sessionId, initial) || initial.isEmpty()) {
+        val promoted = promote(sessionId, initial)
+        if (RustRuntime.service(state, START, startId, elapsedMs(), promoted, initial.size) == STOP) {
             stop(sessionId, startId)
             return
         }
 
-        var lastPublishedAtMs = elapsedMs()
         var lastPublished = initial
-        val observer = scope.launch {
+        val observer = scope.launch(start = CoroutineStart.LAZY) {
             registry.serviceChanges
                 .map { registry.transfersFor(sessionId) }
-                .takeWhile { it.isNotEmpty() }
-                .collect { current ->
-                    val now = elapsedMs()
-                    val progressDue = now - lastPublishedAtMs >= MIN_UPDATE_INTERVAL_MS
-                    if (progressDue || notificationContextChanged(lastPublished, current)) {
-                        publish(sessionId, current)
-                        lastPublishedAtMs = now
-                        lastPublished = current
+                .first { current ->
+                    val changed = notificationContextChanged(lastPublished, current)
+                    when (RustRuntime.service(state, UPDATE, startId, elapsedMs(), changed, current.size)) {
+                        STOP -> return@first true
+                        PUBLISH -> {
+                            publish(sessionId, current)
+                            lastPublished = current
+                        }
                     }
+                    false
                 }
             observation = null
             stop(sessionId, startId)
         }
-        observation = Observation(sessionId, startId, observer)
+        observation = Observation(sessionId, observer)
+        observer.start()
     }
 
     fun timeout(startId: Int): ForegroundSessionId? {
-        val current = observation?.takeIf { it.startId == startId } ?: return null
+        val current = observation ?: return null
+        if (RustRuntime.service(state, TIMEOUT, startId, 0L, false, 0) != CANCEL) return null
         observation = null
         current.job.cancel()
         registry.cancelSessionOnTimeout(current.sessionId)
@@ -82,6 +90,11 @@ internal class TransferServiceLifecycle(
     }
 
     private companion object {
-        const val MIN_UPDATE_INTERVAL_MS = 350L
+        const val START = 0
+        const val UPDATE = 1
+        const val TIMEOUT = 2
+        const val STOP = 2
+        const val PUBLISH = 3
+        const val CANCEL = 4
     }
 }

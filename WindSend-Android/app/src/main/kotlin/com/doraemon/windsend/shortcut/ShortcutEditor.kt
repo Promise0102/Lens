@@ -1,5 +1,12 @@
 package com.doraemon.windsend.shortcut
 
+import com.doraemon.windsend.ui.rust.RustUi
+import com.doraemon.windsend.ui.rust.bit
+import com.doraemon.windsend.ui.rust.RustActions
+import com.doraemon.windsend.ui.rust.UiAction
+import com.doraemon.windsend.ui.rust.RustBox
+import com.doraemon.windsend.ui.rust.RustColumn
+import com.doraemon.windsend.ui.rust.RustRow
 import android.content.ActivityNotFoundException
 import android.graphics.Bitmap
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -7,17 +14,11 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
+import com.doraemon.windsend.ui.rust.RustRing
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.doraemon.windsend.ui.rust.RustText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -103,77 +104,66 @@ internal fun ShortcutEditor(
     )
     val message = if (missing) R.string.shortcut_image_failed else feedback
     if (message != null) {
-        Text(
+        RustText(
             stringResource(message),
             color = if (message == R.string.shortcut_saved) MaterialTheme.colorScheme.primary
             else MaterialTheme.colorScheme.error,
             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
         )
     }
-    Row(
-        Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        TextButton(
-            onClick = {
-                name = ""
-                rgb = defaults.background.rgbHex()
-                iconKey = defaults.artwork.key
-                showHex = false
-                feedback = null
-            },
-            enabled = !busy && (!validColor || style != defaults || name.isNotEmpty() || showHex),
-        ) {
-            Text(stringResource(R.string.shortcut_reset))
-        }
-        Button(
-            onClick = {
-                scope.launch {
-                    setBusy(true)
-                    try {
-                        feedback = when (shortcuts.publish(shortcut, deviceName, style)) {
-                            PublishResult.REQUESTED -> null
-                            PublishResult.UPDATED -> R.string.shortcut_saved
-                            PublishResult.REJECTED -> if (pinned == null) R.string.shortcut_pin_failed
-                            else R.string.shortcut_save_failed
-                        }
-                        onPublished()
-                    } finally {
-                        setBusy(false)
-                    }
-                }
-            },
-            enabled = !busy && validColor && bitmap != null && style != pinned,
-            modifier = Modifier.weight(1f),
-        ) {
-            val action = when (pinned) {
-                null -> R.string.shortcut_add
-                style -> R.string.shortcut_pinned
-                else -> R.string.shortcut_save
-            }
-            Text(stringResource(action))
-        }
+    val controls = RustUi.page(30, intArrayOf(
+        busy.bit(), validColor.bit(), (bitmap != null).bit(), (pinned != null).bit(),
+        (style == pinned).bit(), (style != defaults).bit(), name.isNotEmpty().bit(), showHex.bit(),
+    ))
+    val action = when (controls[2]) {
+        0 -> R.string.shortcut_add
+        1 -> R.string.shortcut_pinned
+        else -> R.string.shortcut_save
     }
+    RustActions(listOf(
+        UiAction("outline", stringResource(R.string.shortcut_reset), enabled = controls[0] != 0) {
+            name = ""
+            rgb = defaults.background.rgbHex()
+            iconKey = defaults.artwork.key
+            showHex = false
+            feedback = null
+        },
+        UiAction("filled", stringResource(action), enabled = controls[1] != 0) {
+            scope.launch {
+                setBusy(true)
+                try {
+                    feedback = when (shortcuts.publish(shortcut, deviceName, style)) {
+                        PublishResult.REQUESTED -> null
+                        PublishResult.UPDATED -> R.string.shortcut_saved
+                        PublishResult.REJECTED -> if (pinned == null) R.string.shortcut_pin_failed
+                        else R.string.shortcut_save_failed
+                    }
+                    onPublished()
+                } finally {
+                    setBusy(false)
+                }
+            }
+        },
+    ))
 }
 
 @Composable
 private fun ShortcutPreview(bitmap: Bitmap?, label: String, direction: TransferDirection, missing: Boolean) {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-        Box(Modifier.size(64.dp).clip(CircleShape), contentAlignment = Alignment.Center) {
+    RustRow(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        RustBox(Modifier.size(64.dp).clip(CircleShape), contentAlignment = Alignment.Center) {
             if (bitmap != null) {
                 Image(
                     bitmap.asImageBitmap(),
                     contentDescription = null,
                     modifier = Modifier.size(64.dp).graphicsLayer(scaleX = PREVIEW_ZOOM, scaleY = PREVIEW_ZOOM),
                 )
-            } else if (!missing) CircularProgressIndicator()
+            } else if (!missing) RustRing()
         }
-        Column {
-            Text(label, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        RustColumn {
+            RustText(label, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             val hint = if (direction == TransferDirection.UPLOAD) R.string.shortcut_upload_hint
             else R.string.shortcut_download_hint
-            Text(stringResource(hint), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            RustText(stringResource(hint), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

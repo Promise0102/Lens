@@ -49,17 +49,6 @@ bool Above(HWND window, HWND other) {
         if (below == other) return true;
     return false;
 }
-bool AtMonitorEdge(const RECT& bar, const RECT& monitor) {
-    if (IsRectEmpty(&bar) || bar.left < monitor.left || bar.top < monitor.top ||
-        bar.right > monitor.right || bar.bottom > monitor.bottom) return false;
-    const LONG width = bar.right - bar.left, height = bar.bottom - bar.top;
-    const LONG screenWidth = monitor.right - monitor.left, screenHeight = monitor.bottom - monitor.top;
-    const bool horizontal = width >= screenWidth / 2 && height < screenHeight / 2 &&
-        (bar.top == monitor.top || bar.bottom == monitor.bottom);
-    const bool vertical = height >= screenHeight / 2 && width < screenWidth / 2 &&
-        (bar.left == monitor.left || bar.right == monitor.right);
-    return horizontal || vertical;
-}
 bool Tray(HWND window, DWORD shell) {
     return shell && Process(window) == shell && GetAncestor(window, GA_ROOT) == window &&
         (Class(window, L"Shell_TrayWnd") || Class(window, L"Shell_SecondaryTrayWnd"));
@@ -110,14 +99,14 @@ Candidate Read(HWND window, HWND desktop, DWORD shell) {
     const HMONITOR screen = MonitorFromWindow(window, MONITOR_DEFAULTTONULL);
     if (screen && GetMonitorInfoW(screen, &monitor) && GetWindowRect(window, &bar) &&
         GetWindowRect(desktop, &host)) {
-        c.exposedMonitorEdge = AtMonitorEdge(bar, monitor.rcMonitor) && Covers(host, bar);
+        c.exposedMonitorEdge = ExposedMonitorEdge(bar, monitor.rcMonitor) && Covers(host, bar);
         c.fullScreenAboveDesktop = FullScreenAbove(desktop, monitor.rcMonitor);
     }
     return c;
 }
 }  // namespace
 bool ExposedMonitorEdge(const RECT& taskbar, const RECT& monitor) {
-    return AtMonitorEdge(taskbar, monitor);
+    return lens_tray_monitor_edge(&taskbar,&monitor);
 }
 HWND CurrentDesktop() {
     const HWND foreground = GetForegroundWindow();
@@ -138,9 +127,7 @@ int Recovery::Tick(HWND settledDesktop, bool suppressed) {
     for (auto it = pending_.begin(); it != pending_.end();) {
         const bool current = it->desktop == settledDesktop && it->shell == shell && Tray(it->window, shell);
         const auto actual = current ? Read(it->window, settledDesktop, shell) : Candidate{};
-        const bool complete = current && actual.visible && actual.opaque && !actual.iconic && !actual.cloaked &&
-            actual.topmost && actual.exposedMonitorEdge && !actual.fullScreenAboveDesktop &&
-            Above(it->window, settledDesktop);
+        const bool complete=current&&lens_tray_verified(&actual,actual.topmost&&Above(it->window,settledDesktop));
         if (complete) {
             ++verified;
             diag::Log("taskbar-desktop", "verified-tray-above-desktop tick=" + std::to_string(GetTickCount64()));

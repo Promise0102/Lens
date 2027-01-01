@@ -3,6 +3,7 @@ package com.doraemon.windsend.protocol.transfer
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.OperationTrace
 import com.doraemon.windsend.protocol.ProtocolException
+import com.doraemon.windsend.protocol.RustProtocol
 import com.doraemon.windsend.protocol.client.ClientTimeouts
 import com.doraemon.windsend.protocol.client.WindSendSession
 import kotlinx.coroutines.CancellationException
@@ -84,18 +85,35 @@ class SessionPool(
     private val idle = ArrayDeque<AvailableSession>()
     private val waiters = ArrayDeque<CompletableDeferred<Unit>>()
 
-    private var closed: Boolean = false
-    private var resolvedMode: ConnectionMode? = null
-    private var effectiveMaxRelayConnections: Int = maxRelayConnections
+    // ABI order matches pool.rs. Every transition and the corresponding object
+    // queue change are serialized together, with no lock held during a dial.
+    private enum class Event {
+        ACQUIRE, PROBED, CONNECTED, EXPANDED, PROBE_FAILED, CONNECT_FAILED,
+        EXPAND_CHECK, EXPAND_BUSY, EXPAND_AFTER_DELAY, EXPAND_FAILED, RELEASE, CANCEL_WAIT, CLOSE,
+    }
+    private enum class Action {
+        NONE, CLOSED, EVICT, TAKE, PROBE, FOLLOW, DIRECT, RELAY, WAIT, EXPAND, ACCEPT, WAKE,
+        WAKE_TWO, FAIL_ALL, RAISE, RETRY, LIMIT, RETURN, CLOSE, DRAIN, DISCARD,
+    }
+    private val state = LongArray(10).apply {
+        this[0] = maxDirectConnections.toLong()
+        this[1] = maxRelayConnections.toLong()
+    }
     private var probeDeferred: CompletableDeferred<ConnectionMode?>? = null
-
-    // In-flight dials reserve capacity but cannot serve a range or justify recovery.
     private var expansion: Job? = null
-    private var requiredOpens = 0
     private val connected = mutableSetOf<WindSendSession>()
-    private var peakConnections: Int = 0
-    private var totalCreated: Int = 0
-    private var reusedCount: Int = 0
+
+    private fun step(event: Event, arg: Int = 0): Action {
+        val healthy = when (event) {
+            Event.ACQUIRE -> if (state[2] == 2L && arg == 0 && connected.any { !it.isClosed }) 1 else 0
+            Event.EXPAND_CHECK, Event.EXPAND_BUSY, Event.EXPAND_AFTER_DELAY, Event.EXPAND_FAILED ->
+                connected.count { !it.isClosed }
+            else -> 0
+        }
+        return Action.entries[RustProtocol.pool(state, event.ordinal, arg, connected.size, healthy, waiters.size)]
+    }
+
+    private val OpenedSession.modeCode get() = if (mode == ConnectionMode.DIRECT) 1 else 2
 
     suspend fun acquire(
         preference: ConnectionPreference = ConnectionPreference.AUTO,
@@ -111,7 +129,7 @@ class SessionPool(
                 }
 
                 is AcquireAction.LeadProbe -> {
-                    return executeLeadProbe(preference, action.deferred)
+                    return executeRequiredOpen(preference, action.deferred)
                 }
 
                 is AcquireAction.OpenRequired -> return executeRequiredOpen(action.preference)
@@ -122,7 +140,10 @@ class SessionPool(
                     } catch (err: CancellationException) {
                         withContext(NonCancellable) {
                             mutex.withLock {
-                                if (!waiters.remove(action.waiter)) wakeOneWaiterLocked()
+                                val removed = waiters.remove(action.waiter)
+                                if (step(Event.CANCEL_WAIT, if (removed) 1 else 0) == Action.WAKE) {
+                                    wakeOneWaiterLocked()
+                                }
                             }
                         }
                         throw err
@@ -132,43 +153,52 @@ class SessionPool(
         }
     }
 
-    suspend fun release(opened: OpenedSession) {
-        val shouldClose = withContext(NonCancellable) {
-            mutex.withLock {
-                if (closed || opened.session.isClosed) {
-                    connected.remove(opened.session)
-                    wakeOneWaiterLocked()
-                    true
-                } else {
-                    idle.addLast(AvailableSession.Returned(opened))
-                    wakeOneWaiterLocked()
-                    false
-                }
-            }
-        }
-        if (shouldClose) {
-            closeSessionSafely(opened, gracefulEnd = true)
+    suspend fun release(opened: OpenedSession) = finish(opened, successful = true)
+
+    suspend fun discard(opened: OpenedSession) = finish(opened, successful = false)
+
+    internal suspend fun <T> exchange(preference: ConnectionPreference, io: suspend (OpenedSession) -> T): T {
+        val opened = acquire(preference)
+        var successful = false
+        try {
+            return io(opened).also { successful = true }
+        } finally {
+            finish(opened, successful)
         }
     }
 
-    suspend fun discard(opened: OpenedSession) {
+    private suspend fun finish(opened: OpenedSession, successful: Boolean) {
         withContext(NonCancellable) {
-            mutex.withLock {
-                connected.remove(opened.session)
+            val action = mutex.withLock {
+                val status = when {
+                    !successful -> 2
+                    opened.session.isClosed -> 1
+                    else -> 0
+                }
+                val next = step(Event.RELEASE, status)
+                if (next == Action.RETURN) {
+                    idle.addLast(AvailableSession.Returned(opened))
+                } else {
+                    connected.remove(opened.session)
+                }
                 wakeOneWaiterLocked()
+                next
             }
-            // Broken/desynchronized sessions must close immediately without writing endConnection
-            // into a potentially corrupted or wedged relay stream.
-            closeSessionSafely(opened, gracefulEnd = false)
+            // Never write endConnection into a failed or desynchronized relay.
+            if (action != Action.RETURN) closeSessionSafely(opened, gracefulEnd = action == Action.CLOSE)
         }
     }
 
     suspend fun stats(): SessionPoolStats = mutex.withLock {
         SessionPoolStats(
-            mode = resolvedMode,
-            peakConnections = peakConnections,
-            totalCreated = totalCreated,
-            reusedCount = reusedCount,
+            mode = when (state[2]) {
+                1L -> ConnectionMode.DIRECT
+                2L -> ConnectionMode.RELAY
+                else -> null
+            },
+            peakConnections = state[7].toInt(),
+            totalCreated = state[8].toInt(),
+            reusedCount = state[9].toInt(),
             activeConnections = connected.size - idle.size,
         )
     }
@@ -179,10 +209,9 @@ class SessionPool(
         withContext(NonCancellable) {
             mutex.withLock {
                 pending = expansion
-                if (closed) {
+                if (step(Event.CLOSE) != Action.DRAIN) {
                     toClose = emptyList()
                 } else {
-                    closed = true
                     toClose = idle.map { it.opened }
                     idle.clear()
                     toClose.forEach { connected.remove(it.session) }
@@ -206,60 +235,38 @@ class SessionPool(
         }
     }
 
-    private suspend fun selectAcquireAction(): AcquireAction {
-        return mutex.withLock {
-            if (closed) {
-                throw CancellationException("SessionPool is closed")
+    private suspend fun selectAcquireAction(): AcquireAction = mutex.withLock {
+        while (true) {
+            val candidate = idle.lastOrNull()
+            val availability = when {
+                candidate == null -> 0
+                candidate.opened.session.isClosed -> 3
+                candidate is AvailableSession.Returned -> 2
+                else -> 1
             }
-            while (idle.isNotEmpty()) {
-                val candidate = idle.removeLast()
-                if (!candidate.opened.session.isClosed) {
-                    if (candidate is AvailableSession.Returned) reusedCount++
-                    return@withLock candidate
+            when (val action = step(Event.ACQUIRE, availability)) {
+                Action.CLOSED -> throw CancellationException("SessionPool is closed")
+                Action.EVICT -> connected.remove(idle.removeLast().opened.session)
+                Action.TAKE -> return@withLock idle.removeLast()
+                Action.FOLLOW -> return@withLock AcquireAction.WaitProbe(checkNotNull(probeDeferred))
+                Action.PROBE -> {
+                    val probe = CompletableDeferred<ConnectionMode?>()
+                    probeDeferred = probe
+                    return@withLock AcquireAction.LeadProbe(probe)
                 }
-                connected.remove(candidate.opened.session)
-            }
-
-            when (resolvedMode) {
-                null -> {
-                    val existingProbe = probeDeferred
-                    if (existingProbe != null) {
-                        AcquireAction.WaitProbe(existingProbe)
-                    } else {
-                        val created = CompletableDeferred<ConnectionMode?>()
-                        probeDeferred = created
-                        AcquireAction.LeadProbe(created)
-                    }
+                Action.DIRECT -> return@withLock AcquireAction.OpenRequired(ConnectionPreference.ONLY_DIRECT)
+                Action.RELAY -> return@withLock AcquireAction.OpenRequired(ConnectionPreference.ONLY_RELAY)
+                Action.WAIT -> return@withLock waitForCapacityLocked()
+                Action.EXPAND -> {
+                    val waiter = waitForCapacityLocked()
+                    expansion = scope.launch { expandRelay() }
+                    return@withLock waiter
                 }
-
-                ConnectionMode.DIRECT -> {
-                    if (connected.size + requiredOpens < maxDirectConnections) {
-                        requiredOpens++
-                        AcquireAction.OpenRequired(ConnectionPreference.ONLY_DIRECT)
-                    } else {
-                        waitForCapacityLocked()
-                    }
-                }
-
-                ConnectionMode.RELAY -> {
-                    when {
-                        requiredOpens > 0 || expansion != null || connected.size >= effectiveMaxRelayConnections ->
-                            waitForCapacityLocked()
-                        connected.none { !it.isClosed } -> {
-                            requiredOpens++
-                            AcquireAction.OpenRequired(ConnectionPreference.ONLY_RELAY)
-                        }
-                        else -> {
-                            // The transfer owns the dial. Even the worker that triggered it may take
-                            // an earlier return, including when there are only two ranges in total.
-                            val action = waitForCapacityLocked()
-                            expansion = scope.launch { expandRelay() }
-                            action
-                        }
-                    }
-                }
+                else -> error("Invalid pool action $action")
             }
         }
+        @Suppress("UNREACHABLE_CODE")
+        error("Unreachable")
     }
 
     private fun waitForCapacityLocked(): AcquireAction.WaitCapacity {
@@ -268,70 +275,22 @@ class SessionPool(
         return AcquireAction.WaitCapacity(waiter)
     }
 
-    private fun registerLocked(opened: OpenedSession) {
-        connected.add(opened.session)
-        peakConnections = maxOf(peakConnections, connected.size)
-        totalCreated++
-    }
-
-    private suspend fun executeLeadProbe(
+    private suspend fun executeRequiredOpen(
         preference: ConnectionPreference,
-        deferred: CompletableDeferred<ConnectionMode?>,
+        probe: CompletableDeferred<ConnectionMode?>? = null,
     ): OpenedSession {
         val opened = try {
             connector.open(SessionRequest.Required(preference))
         } catch (err: Throwable) {
             withContext(NonCancellable) {
                 mutex.withLock {
-                    if (probeDeferred === deferred) {
+                    val event = if (probe != null) Event.PROBE_FAILED else Event.CONNECT_FAILED
+                    val action = step(event, if (err is CancellationException) 1 else 0)
+                    if (probe != null) {
                         probeDeferred = null
-                    }
-                    if (!deferred.isCompleted) {
-                        if (err is CancellationException) {
-                            // Wake waiting followers so a surviving worker takes over the probe
-                            // instead of being killed by the leader's cancellation.
-                            deferred.complete(null)
-                        } else {
-                            deferred.completeExceptionally(err)
-                        }
-                    }
-                    wakeOneWaiterLocked()
-                }
-            }
-            throw err
-        }
-        val accepted = withContext(NonCancellable) {
-            mutex.withLock {
-                if (probeDeferred === deferred) {
-                    probeDeferred = null
-                }
-                if (closed) {
-                    deferred.cancel(CancellationException("SessionPool closed during probe"))
-                    wakeOneWaiterLocked()
-                    false
-                } else {
-                    resolvedMode = opened.mode
-                    registerLocked(opened)
-                    deferred.complete(opened.mode)
-                    true
-                }
-            }
-        }
-        if (!accepted) {
-            closeSessionSafely(opened, gracefulEnd = true)
-            throw CancellationException("SessionPool closed during probe")
-        }
-        return opened
-    }
-
-    private suspend fun executeRequiredOpen(preference: ConnectionPreference): OpenedSession {
-        val opened = try {
-            connector.open(SessionRequest.Required(preference))
-        } catch (err: Throwable) {
-            withContext(NonCancellable) {
-                mutex.withLock {
-                    requiredOpens--
-                    if (preference == ConnectionPreference.ONLY_RELAY && err !is CancellationException) {
+                        if (action == Action.WAKE) probe.complete(null) else probe.completeExceptionally(err)
+                        wakeOneWaiterLocked()
+                    } else if (action == Action.FAIL_ALL) {
                         failWaitersLocked(err)
                     } else {
                         wakeOneWaiterLocked()
@@ -342,20 +301,25 @@ class SessionPool(
         }
         val accepted = withContext(NonCancellable) {
             mutex.withLock {
-                requiredOpens--
-                if (closed) {
+                val event = if (probe != null) Event.PROBED else Event.CONNECTED
+                val action = step(event, opened.modeCode)
+                if (probe != null) probeDeferred = null
+                if (action == Action.CLOSE) {
+                    probe?.cancel(CancellationException("SessionPool closed during probe"))
                     wakeOneWaiterLocked()
                     false
                 } else {
-                    registerLocked(opened)
-                    if (opened.mode == ConnectionMode.RELAY) wakeOneWaiterLocked()
+                    connected.add(opened.session)
+                    probe?.complete(opened.mode)
+                    if (action == Action.WAKE) wakeOneWaiterLocked()
                     true
                 }
             }
         }
         if (!accepted) {
             closeSessionSafely(opened, gracefulEnd = true)
-            throw CancellationException("SessionPool closed during required connect")
+            val phase = if (probe != null) "probe" else "required connect"
+            throw CancellationException("SessionPool closed during $phase")
         }
         return opened
     }
@@ -368,7 +332,7 @@ class SessionPool(
             } catch (busy: ProtocolException.RelayDeviceBusy) {
                 // The desktop replenishes its single idle bridge after each handoff. Give it one
                 // opportunity to catch up, without taking a range away from a returning session.
-                if (mutex.withLock { closed || connected.none { !it.isClosed } }) throw busy
+                if (mutex.withLock { step(Event.EXPAND_BUSY) != Action.RETRY }) throw busy
                 delay(BRIDGE_REPLENISH_DELAY_MS)
                 if (!expansionNeeded(busy)) return
                 trace?.milestone(
@@ -386,11 +350,12 @@ class SessionPool(
         withContext(NonCancellable) {
             val accepted = mutex.withLock {
                 expansion = null
-                if (closed) return@withLock false
-                registerLocked(opened)
+                val action = step(Event.EXPANDED, opened.modeCode)
+                if (action == Action.CLOSE) return@withLock false
+                connected.add(opened.session)
                 idle.addLast(AvailableSession.Fresh(opened))
                 wakeOneWaiterLocked()
-                if (connected.size < effectiveMaxRelayConnections) wakeOneWaiterLocked()
+                if (action == Action.WAKE_TWO) wakeOneWaiterLocked()
                 true
             }
             if (!accepted) closeSessionSafely(opened, gracefulEnd = false)
@@ -399,29 +364,33 @@ class SessionPool(
 
     private suspend fun expansionNeeded(busy: ProtocolException.RelayDeviceBusy? = null): Boolean =
         mutex.withLock {
-            val healthy = connected.any { !it.isClosed }
-            if (!closed && !healthy && busy != null) throw busy
-            if (!closed && healthy && waiters.isNotEmpty()) return@withLock true
-            expansion = null
-            wakeOneWaiterLocked()
-            false
+            val event = if (busy == null) Event.EXPAND_CHECK else Event.EXPAND_AFTER_DELAY
+            when (step(event)) {
+                Action.RAISE -> throw checkNotNull(busy)
+                Action.EXPAND -> true
+                else -> {
+                    expansion = null
+                    wakeOneWaiterLocked()
+                    false
+                }
+            }
         }
 
     private suspend fun finishFailedExpansion(err: Throwable) = withContext(NonCancellable) {
         val limit = mutex.withLock {
             expansion = null
-            if (closed) return@withLock null
-            val healthy = connected.count { !it.isClosed }
-            if (healthy > 0 && (err is ProtocolException.RelayDeviceBusy || err is ProtocolException.Timeout)) {
-                effectiveMaxRelayConnections = healthy
-                wakeOneWaiterLocked()
-                healthy
-            } else {
-                // A return may already have woken the last waiter. The transfer still owns
-                // a terminal failure that cannot be delivered to any pending acquire().
-                if (waiters.isEmpty()) throw err
-                failWaitersLocked(err)
-                null
+            val soft = err is ProtocolException.RelayDeviceBusy || err is ProtocolException.Timeout
+            when (step(Event.EXPAND_FAILED, if (soft) 1 else 0)) {
+                Action.LIMIT -> {
+                    wakeOneWaiterLocked()
+                    state[1].toInt()
+                }
+                Action.FAIL_ALL -> {
+                    failWaitersLocked(err)
+                    null
+                }
+                Action.RAISE -> throw err
+                else -> null
             }
         }
         if (limit != null && err is ProtocolException) {

@@ -6,53 +6,43 @@
 #include <vector>
 
 namespace lume::platform::windows {
+extern "C" bool lens_dock_occupied(RECT,RECT,dock::Edge) noexcept;
+extern "C" bool lens_dock_edge(POINT,RECT,RECT,dock::Edge) noexcept;
+struct DockArea { RECT bounds,work; };
+struct DockDisplays {
+    const void* context;
+    std::size_t count;
+    DockArea (*get)(const void*,std::size_t) noexcept;
+    explicit DockDisplays(const std::vector<DisplayMonitor>& screens) noexcept:
+        context(&screens),count(screens.size()),get([](const void* data,std::size_t i) noexcept {
+            const auto& m=(*static_cast<const std::vector<DisplayMonitor>*>(data))[i];
+            return DockArea{m.bounds,m.work};
+        }) {}
+};
+extern "C" std::size_t lens_dock_edge_entry(const DockDisplays*,POINT,dock::Edge,bool,bool,bool*) noexcept;
 class DockSummonEdge {
 public:
     // A reserved strip (usually the Windows taskbar) keeps its whole hit
     // area. On that side the trigger is a narrow band in the work area.
     static bool Occupied(const DisplayMonitor& screen, dock::Edge edge) {
-        if (IsRectEmpty(&screen.work)) return false;
-        switch (edge) {
-        case dock::Edge::Bottom: return screen.work.bottom < screen.bounds.bottom;
-        case dock::Edge::Top: return screen.work.top > screen.bounds.top;
-        case dock::Edge::Left: return screen.work.left > screen.bounds.left;
-        case dock::Edge::Right: return screen.work.right < screen.bounds.right;
-        }
-        return false;
+        return lens_dock_occupied(screen.bounds,screen.work,edge);
     }
-
     static bool AtEdge(POINT point, const DisplayMonitor& screen, dock::Edge edge) {
-        const bool occupied = Occupied(screen, edge);
-        const auto& bounds = occupied ? screen.work : screen.bounds;
-        const LONG depth = occupied ? 4 : 1;
-        if (!PtInRect(&screen.bounds, point) || !PtInRect(&bounds, point)) return false;
-        switch (edge) {
-        case dock::Edge::Bottom: return bounds.bottom - point.y <= depth;
-        case dock::Edge::Top: return point.y - bounds.top < depth;
-        case dock::Edge::Left: return point.x - bounds.left < depth;
-        case dock::Edge::Right: return bounds.right - point.x <= depth;
-        }
-        return false;
+        return lens_dock_edge(point,screen.bounds,screen.work,edge);
     }
 
     void Reset(std::optional<POINT> point, const std::vector<DisplayMonitor>& screens, dock::Edge edge) {
-        touching_ = !point || Target(*point, screens, edge).has_value();
+        const DockDisplays displays(screens);
+        lens_dock_edge_entry(&displays,point.value_or(POINT{}),edge,true,point.has_value(),&touching_);
     }
 
     std::optional<std::size_t> Move(POINT point, const std::vector<DisplayMonitor>& screens, dock::Edge edge) {
-        const auto target = Target(point, screens, edge);
-        const bool entered = target.has_value() && !touching_;
-        touching_ = target.has_value();
-        return entered ? target : std::nullopt;
+        const DockDisplays displays(screens);
+        const auto i=lens_dock_edge_entry(&displays,point,edge,false,true,&touching_);
+        return i<screens.size()?std::optional<std::size_t>{i}:std::nullopt;
     }
 
 private:
-    static std::optional<std::size_t> Target(POINT point, const std::vector<DisplayMonitor>& screens, dock::Edge edge) {
-        for (std::size_t slot = 0; slot < screens.size(); ++slot)
-            if (AtEdge(point, screens[slot], edge)) return slot;
-        return std::nullopt;
-    }
-
     bool touching_ = true;
 };
 }  // namespace lume::platform::windows

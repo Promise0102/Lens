@@ -2,10 +2,10 @@ package com.doraemon.windsend.backup
 
 import com.doraemon.windsend.protocol.ProtocolException
 import com.doraemon.windsend.protocol.crypto.AesGcmCipher
-import com.doraemon.windsend.protocol.device.DeviceEndpoint
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.protocol.tls.CertificateInspector
 import com.doraemon.windsend.runtime.PortableSettings
+import com.doraemon.windsend.runtime.RustRuntime
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.encodeToString
@@ -16,7 +16,6 @@ import java.io.InputStream
 import java.nio.charset.CharacterCodingException
 import java.security.SecureRandom
 import java.util.Base64
-import java.util.UUID
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
 
@@ -28,21 +27,34 @@ internal data class BackupContents(
     val settings: PortableSettings?,
 ) {
     fun validate() {
-        checkField(createdAtMillis > 0 && source.isNotBlank() && appVersion.isNotBlank(), "metadata")
-        checkField(devices.isNotEmpty() || settings != null, "empty_archive")
-        if (devices.size > MAX_DEVICES) throw BackupTooLarge()
-        val names = HashSet<String>()
-        val ids = HashSet<String>()
-        val threads = DeviceProfile.MIN_TRANSFER_THREADS..DeviceProfile.MAX_TRANSFER_THREADS
-        for (device in devices) {
-            val validId = runCatching { UUID.fromString(device.id).toString() == device.id }.getOrDefault(false)
-            checkField(validId && ids.add(device.id), "device.id")
-            checkField(device.name.isNotBlank() && device.name == device.name.trim() && names.add(device.name), "device.name")
-            checkField(device.port in DeviceEndpoint.MIN_PORT..DeviceEndpoint.MAX_PORT, "device.port")
-            checkField(device.ip.isBlank() || device.hasDirectEndpoint, "device.ip")
-            checkField(device.relayServerAddress.isBlank() || device.relayEndpointOrNull != null, "device.relay_address")
-            checkField(device.hasDirectEndpoint || device.canUseRelay, "device.endpoint")
-            checkField(device.uploadThreads in threads && device.downloadThreads in threads, "device.threads")
+        // Pass only identity and endpoint validity. Pairing keys, certificate
+        // parsing and archive decryption stay in the existing security providers.
+        // The 513th device is enough to reject an oversized archive.
+        val checked = if (devices.size > 512) devices.subList(0, 513) else devices
+        val fields = Array(2 + checked.size * 2) { "" }
+        val meta = IntArray(checked.size * 8)
+        fields[0] = source
+        fields[1] = appVersion
+        checked.forEachIndexed { i, device ->
+            fields[2 + 2 * i] = device.id
+            fields[3 + 2 * i] = device.name
+            val base = i * 8
+            meta[base] = device.port
+            meta[base + 1] = if (device.ip.isNotBlank()) 1 else 0
+            meta[base + 2] = if (device.hasDirectEndpoint) 1 else 0
+            meta[base + 3] = if (device.relayServerAddress.isNotBlank()) 1 else 0
+            meta[base + 4] = if (device.relayEndpointOrNull != null) 1 else 0
+            meta[base + 5] = if (device.canUseRelay) 1 else 0
+            meta[base + 6] = device.uploadThreads
+            meta[base + 7] = device.downloadThreads
+        }
+        when (val reason = RustRuntime.backupCheck(fields, meta, createdAtMillis, settings != null)) {
+            "" -> Unit
+            "too_large" -> throw BackupTooLarge()
+            else -> throw InvalidBackup(reason)
+        }
+        devices.forEachIndexed { i, device ->
+            if (meta[i] != 0) throw InvalidBackup(DEVICE_ERRORS[meta[i]])
             if (runCatching { AesGcmCipher.fromHex(device.secretKeyHex) }.isFailure) {
                 throw InvalidBackup("device.secret_key")
             }
@@ -54,7 +66,10 @@ internal data class BackupContents(
     }
 
     companion object {
-        private const val MAX_DEVICES = 512
+        private val DEVICE_ERRORS = arrayOf(
+            "", "device.id", "device.name", "device.port", "device.ip",
+            "device.relay_address", "device.endpoint", "device.threads",
+        )
     }
 }
 

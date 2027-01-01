@@ -1,9 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {catalog,search} from '../pages.js';
+import {card,catalog,search} from '../pages.js';
 import {initialState} from '../state.js';
 import {modules} from '../catalog.js';
 import {setLanguage} from '../localization.js';
+
+test('minimal module descriptors use the registered commands and busy states',()=>{
+  for(const {id,title,toggle,action,pending} of modules){
+    if(!toggle || id==='bongoCat') continue;
+    const minimal = {id,title,toggle};
+    const state=initialState();
+    for(const status of ['saving','loading','unavailable','idle']){
+      const html=card(minimal,{...state,[id+'Status']:status});
+      const button=html.match(/<button [^>]*role="switch"[^>]*>/)?.[0];
+      assert.ok(button?.includes('data-action="'+action+'"'),id);
+      assert.equal(button.includes(' disabled'),pending.includes(status),id+' '+status);
+    }
+  }
+});
 
 test('the desktop grid exposes every visible module once, including Clipboard and the pet',()=>{
   const state=initialState();

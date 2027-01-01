@@ -8,11 +8,10 @@ import com.doraemon.windsend.diagnostics.OperationTrace
 import com.doraemon.windsend.diagnostics.currentDiagnosticOpId
 import com.doraemon.windsend.protocol.MatchResponseBody
 import com.doraemon.windsend.protocol.ProtocolException
-import com.doraemon.windsend.protocol.RouteAction
-import com.doraemon.windsend.protocol.RouteRequestHead
 import com.doraemon.windsend.protocol.SetRelayServerRequest
 import com.doraemon.windsend.protocol.WireFrameCodec
 import com.doraemon.windsend.protocol.crypto.AesGcmCipher
+import com.doraemon.windsend.protocol.crypto.AuthHeader
 import com.doraemon.windsend.protocol.device.DeviceEndpoint
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.protocol.device.DeviceRuntimeRegistry
@@ -111,15 +110,10 @@ class WindSendClient(
                 )
 
                 val response = try {
-                    val request = RouteRequestHead(
-                        action = RouteAction.MATCH,
-                        deviceName = localDeviceName,
-                        timeIp = MATCH_PLACEHOLDER_TIME_IP,
-                        aad = "",
-                    )
+                    val request = Rpc.PAIR.prepare(localDeviceName, AuthHeader("", ""))
                     runCancellableBlockingIo(connection, timeoutMs, ioDispatcher) {
-                        WireFrameCodec.writeRequestFrame(connection.output, request)
-                        WireFrameCodec.readResponseFrame(connection.input, WireFrameCodec.MAX_CONTROL_BODY_BYTES)
+                        request.writeTo(connection.output)
+                        WireFrameCodec.readResponseFrame(connection.input, request.maxBody)
                     }
                 } finally {
                     // SSLSocket.close() writes TLS close_notify; keep it strictly off the caller's
@@ -129,19 +123,7 @@ class WindSendClient(
                     }
                 }
 
-                if (response.head.isUnauthorized) {
-                    throw ProtocolException.PairingRejected(
-                        statusCode = response.head.code,
-                        message = response.head.msg.ifBlank { "Pairing is not enabled on remote device" },
-                    )
-                }
-                if (!response.head.isSuccess) {
-                    throw ProtocolException.PairingRejected(
-                        statusCode = response.head.code,
-                        message = response.head.msg.ifBlank { "Pairing rejected with code ${response.head.code}" },
-                    )
-                }
-
+                Rpc.PAIR.accept(response.head)
                 val body = parseAndValidateMatchBody(
                     rawMsg = response.head.msg,
                     peerCerts = connection.peerCertificates,
@@ -565,9 +547,5 @@ class WindSendClient(
             caCertificatePem = caPem,
             endpoint = endpoint,
         )
-    }
-
-    companion object {
-        private const val MATCH_PLACEHOLDER_TIME_IP: String = "no need"
     }
 }

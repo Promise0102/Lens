@@ -8,7 +8,8 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
-#include <cmath>
+#include "apps/shell/link_ffi.h"
+#include <vector>
 #include <condition_variable>
 #include <cstdint>
 #include <mutex>
@@ -35,15 +36,8 @@ constexpr std::size_t MaxBars=16;
 constexpr auto Interval=std::chrono::milliseconds(1500);
 struct Reading {
     double low=0,high=0,value=0;
-    bool Valid()const{
-        return std::isfinite(low)&&std::isfinite(high)&&std::isfinite(value)&&
-            std::isfinite(high-low)&&high>low&&value>=low&&value<=high;
-    }
-    int Percent()const{
-        if(value>=high)return 100;
-        // 99.9% never counts as completion.
-        return static_cast<int>(std::clamp((value-low)/(high-low)*100.,0.,99.));
-    }
+    int Percent()const{return link::lens_link_percent(low,high,value);}
+    bool Valid()const{return Percent()>=0;}
 };
 struct Target {
     HWND hwnd=nullptr;
@@ -318,23 +312,22 @@ std::string SessionId(){
 }
 }
 struct LinkProgress::Impl {
-    LinkProgressView view;
+    std::unique_ptr<link::Progress,decltype(&link::lens_link_progress_free)>
+        view{link::lens_link_progress_new(),link::lens_link_progress_free};
     std::vector<Target> candidates;
     std::shared_ptr<Worker> worker=std::make_shared<Worker>();
     ~Impl(){worker->Cancel(true);}
-    void Reset(){
-        worker->Cancel();view={};candidates.clear();
+    void Reset(link::Reset why){
+        if(!link::lens_link_progress_reset(view.get(),why))return;
+        worker->Cancel();
+        candidates.clear();
+        if(why==link::Reset::Scan&&!worker->Start(std::nullopt))
+            link::lens_link_progress_reset(view.get(),link::Reset::Failed);
     }
     void Watch(const std::string& id){
-        if(view.status=="scanning"||id.empty())return;
-        for(std::size_t i=0;i<view.items.size();++i){
-            const auto& row=view.items[i];
-            if(row.id!=id||row.percent>=100)continue;
-            if(view.watching==id)return;
-            view.watching=id;view.status="watching";
-            if(!worker->Start(candidates[i])){view.watching.clear();view.status="unsupported";}
-            return;
-        }
+        const auto i=link::lens_link_progress_select(view.get(),link::Text(id));
+        if(i<candidates.size()&&!worker->Start(candidates[i]))
+            link::lens_link_progress_reset(view.get(),link::Reset::Failed);
     }
     bool Drain(std::string& completedApp){
         completedApp.clear();
@@ -345,46 +338,31 @@ struct LinkProgress::Impl {
             incoming=std::move(*worker->result);worker->result.reset();
         }
         if(incoming.scanned){
-            view={};candidates.clear();
+            candidates.clear();
+            candidates.reserve(incoming.rows.size());
+            link::lens_link_progress_reset(view.get(),link::Reset::Scanned);
             for(auto& item:incoming.rows){
                 const auto id=SessionId();
-                if(id.empty())continue;
-                const auto number=std::to_string(view.items.size()+1);
-                view.items.push_back({id,item.app+"  #"+number,item.reading.Percent()});
-                candidates.push_back(std::move(item));
-            }
-            if(view.items.empty())view.status="unsupported";
-            return true;
-        }
-        if(view.watching.empty())return false;
-        for(std::size_t i=0;i<view.items.size();++i)if(view.items[i].id==view.watching){
-            if(incoming.percent<0){
-                view.watching.clear();view.status="lost";
-                view.items.erase(view.items.begin()+static_cast<std::ptrdiff_t>(i));
-                candidates.erase(candidates.begin()+static_cast<std::ptrdiff_t>(i));
-                return true;
-            }
-            view.items[i].percent=incoming.percent;
-            if(incoming.percent==100){
-                completedApp=candidates[i].app;
-                view.watching.clear();view.status="done";
+                if(link::lens_link_progress_add(view.get(),link::Text(id),link::Text(item.app),item.reading.Percent()))
+                    candidates.push_back(std::move(item));
             }
             return true;
         }
-        return false;
+        std::size_t i=0;
+        const auto change=link::lens_link_progress_update(view.get(),incoming.percent,&i);
+        if(change==link::ResultKind::Ignored||i>=candidates.size())return false;
+        if(change==link::ResultKind::Lost)candidates.erase(candidates.begin()+static_cast<std::ptrdiff_t>(i));
+        if(change==link::ResultKind::Completed)completedApp=candidates[i].app;
+        return true;
     }
 };
 LinkProgress::LinkProgress(std::function<void()> wake):impl_(std::make_unique<Impl>()){
     impl_->worker->wake=std::move(wake);
 }
 LinkProgress::~LinkProgress()=default;
-void LinkProgress::Stop(){impl_->Reset();}
-void LinkProgress::Scan(){
-    if(impl_->view.status=="scanning")return;
-    impl_->Reset();
-    impl_->view.status=impl_->worker->Start(std::nullopt)?"scanning":"unsupported";
-}
+void LinkProgress::Stop(){impl_->Reset(link::Reset::Stop);}
+void LinkProgress::Scan(){impl_->Reset(link::Reset::Scan);}
 void LinkProgress::Watch(const std::string& id){impl_->Watch(id);}
-const LinkProgressView& LinkProgress::View()const{return impl_->view;}
+const link::Progress* LinkProgress::View()const{return impl_->view.get();}
 bool LinkProgress::Drain(std::string& completedApp){return impl_->Drain(completedApp);}
 } // namespace lume::shell

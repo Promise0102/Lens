@@ -2,6 +2,17 @@
 #include <shellapi.h>
 
 namespace lume::platform::windows::taskbar_visibility {
+static_assert(sizeof(taskbar::Visibility)==56);
+static_assert(WS_EX_LAYERED==0x80000 && WS_EX_TRANSPARENT==0x20 && LWA_ALPHA==2);
+extern "C" {
+ULONG_PTR lens_taskbar_mask(ULONG_PTR);
+bool lens_taskbar_hidden(ULONG_PTR,DWORD,BYTE);
+bool lens_taskbar_needs_alpha(bool,DWORD,BYTE);
+void lens_taskbar_recover_original(taskbar::Visibility*) noexcept;
+ULONG_PTR lens_taskbar_restore_style(ULONG_PTR,const taskbar::Visibility*) noexcept;
+bool lens_taskbar_restored(const taskbar::Visibility*,DWORD,COLORREF,BYTE,DWORD) noexcept;
+bool lens_tray_hold(RECT,RECT,POINT,bool,bool) noexcept;
+}
 namespace {
 constexpr wchar_t OwnerMark[] = L"Lume.Taskbar.FullyHidden.v1";
 bool SetStyle(HWND window, LONG_PTR style) {
@@ -12,9 +23,9 @@ bool SetStyle(HWND window, LONG_PTR style) {
 bool LooksHidden(HWND window) {
     if (!IsWindow(window)) return false;
     const auto style = GetWindowLongPtrW(window, GWL_EXSTYLE);
-    if ((style & (WS_EX_LAYERED | WS_EX_TRANSPARENT)) != (WS_EX_LAYERED | WS_EX_TRANSPARENT)) return false;
+    if (static_cast<ULONG_PTR>(style)!=lens_taskbar_mask(style)) return false;
     COLORREF key = 0; BYTE alpha = 255; DWORD flags = 0;
-    return GetLayeredWindowAttributes(window, &key, &alpha, &flags) && (flags & LWA_ALPHA) && alpha == 0;
+    return GetLayeredWindowAttributes(window, &key, &alpha, &flags) && lens_taskbar_hidden(style,flags,alpha);
 }
 bool Capture(HWND window, taskbar::Visibility& out) {
     if (!IsWindow(window)) return false;
@@ -23,8 +34,7 @@ bool Capture(HWND window, taskbar::Visibility& out) {
     if (GetPropW(window, OwnerMark) && LooksHidden(window)) {
         // Already hidden (a record was lost): never journal that as the
         // original, or restoring would leave the taskbar invisible.
-        out.extendedStyle &= ~static_cast<std::uint32_t>(WS_EX_LAYERED | WS_EX_TRANSPARENT);
-        out.visible = true; out.colorKey = 0; out.alpha = 255; out.layeredFlags = 0;
+        lens_taskbar_recover_original(&out);
         return true;
     }
     if (out.extendedStyle & WS_EX_LAYERED) {
@@ -37,12 +47,13 @@ bool Capture(HWND window, taskbar::Visibility& out) {
 static bool Mask(HWND window) {
     if (!IsWindow(window)) return false;
     const auto style = GetWindowLongPtrW(window, GWL_EXSTYLE);
-    const auto hiddenStyle = style | WS_EX_LAYERED | WS_EX_TRANSPARENT;
+    const auto hiddenStyle = static_cast<LONG_PTR>(lens_taskbar_mask(style));
     if (!GetPropW(window, OwnerMark) && !LooksHidden(window) &&
         !SetPropW(window, OwnerMark, reinterpret_cast<HANDLE>(1))) return false;
     if (style != hiddenStyle && !SetStyle(window, hiddenStyle)) return false;
     COLORREF key = 0; BYTE alpha = 255; DWORD flags = 0;
-    if ((!GetLayeredWindowAttributes(window, &key, &alpha, &flags) || alpha != 0 || flags != LWA_ALPHA) &&
+    const bool known=GetLayeredWindowAttributes(window,&key,&alpha,&flags)!=FALSE;
+    if (lens_taskbar_needs_alpha(known,flags,alpha) &&
         !SetLayeredWindowAttributes(window, 0, 0, LWA_ALPHA)) return false;
     return LooksHidden(window);
 }
@@ -54,18 +65,15 @@ bool Hide(HWND window) {
 }
 static bool RestoreStyle(HWND window, const taskbar::Visibility& original, bool restoreVisibility) {
     if (!IsWindow(window)) return false;
-    constexpr LONG_PTR mask = WS_EX_LAYERED | WS_EX_TRANSPARENT;
-    const auto style = GetWindowLongPtrW(window, GWL_EXSTYLE);
-    if (!SetStyle(window, (style & ~mask) | (original.extendedStyle & mask))) return false;
+    const auto style = static_cast<ULONG_PTR>(GetWindowLongPtrW(window, GWL_EXSTYLE));
+    if (!SetStyle(window,static_cast<LONG_PTR>(lens_taskbar_restore_style(style,&original)))) return false;
     if ((original.extendedStyle & WS_EX_LAYERED) &&
         !SetLayeredWindowAttributes(window, original.colorKey, original.alpha, original.layeredFlags)) return false;
-    if ((GetWindowLongPtrW(window, GWL_EXSTYLE) & mask) != (original.extendedStyle & mask)) return false;
-    if (original.extendedStyle & WS_EX_LAYERED) {
-        COLORREF key = 0; BYTE alpha = 255; DWORD flags = 0;
-        if (!GetLayeredWindowAttributes(window, &key, &alpha, &flags) ||
-            flags != original.layeredFlags || ((flags & LWA_COLORKEY) && key != original.colorKey) ||
-            ((flags & LWA_ALPHA) && alpha != original.alpha)) return false;
-    }
+    const auto restored = static_cast<DWORD>(GetWindowLongPtrW(window,GWL_EXSTYLE));
+    COLORREF key = 0; BYTE alpha = 255; DWORD flags = 0;
+    if ((original.extendedStyle & WS_EX_LAYERED) &&
+        !GetLayeredWindowAttributes(window,&key,&alpha,&flags)) return false;
+    if (!lens_taskbar_restored(&original,restored,key,alpha,flags)) return false;
     if (restoreVisibility && !ShowWindowAsync(window, original.visible ? SW_SHOWNA : SW_HIDE)) return false;
     RemovePropW(window, OwnerMark);
     RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_FRAME);
@@ -112,14 +120,8 @@ bool OverflowGuard::Poll(bool opening) {
         Release();return false;
     }
     if(now>=nextStateCheck_)nextStateCheck_=now+1000;
-    const auto& m=mi.rcMonitor;
-    RECT visible{};
-    const bool tucked=!IntersectRect(&visible,&r,&m)||visible.bottom-visible.top<=4||visible.right-visible.left<=4;
-    const bool horizontal=r.right-r.left>r.bottom-r.top;
-    const bool atEdge=GetCursorPos(&cursor)&&PtInRect(&m,cursor)&&(horizontal?
-        (r.top<(m.top+m.bottom)/2 ? cursor.y<m.top+2 : cursor.y>=m.bottom-2):
-        (r.left<(m.left+m.right)/2 ? cursor.x<m.left+2 : cursor.x>=m.right-2));
-    if(atEdge||(!opening&&tucked)){Release();return false;}
+    const bool hasCursor=GetCursorPos(&cursor)!=FALSE;
+    if(!lens_tray_hold(r,mi.rcMonitor,cursor,hasCursor,opening)){Release();return false;}
     return true;
 }
 int RepairOrphans() {
@@ -130,9 +132,8 @@ int RepairOrphans() {
             (wcscmp(name, L"Shell_TrayWnd") && wcscmp(name, L"Shell_SecondaryTrayWnd")) ||
             !GetPropW(window, OwnerMark) || !LooksHidden(window)) return TRUE;
         taskbar::Visibility normal;
-        normal.extendedStyle = static_cast<std::uint32_t>(GetWindowLongPtrW(window, GWL_EXSTYLE)) &
-            ~static_cast<std::uint32_t>(WS_EX_LAYERED | WS_EX_TRANSPARENT);
-        normal.visible = true;
+        normal.extendedStyle = static_cast<std::uint32_t>(GetWindowLongPtrW(window,GWL_EXSTYLE));
+        lens_taskbar_recover_original(&normal);
         if (Restore(window, normal)) ++reinterpret_cast<State*>(data)->repaired;
         return TRUE;
     }, reinterpret_cast<LPARAM>(&state));

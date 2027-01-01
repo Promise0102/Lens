@@ -12,6 +12,45 @@ import java.time.ZoneId
 
 class DiagnosticsFormattingTest {
     @Test
+    fun liveUpdatesPreserveExpansionOnlyForTheSameRecordAndSource() {
+        val owners = LogOwners()
+        val event = sampleEvent(10L, "notice")
+        val original = DiagnosticEventRow("signature#0", event)
+        val other = DiagnosticEventRow("signature#1", event)
+        owners.update(listOf(original), false)
+        val id = owners.id(original.key)
+        assertTrue(owners.toggle(original.key, id))
+        owners.update(listOf(other, original), false)
+        assertTrue(owners.expanded(original.key))
+        assertFalse(owners.expanded(other.key))
+        assertTrue(owners.active(original.key, id))
+        val changed = original.copy(event = event.copy(fields = mapOf("detail" to "different")))
+        owners.update(listOf(changed), false)
+        assertFalse(owners.active(original.key, id))
+        assertFalse(owners.toggle(original.key, id))
+        val current = owners.id(changed.key)
+        assertTrue(owners.toggle(changed.key, current))
+        owners.update(listOf(changed), true)
+        assertFalse(owners.active(changed.key, current))
+        assertFalse(owners.expanded(changed.key))
+        val disk = owners.id(changed.key)
+        owners.update(emptyList(), true)
+        owners.update(listOf(changed), true)
+        assertFalse(owners.active(changed.key, disk))
+    }
+
+    @Test
+    fun logPlanKeepsTheRightFilterTargetsAndPreservesCompactCommands() {
+        val plan = LogPlan(intArrayOf(9,1,0,0,188,2000,1,5,16,3,7))
+        assertEquals(listOf(0,1,2,4,5), plan.menu.drop(5))
+        assertEquals(3, plan.plan[plan.levels])
+        assertEquals(8, plan.plan[plan.stages])
+        assertEquals(7, plan.plan[plan.stages+2+8*2])
+        assertEquals(-1, plan.plan[plan.stages+3+8*2])
+        assertTrue(plan.plan[5] >= 17 * 48)
+    }
+
+    @Test
     fun formatsDeviceLabelsForKnownUnknownAndShortIds() {
         val devices = mapOf(
             "0c56f8af-430b-4d36-b5d1-b0490403aa52" to "Workstation",

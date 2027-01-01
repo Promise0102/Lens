@@ -2,19 +2,9 @@
 #include <functional>
 #include <memory>
 #include <string>
-#include <vector>
 
 namespace lume::shell {
-// This projection is the only information exposed to the settings WebView.
-// Window handles, process IDs and UIA runtime IDs never leave the native host.
-struct LinkProgressItem {
-    std::string id,name;
-    int percent=0;
-};
-struct LinkProgressView {
-    std::vector<LinkProgressItem> items;
-    std::string watching,status;
-};
+namespace link {struct Progress;}
 class LinkProgress final {
 public:
     explicit LinkProgress(std::function<void()> wake);
@@ -24,7 +14,7 @@ public:
     void Scan();
     void Watch(const std::string& id);
     void Stop();
-    const LinkProgressView& View()const;
+    const link::Progress* View()const;
     // Nonempty only on the first confirmed maximum of the selected bar.
     bool Drain(std::string& completedApp);
 private:

@@ -4,14 +4,29 @@
 #include "platform/windows/taskbar/taskbar_watch.h"
 #include "platform/windows/local_settings_file_store.h"
 #include "platform/windows/diagnostics/runtime_log.h"
-#include <algorithm>
+#include "core/widget/widget_bridge.h"
 #include <mutex>
 #include <optional>
 #include <thread>
 
 namespace lume::platform::windows {
 namespace {
-constexpr ULONGLONG ClassicMaintainMs = 100;
+enum class Step { Apply, Tick, Maintain, Shutdown };
+struct Work {bool watch; Step step; bool reportFailure;};
+struct Effect {
+    const char* status;
+    const char* kind;
+    const char* stage;
+    unsigned registered,applied;
+};
+static_assert(sizeof(Effect)==32 && sizeof(Work)==12 && sizeof(taskbar::Status)==40);
+extern "C" {
+bool lens_taskbar_external(const taskbar::Status*);
+Effect lens_taskbar_effect(const taskbar::Status*,widget::bridge::Str);
+Work lens_taskbar_work(const taskbar::Status*,bool,bool,bool,bool);
+bool lens_taskbar_idle(const taskbar::Status*,bool);
+ULONGLONG lens_taskbar_reveal(ULONGLONG,unsigned,bool);
+}
 bool TrayInteractionActive() {
     const auto foreground = GetForegroundWindow();
     wchar_t name[96]{};
@@ -45,20 +60,14 @@ struct TaskbarRuntime::Impl {
         Notify callback;
         const auto nextState = controller->Snapshot();
         taskbar::TransparencyStatus transparency;
-        if (nextState.preferences.enabled && nextState.preferences.transparentTaskbar) {
-            if (nextState.mode == taskbar::Mode::Classic) {
-                transparency.effectStatus = nextState.running && nextState.error == taskbar::Error::None ? "applied" : "pending";
-                transparency.stage = "classic-accent";
-                transparency.taskbarType = "classic";
-                transparency.registeredTaskbars = static_cast<std::uint32_t>(nextState.taskbars);
-                transparency.backgrounds = transparency.registeredTaskbars;
-                transparency.appliedTaskbars = transparency.effectStatus == "applied" ? transparency.registeredTaskbars : 0;
-            } else {
-                transparency = port->Transparency();
-                if (transparency.effectStatus == "inactive") transparency.effectStatus = "initializing";
-            }
-            if (nextState.error != taskbar::Error::None && !nextState.running && transparency.effectStatus != "applied")
-                transparency.effectStatus = "failed";
+        if(lens_taskbar_external(&nextState))transparency=port->Transparency();
+        const auto effect=lens_taskbar_effect(&nextState,widget::bridge::Text(transparency.effectStatus));
+        if(effect.status)transparency.effectStatus=effect.status;
+        if(effect.kind){
+            transparency.taskbarType=effect.kind;
+            transparency.stage=effect.stage;
+            transparency.registeredTaskbars=transparency.backgrounds=effect.registered;
+            transparency.appliedTaskbars=effect.applied;
         }
         if (!exiting && !error && !cancel && backing.Take(nextState, transparency, GetTickCount64()))
             port->RefreshTransparentBacking(backing.Event());
@@ -89,7 +98,7 @@ struct TaskbarRuntime::Impl {
         {
             std::lock_guard<std::mutex> lock(mutex);
             if (stopped || !controller || status.loaded == taskbar::LoadState::Failed) return false;
-            if (revealMs) revealUntil = GetTickCount64() + std::min(revealMs, 30000u);
+            if (revealMs) revealUntil = lens_taskbar_reveal(GetTickCount64(),revealMs,false);
             if (status.worker) {
                 if (next) { pending = *next; accepted = *next; }
                 if (demand) pendingDemand = *demand;
@@ -125,9 +134,7 @@ struct TaskbarRuntime::Impl {
         TaskbarWatch watch;
         backing = {};
         bool watching = false;
-        unsigned failures = 0;
-        ULONGLONG due = 0;
-        bool settle = false;
+        taskbar_backing::Clock timer;
         for (;;) {
             std::optional<taskbar::Preferences> request;
             bool stop = false, demand = false, reveal = false;
@@ -137,7 +144,7 @@ struct TaskbarRuntime::Impl {
                 if (pendingDemand) { demandValue = *pendingDemand; pendingDemand.reset(); }
                 demand = demandValue;
                 if (revealUntil && GetTickCount64() >= revealUntil) {
-                    revealUntil = TrayInteractionActive() ? GetTickCount64() + 1000 : 0;
+                    const bool active=TrayInteractionActive();revealUntil=lens_taskbar_reveal(GetTickCount64(),0,active);
                 }
                 reveal = revealUntil != 0;
                 ResetEvent(requestEvent);
@@ -153,119 +160,66 @@ struct TaskbarRuntime::Impl {
             }
             if (controller->AutoHideDemand() != demand) {
                 controller->SetAutoHideDemand(demand);
-                failures = 0; settle = false;
+                timer = {};
             }
             controller->SetTrayReveal(reveal);
             const auto before = controller->Snapshot();
             const bool reloaded = before.error == taskbar::Error::CoreRestartRequired && port->CoreReloadResolved();
             if (reloaded) port->ResetCoreFailure();
-            if (request) { failures = 0; settle = false; }
-            const bool wantsActive = before.active || (request && request->enabled);
-            bool watchFailed = false;
-            if (!watching && (before.pendingRecovery || wantsActive)) {
-                watching = watch.Start();
-                watchFailed = !watching;
+            if (request) { timer = {}; }
+            const auto plan=[&](bool failed){
+                return lens_taskbar_work(&before,request.has_value(),request&&request->enabled,reloaded,failed);
+            };
+            auto work=plan(false);
+            if (!watching && work.watch) {
+                watching=watch.Start();
+                if(!watching)work=plan(true);
             }
-            // Restoration must work even when hooks/window creation fail. Keep
-            // this worker alive while recovery is pending so its mutex ownership
-            // never moves to a different thread. Enabling requires a listener.
-            const bool ok = watchFailed && wantsActive
-                ? controller->Shutdown() : request ? controller->Apply(*request)
-                : reloaded ? controller->Tick()
-                : taskbar::RequiresExplicitRetry(before.error) && (before.active || before.pendingRecovery)
-                    ? controller->MaintainHiding() : controller->Tick();
+            // Keep recovery on the owning thread even if the listener failed.
+            bool ok=false;
+            switch(work.step){
+            case Step::Shutdown:ok=controller->Shutdown();break;
+            case Step::Apply:ok=request&&controller->Apply(*request);break;
+            case Step::Maintain:ok=controller->MaintainHiding();break;
+            case Step::Tick:ok=controller->Tick();break;
+            }
             if (!ok && controller->Snapshot().error == taskbar::Error::Cancelled) {
                 // Superseded by a newer request: run it instead of reporting.
                 std::lock_guard<std::mutex> lock(mutex);
                 if (stopped || pending || pendingDemand) continue;
             }
-            const std::optional<taskbar::Error> watchError = watchFailed && ok && wantsActive
+            const std::optional<taskbar::Error> watchError = work.reportFailure && ok
                 ? std::optional<taskbar::Error>{taskbar::Error::Watch} : std::nullopt;
             Publish(false, watchError);
             const auto state = controller->Snapshot();
-            watch.TrackRedraw(state.running && state.preferences.enabled && state.preferences.transparentTaskbar &&
-                !state.fullyHidden && (state.mode==taskbar::Mode::Windows11X64 || state.mode==taskbar::Mode::Windows11Arm64));
+            watch.TrackRedraw(taskbar_backing::lens_backing_track(&state));
+            const bool idle=lens_taskbar_idle(&state,work.watch&&!watching);
             {
                 std::lock_guard<std::mutex> lock(mutex);
                 if (stopped || pending || pendingDemand) continue;
                 accepted.reset(); // Settled failures remain failures; exit only flushes unfinished requests.
-                if ((!state.active || watchFailed) && !state.pendingRecovery) status.worker = false;
+                if (idle) status.worker = false;
             }
-            if ((!state.active || watchFailed) && !state.pendingRecovery) {
+            if (idle) {
                 watch.Stop(); CloseEvent(); Publish(true, watchError); return;
             }
-            if (taskbar::RequiresExplicitRetry(state.error)) {
-                // A transparency failure must not disable the independent hide
-                // maintenance cadence, nor restart the known-failing core.
-                due = state.active || state.pendingRecovery ? GetTickCount64() + 1000 : 0;
-                settle = false;
-            } else if (!ok) {
-                // Six bounded retries, then only a new request or shell event can retry.
-                ++failures;
-                due = !taskbar::RequiresExplicitRetry(state.error) && failures <= 6
-                    ? GetTickCount64() + (std::min)(30000ULL, 1000ULL << (failures - 1)) : 0;
-                settle = false;
-            } else {
-                failures = 0;
-                due = settle ? 0 : GetTickCount64() + 120;
-                settle = true; // One delayed reapply covers Explorer's own redraw.
-                // Win10 Explorer rewrites the taskbar accent without a reliable
-                // event (TranslucentTB blocks it with an Explorer hook). Keep the
-                // classic accent maintained, as the 1.0.1 helper did.
-                if (state.running && state.mode == taskbar::Mode::Classic && state.preferences.enabled &&
-                    state.preferences.transparentTaskbar)
-                    due = GetTickCount64() + ClassicMaintainMs;
-                if (state.running && state.preferences.enabled && state.preferences.autoHideTaskbar &&
-                    state.preferences.hideBehavior == taskbar::HideBehavior::FullyHidden)
-                    due = GetTickCount64() + ClassicMaintainMs;
-                // An event coalesced by the 65 ms limiter must not get lost
-                // until the next one-second health check.
-                const auto nextPass=backing.NextPass();
-                if(nextPass && (!due || nextPass<due))due=nextPass;
-                // Periodic readback also covers an external change without a
-                // shell event, without retrying terminal transparency failures.
-                if (state.running || state.hideApplied) {
-                    const auto checkAt = GetTickCount64() + 1000;
-                    if (!due || due > checkAt) due = checkAt;
-                }
-            }
+            timer.Arm(state,ok,reveal,backing,GetTickCount64());
             bool repeat = false;
-            if (reveal) {
-                const auto checkAt = GetTickCount64() + 100;
-                if (!due || due > checkAt) due = checkAt;
-            }
             while (!repeat) {
                 HANDLE handles[2]{requestEvent, nullptr}; DWORD count = 1;
                 const auto signal = port->ExitSignal();
                 if (state.running && signal) handles[count++] = reinterpret_cast<HANDLE>(signal);
                 const auto now = GetTickCount64();
-                const DWORD wait = due ? static_cast<DWORD>(due > now ? due - now : 0) : INFINITE;
+                const DWORD wait = timer.due ? static_cast<DWORD>(timer.due > now ? timer.due - now : 0) : INFINITE;
                 const auto result = MsgWaitForMultipleObjectsEx(count, handles, wait, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
                 if (result == WAIT_OBJECT_0 || result == WAIT_TIMEOUT) { repeat = true; continue; }
-                if (count == 2 && result == WAIT_OBJECT_0 + 1) { repeat = true; settle = false; continue; }
+                if (count == 2 && result == WAIT_OBJECT_0 + 1) { repeat = true; timer.settle = false; continue; }
                 if (result == WAIT_OBJECT_0 + count) {
                     MSG message{};
                     while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
                         TranslateMessage(&message); DispatchMessageW(&message);
                     }
-                    const auto change = watch.Consume();
-                    // A failing core's error dialog and exit generate window
-                    // events themselves. Those events must not restart its
-                    // backoff or turn the bounded retries into a tight loop.
-                    // Framework and access failures require an explicit request.
-                    if (change != TaskbarWatch::Change::None &&
-                        !taskbar::RequiresExplicitRetry(state.error) &&
-                        (!failures || change == TaskbarWatch::Change::Environment)) {
-                        if (change == TaskbarWatch::Change::Environment) failures = 0;
-                        if (change == TaskbarWatch::Change::Layout || change == TaskbarWatch::Change::Environment)
-                            backing.Changed();
-                        settle = false;
-                        const auto after = GetTickCount64();
-                        const auto wakeAt=after+(change==TaskbarWatch::Change::Layout && state.running &&
-                            state.preferences.enabled && state.preferences.transparentTaskbar &&
-                            state.mode!=taskbar::Mode::Classic ? 12u : 50u);
-                        if (!due || due > wakeAt) due = wakeAt;
-                    }
+                    timer.Event(state,watch.Consume(),backing,GetTickCount64());
                 } else {
                     Publish(false, taskbar::Error::Watch);
                     WaitForSingleObject(requestEvent, INFINITE); repeat = true;

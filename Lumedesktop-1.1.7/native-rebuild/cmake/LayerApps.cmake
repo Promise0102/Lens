@@ -4,13 +4,29 @@
 
 add_executable(LumeLauncher WIN32 apps/launcher/main.cpp platform/windows/lume_app.rc)
 
-add_executable(LumeShell WIN32 apps/shell/main.cpp platform/windows/lume_app.rc)
-set_target_properties(LumeShell PROPERTIES OUTPUT_NAME "Lens")
+add_executable(LumeShell WIN32 platform/windows/lume_app.rc)
+set_target_properties(LumeShell PROPERTIES OUTPUT_NAME "Lens" LINKER_LANGUAGE CXX)
+if(MSVC)
+  # The Windows entry point is a Rust archive member. Preserve CRT startup.
+  target_link_options(LumeShell PRIVATE /INCLUDE:WinMain /ENTRY:WinMainCRTStartup)
+endif()
 
-# Build the actual BrimDeck sources separately from the C++ rendering layer.
+# Brim runs in-process and needs only the Rust DLL. Remove the three outputs
+# of the retired managed bridge on incremental builds.
 add_custom_target(lens-brim
-  COMMAND dotnet build "${CMAKE_CURRENT_SOURCE_DIR}/brim/Lens.Brim.csproj"
-    -c Release -o "${CMAKE_CURRENT_BINARY_DIR}/Brim" -p:UseSharedCompilation=false
+  COMMAND "${CMAKE_COMMAND}" -E env "RUSTFLAGS=-C target-feature=+crt-static"
+          "${LENS_CARGO}" build --manifest-path "${lens_rust_root}/Cargo.toml"
+          --release --locked -p lens-brim --target "${lens_rust_target}"
+          --target-dir "${lens_cargo_dir}"
+  COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/Brim"
+  COMMAND "${CMAKE_COMMAND}" -E rm -f
+          "${CMAKE_CURRENT_BINARY_DIR}/Brim/Lens.Brim.dll"
+          "${CMAKE_CURRENT_BINARY_DIR}/Brim/Lens.Brim.runtimeconfig.json"
+          "${CMAKE_CURRENT_BINARY_DIR}/Brim/Lens.Brim.deps.json"
+  COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+          "${lens_cargo_dir}/${lens_rust_target}/release/lens_brim.dll"
+          "${CMAKE_CURRENT_BINARY_DIR}/Brim/lens_brim.dll"
+  BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/Brim/lens_brim.dll"
   VERBATIM)
 add_dependencies(LumeShell lens-brim)
 
@@ -84,16 +100,33 @@ target_link_libraries(LumeMusicHost PRIVATE lume-music-host-runtime lume-music-h
 target_link_libraries(LumeShell PRIVATE lume-native-clock)
 add_dependencies(LumeShell lume-material-dll)
 
-add_executable(LumeIconHost WIN32 platform/windows/organizer/organizer_icon_host.cpp platform/windows/lume_app.rc)
-target_compile_definitions(LumeIconHost PRIVATE LENS_ICON_HELPER)
+# The helper and disposable fault-injection fixture must never share
+# a Cargo output path, even when Ninja builds both targets concurrently.
+function(lens_add_icon_host name fixture)
+  set(target_dir "${lens_cargo_dir}")
+  set(flags)
+  if(fixture)
+    set(target_dir "${CMAKE_BINARY_DIR}/cargo-icon-fixture")
+    set(flags --features fixture)
+  endif()
+  set(archive "${target_dir}/${lens_rust_target}/release/lens_icon_host.lib")
+  add_custom_target(${name}-cargo
+    COMMAND "${CMAKE_COMMAND}" -E env "RUSTFLAGS=-C target-feature=+crt-static"
+            "${LENS_CARGO}" build --release --locked -p lens-icon-host
+            --target "${lens_rust_target}" --target-dir "${target_dir}" ${flags}
+    WORKING_DIRECTORY "${lens_rust_root}"
+    BYPRODUCTS "${archive}" VERBATIM)
+  add_executable(${name} WIN32 "${PROJECT_SOURCE_DIR}/platform/windows/lume_app.rc")
+  add_dependencies(${name} ${name}-cargo)
+  set_target_properties(${name} PROPERTIES LINKER_LANGUAGE CXX RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+  target_compile_definitions(${name} PRIVATE LENS_ICON_HELPER)
+  target_link_options(${name} PRIVATE /INCLUDE:WinMain /ENTRY:WinMainCRTStartup)
+  target_link_libraries(${name} PRIVATE "${archive}" libcmt kernel32 ntdll userenv ws2_32 dbghelp
+    shell32 windowscodecs ole32 oleaut32 uuid runtimeobject user32 gdi32)
+endfunction()
+
 set_property(SOURCE platform/windows/lume_app.rc APPEND PROPERTY OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/packaging/Lume-Prism.ico")
-target_include_directories(LumeIconHost PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-target_compile_definitions(LumeIconHost PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00 WINVER=0x0A00)
-target_link_libraries(LumeIconHost PRIVATE shell32 windowscodecs ole32 uuid)
-if(MINGW)
-  target_link_options(LumeIconHost PRIVATE -static -municode)
-endif()
-lume_enable_native_warnings(LumeIconHost)
+lens_add_icon_host(LumeIconHost OFF)
 target_link_libraries(LumeShell PRIVATE lume-page-window)
 target_link_libraries(LumeShell PRIVATE lume-desktop-application)
 add_custom_target(lume-ui-assets ALL
@@ -104,6 +137,7 @@ add_custom_target(lume-ui-assets ALL
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "${LUME_WEBVIEW2_PACKAGE}/build/native/x64/WebView2Loader.dll" "${CMAKE_BINARY_DIR}/WebView2Loader.dll"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "${LUME_WEBVIEW2_PACKAGE}/LICENSE.txt" "${CMAKE_BINARY_DIR}/WebView2-LICENSE.txt"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "${LUME_WEBVIEW2_PACKAGE}/NOTICE.txt" "${CMAKE_BINARY_DIR}/WebView2-NOTICE.txt")
+add_dependencies(lume-ui-assets lens-cargo-core)
 add_dependencies(LumeShell lume-ui-assets)
 add_dependencies(lume-ui-integrity lume-ui-assets)
 add_dependencies(LumeShell LumeMinimizeHost)

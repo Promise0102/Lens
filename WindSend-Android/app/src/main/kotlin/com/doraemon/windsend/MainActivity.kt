@@ -3,7 +3,6 @@ package com.doraemon.windsend
 import android.Manifest
 import android.content.Context
 import android.content.Intent
-import android.graphics.Color as AndroidColor
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
@@ -11,46 +10,34 @@ import android.provider.Settings
 import android.view.View
 import android.view.ViewTreeObserver
 import androidx.activity.ComponentActivity
-import androidx.activity.SystemBarStyle
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import androidx.core.content.FileProvider
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
-import com.doraemon.windsend.data.DeviceStoreState
 import com.doraemon.windsend.diagnostics.DiagnosticEvent
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.feedback.hasNotificationPermission
 import com.doraemon.windsend.platform.FilePickerLaunchCoordinator
 import com.doraemon.windsend.platform.GuardedPickerAttemptOutcome
-import com.doraemon.windsend.platform.ProvideAppLocale
 import com.doraemon.windsend.runtime.AppGraph
 import com.doraemon.windsend.runtime.EntryPoint
 import com.doraemon.windsend.runtime.HomeCards
 import com.doraemon.windsend.runtime.StartupSplashGate
-import com.doraemon.windsend.ui.theme.ThemePreference
-import com.doraemon.windsend.ui.theme.WindSendTheme
 import java.io.File
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 class MainActivity : ComponentActivity() {
     private lateinit var appGraph: AppGraph
-    private val currentRoute = mutableStateOf<AppRoute>(AppRoute.Home)
-    private var route by currentRoute
+    private var route: AppRoute = AppRoute.Home
+    private var mainWindow: MainWindow? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val startedMs = SystemClock.elapsedRealtime()
@@ -159,120 +146,66 @@ class MainActivity : ComponentActivity() {
             },
         )
 
-        setContent {
-            val settings by graph.settings.collectAsState()
-            val startupMetrics by graph.startupMetrics.collectAsState()
-            val deviceStoreState by graph.deviceStoreState.collectAsState()
-            val activeTransfers by graph.activeTransfers.collectAsState()
-            val pendingCrashNotice by graph.pendingCrashNotice.collectAsState()
-            val current = route
+        val factory = viewModelFactory { initializer { MainWindowState(graph) } }
+        val sessions = ViewModelProvider.create(this, factory)[MainWindowState::class]
+        val notificationPermissionLauncher = registerForActivityResult(
+            ActivityResultContracts.RequestPermission(),
+        ) { granted ->
+            graph.diagnostics.record(
+                level = DiagnosticLevel.INFO,
+                stage = DiagnosticStage.UI,
+                event = "notifications.permission.result",
+                fields = mapOf("granted" to granted.toString()),
+            )
+        }
 
-            val notificationPermissionLauncher = rememberLauncherForActivityResult(
-                contract = ActivityResultContracts.RequestPermission(),
-            ) { granted ->
+        fun requestNotificationPermissionSafely() {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+            val outcome = FilePickerLaunchCoordinator.launchGuarded(
+                primary = { notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
+            )
+            if (outcome is GuardedPickerAttemptOutcome.Failed) {
                 graph.diagnostics.record(
-                    level = DiagnosticLevel.INFO,
+                    level = DiagnosticLevel.WARN,
                     stage = DiagnosticStage.UI,
-                    event = "notifications.permission.result",
-                    fields = mapOf("granted" to granted.toString()),
+                    event = "notifications.permission.launch_failed",
+                    fields = mapOf(
+                        "errorType" to outcome.error::class.java.simpleName,
+                        "errorMessage" to (outcome.error.message ?: "no message"),
+                    ),
                 )
             }
+        }
 
-            fun requestNotificationPermissionSafely() {
-                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
-                val outcome = FilePickerLaunchCoordinator.launchGuarded(
-                    primary = { notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
-                )
-                if (outcome is GuardedPickerAttemptOutcome.Failed) {
-                    graph.diagnostics.record(
-                        level = DiagnosticLevel.WARN,
-                        stage = DiagnosticStage.UI,
-                        event = "notifications.permission.launch_failed",
-                        fields = mapOf(
-                            "errorType" to outcome.error::class.java.simpleName,
-                            "errorMessage" to (outcome.error.message ?: "no message"),
-                        ),
-                    )
-                }
-            }
-
-            // Prompt POST_NOTIFICATIONS at most once, non-blockingly, only when an active transfer
-            // promotes to Foreground Service in MainActivity (never on cold start or quick clips).
-            LaunchedEffect(graph.transferForegroundController) {
-                graph.transferForegroundController.notificationPromptEvents.collect {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                        !hasNotificationPermission(this@MainActivity) &&
-                        !settingsStore.settings.value.notificationPermissionPrompted
-                    ) {
-                        settingsStore.markNotificationPermissionPrompted()
-                        requestNotificationPermissionSafely()
-                    }
-                }
-            }
-
-            val devices = (deviceStoreState as? DeviceStoreState.Ready)?.devices.orEmpty()
-            // Only committed content can be tapped. A repository update alone can lead Compose by a frame.
-            SideEffect {
-                homeCards = when {
-                    current != AppRoute.Home -> HomeCards.NOT_APPLICABLE
-                    deviceStoreState == DeviceStoreState.Loading -> HomeCards.LOADING
-                    devices.isEmpty() -> HomeCards.NOT_APPLICABLE
-                    else -> HomeCards.AVAILABLE
-                }
-            }
-            val systemDark = isSystemInDarkTheme()
-            val effectiveDark = when (settings.themePreference) {
-                ThemePreference.FOLLOW_SYSTEM -> systemDark
-                ThemePreference.LIGHT -> false
-                ThemePreference.DARK -> true
-            }
-
-            // Re-sync system bar icon contrast whenever the in-app theme flips between light and dark.
-            DisposableEffect(effectiveDark) {
-                val barStyle = if (effectiveDark) {
-                    SystemBarStyle.dark(AndroidColor.TRANSPARENT)
-                } else {
-                    SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
-                }
-                enableEdgeToEdge(
-                    statusBarStyle = barStyle,
-                    navigationBarStyle = barStyle,
-                )
-                onDispose {}
-            }
-
-            ProvideAppLocale(language = settings.appLanguage) {
-                WindSendTheme(
-                    themePreference = settings.themePreference,
-                    colorSeed = settings.colorSeed,
-                    useDynamicColor = settings.useDynamicColor,
+        // Prompt POST_NOTIFICATIONS at most once, non-blockingly, only when an active transfer
+        // promotes to Foreground Service in MainActivity (never on cold start or quick clips).
+        lifecycleScope.launch {
+            graph.transferForegroundController.notificationPromptEvents.collect {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    !hasNotificationPermission(this@MainActivity) &&
+                    !settingsStore.settings.value.notificationPermissionPrompted
                 ) {
-                    MainAppContent(
-                        activityContext = this@MainActivity,
-                        graph = graph,
-                        currentRoute = currentRoute,
-                        onRouteChange = { next ->
-                            // A newer intent can arrive before the outgoing screen's effects run.
-                            if (route === current) navigate(next)
-                        },
-                        effectiveDark = effectiveDark,
-                        settings = settings,
-                        startupMetrics = startupMetrics,
-                        deviceStoreState = deviceStoreState,
-                        devices = devices,
-                        activeTransfers = activeTransfers,
-                        pendingCrashNotice = pendingCrashNotice,
-                        onAcknowledgeCrashNotice = graph::acknowledgeCrashNotice,
-                        onRequestNotificationPermission = ::requestNotificationPermissionSafely,
-                        onOpenNotificationSettings = ::openNotificationSettings,
-                        onExportDiagnostics = { shareDiagnosticBundle(graph) },
-                        onExportFilteredDiagnostics = { events, filterSummary, deviceNamesById ->
-                            shareFilteredDiagnosticBundle(graph, events, filterSummary, deviceNamesById)
-                        },
-                    )
+                    settingsStore.markNotificationPermissionPrompted()
+                    requestNotificationPermissionSafely()
                 }
             }
         }
+
+        val shell = MainWindow(this, graph, sessions, { route }, ::navigate) { homeCards = it }
+        mainWindow = shell
+        shell.install(
+            ::requestNotificationPermissionSafely,
+            ::openNotificationSettings,
+            { shareDiagnosticBundle(graph) },
+            { events, filterSummary, deviceNamesById ->
+                shareFilteredDiagnosticBundle(graph, events, filterSummary, deviceNamesById)
+            },
+        )
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        mainWindow?.focusChanged(hasFocus)
     }
 
     private suspend fun shareDiagnosticBundle(graph: AppGraph): Result<Unit> = runCatching {
@@ -341,6 +274,7 @@ class MainActivity : ComponentActivity() {
         val destination = next.syncDestination
         appGraph.clipboardSyncStore.present(destination)
         route = next
+        mainWindow?.update()
         appGraph.diagnostics.record(
             level = DiagnosticLevel.DEBUG,
             stage = DiagnosticStage.UI,

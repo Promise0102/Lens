@@ -1,4 +1,5 @@
 #include "apps/shell/external_lyrics.h"
+#include "apps/shell/island_playback.h"
 #include "apps/shell/brim_lyrics.h"
 #include "apps/shell/ypm_netease.h"
 #include "platform/windows/music_online_provider.h"
@@ -8,166 +9,126 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
-#include <cmath>
 #include <condition_variable>
-#include <cwctype>
-#include <deque>
-#include <map>
+#include <array>
 #include <mutex>
 #include <optional>
 
 namespace lume::shell {
 
-std::wstring LyricLineAt(const std::vector<music::LyricLine>& lines, double position) {
-    const music::LyricLine* current = nullptr;
-    for (const auto& line : lines) { if (line.startTime > position + .15) break; current = &line; }
-    if (!current) return {};
-    const auto end = current->endTime > current->startTime ? current->endTime : current->startTime + 8;
-    if (position > end + 3) return {};
-    return text::Wide(current->fullText);
+namespace caption_cache {
+using island_settings::Bytes;
+struct Cache;
+struct Plan {
+    const char* status;
+    std::size_t slot;
+    bool changed,cancel,cancelCover,request,show,cover;
+};
+enum class Cover : unsigned {Wait,Use,Start};
+extern "C" {
+bool lens_island_metadata(const island_playback::Track&,Bytes,island_settings::Writer) noexcept;
+Cache* lens_island_cache_new() noexcept;
+void lens_island_cache_drop(Cache*) noexcept;
+bool lens_island_cache_clear(Cache*) noexcept;
+std::size_t lens_island_cache_current(const Cache*) noexcept;
+std::size_t lens_island_cache_store(Cache*,ULONGLONG,bool,bool) noexcept;
+Plan lens_island_cache_select(Cache*,Bytes,ULONGLONG,bool,bool,bool,bool) noexcept;
+std::size_t lens_island_cache_begin(Cache*) noexcept;
+Cover lens_island_album(bool,bool,bool,ULONGLONG) noexcept;
+}
+}
+
+namespace {
+// Rust borrows timing and blank markers only. The original UTF-8 line and
+// word strings stay in the native vector until the presentation is built.
+struct LineTime { double start,end; bool blank; };
+struct LineSource {
+    const void* data;
+    std::size_t count;
+    LineTime (*read)(const void*,std::size_t) noexcept;
+};
+struct CueTime { std::size_t index; double end; };
+static_assert(sizeof(LineTime)==24&&sizeof(LineSource)==24&&sizeof(CueTime)==16);
+extern "C" std::size_t lens_island_line_at(LineSource,double) noexcept;
+extern "C" std::size_t lens_island_cue_times(LineSource,CueTime*) noexcept;
+LineSource Times(const std::vector<music::LyricLine>& lines) noexcept {
+    return {lines.data(),lines.size(),[](const void* data,std::size_t i) noexcept -> LineTime {
+        const auto& line=static_cast<const music::LyricLine*>(data)[i];
+        return {line.startTime,line.endTime,line.fullText.empty()};
+    }};
+}
+}
+std::wstring LyricLineAt(const std::vector<music::LyricLine>& lines,double position) {
+    const auto index=lens_island_line_at(Times(lines),position);
+    return index<lines.size()?text::Wide(lines[index].fullText):std::wstring{};
 }
 
 dynamic_island::LyricCues LyricCuesOf(const std::vector<music::LyricLine>& lines) {
-    if (lines.empty()) return nullptr;
-    auto cues = std::make_shared<std::vector<dynamic_island::LyricCue>>();
-    cues->reserve(lines.size());
-    // BrimDeck.Core/Lyrics.cs, WithoutShortGaps (Apache-2.0). Suppress brief
-    // blank markers, but keep explicit instrumental breaks and the final stop.
-    std::size_t nextText = 0;
-    bool any = false;
-    for (std::size_t i = 0; i < lines.size(); ++i) {
-        const auto& line = lines[i];
-        if (line.fullText.empty()) {
-            nextText = std::max(nextText, i + 1);
-            while (nextText < lines.size() && lines[nextText].fullText.empty()) ++nextText;
-            if (nextText < lines.size() && lines[nextText].startTime - line.startTime < 5.) {
-                if (!cues->empty() && cues->back().end == line.startTime)
-                    cues->back().end = lines[nextText].startTime;
-                continue;
-            }
-        } else any = true;
-        const double next = i + 1 < lines.size() ? lines[i + 1].startTime : line.startTime + 8;
-        dynamic_island::LyricCue cue{line.startTime, line.endTime > line.startTime ? line.endTime : next, text::Wide(line.fullText)};
+    std::vector<CueTime> times(lines.size());
+    const auto count=lens_island_cue_times(Times(lines),times.data());
+    if(!count)return nullptr;
+    auto cues=std::make_shared<std::vector<dynamic_island::LyricCue>>();
+    cues->reserve(count);
+    for(std::size_t i=0;i<count;++i) {
+        const auto& line=lines[times[i].index];
+        dynamic_island::LyricCue cue{line.startTime,times[i].end,text::Wide(line.fullText)};
         cue.words.reserve(line.words.size());
         for(const auto& word:line.words)
             cue.words.push_back({word.startTime,word.endTime,text::Wide(word.text)});
         cues->push_back(std::move(cue));
     }
-    return any ? cues : nullptr;
+    return cues;
 }
 
 namespace {
 using music::auth::Json;
 using music::auth::Provider;
 
-// Adapted from BrimDeck.Core/Lyrics.cs, MatchText and ArtistNames (Apache-2.0).
-// Keep version remarks: live and studio recordings have different timing.
-std::wstring Normal(std::wstring_view value) {
-    std::wstring result;
-    for (const wchar_t c : value) {
-        if (std::iswspace(c) || std::iswpunct(c) || c == L'·' || c == L'・' || c == L'、' ||
-            c == L'（' || c == L'）' || c == L'【' || c == L'】' || c == L'《' || c == L'》') continue;
-        result.push_back(static_cast<wchar_t>(std::towlower(c)));
-    }
-    if (std::any_of(result.begin(), result.end(), [](wchar_t c) { return c >= 0x3400 && c <= 0xfaff; })) {
-        std::wstring simplified(result.size(), L'\0');
-        const auto length = static_cast<int>(result.size());
-        if (LCMapStringEx(L"zh-CN", LCMAP_SIMPLIFIED_CHINESE, result.data(), length,
-                          simplified.data(), length, nullptr, nullptr, 0) == length) return simplified;
-    }
-    return result;
-}
-bool Separator(wchar_t c) {
-    return c==L'/'||c==L'／'||c==L','||c==L'，'||c==L'、'||c==L'&'||c==L'＆'||c==L';'||c==L'；';
-}
-std::wstring SplitFeatured(std::wstring_view value) {
-    std::wstring text(value);
-    for (auto pos = text.find_first_of(L"fF"); pos != text.npos; pos = text.find_first_of(L"fF", pos + 1)) {
-        if (!pos || !std::iswspace(text[pos - 1])) continue;
-        const auto end = text.find_first_of(L" \t", pos);
-        if (end == text.npos) break;
-        auto token = text.substr(pos, end - pos);
-        for (auto& c : token) c = static_cast<wchar_t>(std::towlower(c));
-        if (token == L"feat" || token == L"feat." || token == L"ft" || token == L"ft." || token == L"featuring")
-            text.replace(pos, end - pos, L"/");
-    }
-    return text;
-}
-std::wstring SearchArtists(std::wstring_view value) {
-    std::wstring result;
-    bool space=false;
-    for(const auto ch:SplitFeatured(value)){
-        if(Separator(ch)||std::iswspace(ch)){space=!result.empty();continue;}
-        if(space)result.push_back(L' ');
-        result.push_back(ch);space=false;
-    }
-    return result;
-}
-std::vector<std::wstring> Artists(std::wstring_view value) {
-    std::vector<std::wstring> result;
-    std::wstring part;
-    auto all = SplitFeatured(value);
-    all.push_back(L'/');
-    for (const wchar_t c : all) {
-        if (Separator(c)) {
-            if (auto n = Normal(part); !n.empty()) {
-                if(n==L"jay")n=L"周杰伦";
-                result.push_back(std::move(n));
-            }
-            part.clear();
-        } else part.push_back(c);
-    }
-    std::sort(result.begin(),result.end());
-    result.erase(std::unique(result.begin(),result.end()),result.end());
-    return result;
-}
-
+using island_settings::Bytes;
+using island_settings::Borrow;
+using dynamic_island::ffi::Text;
+using dynamic_island::ffi::View;
 struct Request { std::string key; std::wstring title, artist; double duration = 0; std::uint64_t generation = 0; std::string songId{}; };
-
-// BrimDeck FitOf accepts title + duration when a player omits the artist.
-// Only use this fallback if the matching results agree on the artist.
 struct Candidate { std::string id; double length = 0, score = 0; std::string artwork; };
-std::optional<Candidate> Match(const Json& page, const Request& request, std::string_view skip = {}) {
-    if (!page.is_object() || !page.contains("tracks") || !page["tracks"].is_array()) return {};
-    const auto title = Normal(request.title);
-    const auto artists = Artists(request.artist);
-    if(title.empty()||(artists.empty()&&(!request.artist.empty()||request.duration<=1)))return {};
-    std::vector<std::wstring> inferredArtists;
-    std::optional<Candidate> best;
-    for (const auto& item : page["tracks"]) {
-        if (!item.is_object() || !item.contains("id") || !item["id"].is_string() || !item.contains("title") ||
-            !item["title"].is_string()||!item.contains("artist")||!item["artist"].is_string()||
-            ypm::CatalogId(item["id"].get_ref<const std::string&>()).empty()) continue;
-        if (!skip.empty() && ypm::CatalogId(item["id"].get_ref<const std::string&>()) == skip) continue;
-        const auto raw = text::Wide(item["title"].get<std::string>());
-        if (Normal(raw) != title) continue;
-        // "A / B" (player) and "B, A" (catalog) are equivalent. A alone or
-        // A with an unrelated collaborator must not select another recording.
-        auto credited=Artists(text::Wide(item["artist"].get_ref<const std::string&>()));
-        if(credited.empty()||(!artists.empty()&&credited!=artists))continue;
-        double score = 0;
-        if (raw.find_first_of(L"(（[【") != raw.npos && request.title.find_first_of(L"(（[【") == std::wstring::npos) score += 20;
-        if(item.contains("duration")&&!item["duration"].is_number())continue;
-        const double length = item.value("duration", 0.0);
-        if(!std::isfinite(length)||length<0||length>86400)continue;
-        if (request.duration > 1 && length > 1) {
-            const double gap = std::abs(length - request.duration);
-            if (gap > 2) continue; // BrimDeck FitOf: allow rounded player durations.
-            score += gap;
-        } else if (request.duration > 1) score += 9;
-        if(artists.empty()){
-            if(length<=1)continue;
-            if(!inferredArtists.empty()&&inferredArtists!=credited)return {};
-            inferredArtists=std::move(credited);
-        }
-        if (!best || score < best->score) {
-            std::string artwork;
-            if(item.contains("artwork")&&item["artwork"].is_string())
-                artwork=item["artwork"].get<std::string>();
-            best=Candidate{item["id"].get<std::string>(),length,score,std::move(artwork)};
-        }
+struct CatalogRow {Bytes id,title,artist; double length;};
+struct Pick {std::size_t index; double score;};
+struct Step {double duration;bool keepIfEmpty,retryIfEmpty;};
+static_assert(sizeof(CatalogRow)==56&&sizeof(Pick)==16&&sizeof(Step)==16);
+extern "C" {
+void lens_island_catalog_text(Text,bool,island_settings::Writer) noexcept;
+Pick lens_island_catalog_match(Text,Text,double,Bytes,const CatalogRow*,std::size_t) noexcept;
+Step lens_island_catalog_step(double,double,bool,bool) noexcept;
+}
+std::wstring CatalogText(std::wstring_view value,bool search){
+    std::string result;
+    lens_island_catalog_text(View(value),search,island_settings::Write(result));
+    return text::Wide(result);
+}
+[[maybe_unused]] std::wstring Normal(std::wstring_view value){return CatalogText(value,false);}
+std::wstring SearchArtists(std::wstring_view value){return CatalogText(value,true);}
+
+// Only lend fields required for scoring. The JSON and artwork stay on this worker.
+std::optional<Candidate> Match(const Json& page,const Request& request,std::string_view skip={}){
+    const auto tracks=page.find("tracks");
+    if(tracks==page.end()||!tracks->is_array())return {};
+    std::vector<CatalogRow> rows;
+    rows.reserve(tracks->size());
+    for(const auto& item:*tracks){
+        const auto field=[&](const char* key)->Bytes{
+            const auto it=item.find(key);
+            return it!=item.end()&&it->is_string()?Borrow(it->get_ref<const std::string&>()):Bytes{};
+        };
+        const auto d=item.find("duration");
+        rows.push_back({field("id"),field("title"),field("artist"),
+            d==item.end()?0.0:d->is_number()?d->get<double>():-1.0});
     }
-    return best;
+    const auto pick=lens_island_catalog_match(View(request.title),View(request.artist),
+        request.duration,Borrow(skip),rows.data(),rows.size());
+    if(pick.index>=rows.size())return {};
+    const auto& item=(*tracks)[pick.index];
+    const auto art=item.find("artwork");
+    return Candidate{item.at("id").get<std::string>(),rows[pick.index].length,pick.score,
+        art!=item.end()&&art->is_string()?art->get<std::string>():std::string{}};
 }
 
 // Production and the isolated transport test share all request construction.
@@ -178,19 +139,19 @@ std::vector<music::LyricLine> LookupText(const Request& request,const music::aut
     const auto query=text::Utf8(request.artist.empty()?request.title:request.title+L" "+SearchArtists(request.artist));
     if(query.empty()||query.size()>512)return {};
     const auto page=music::online::Execute(Provider::Netease,"search",{{"query",query},{"limit",10}},nullptr,cancelled,exchange);
-    // Like BrimDeck's FindNetease, try a second matching release when the
-    // first has no lyrics. Only retry with a verified duration and unique ID.
     auto match = Match(page, request);
-    for (int attempt = 0; match && attempt < 2; ++attempt) {
-        if (cancelled()) return {};
-        const auto payload = ypm::RequestLyrics(match->id, cancelled, exchange);
-        if (cancelled()) return {};
-        auto lines = ypm::Parse(payload, match->length > 0 ? match->length : request.duration).lines;
-        if (selected && (!attempt || !lines.empty())) *selected = *match;
-        if (!lines.empty()) return lines;
-        if (attempt || request.duration <= 1 || (payload.contains("pureMusic") && payload["pureMusic"] == true)) break;
-        match = Match(page, request, ypm::CatalogId(match->id));
-        if (!match || match->length <= 1) break;
+    for(bool second=false;match;second=true){
+        if(cancelled())return {};
+        const auto payload=ypm::RequestLyrics(match->id,cancelled,exchange);
+        if(cancelled())return {};
+        const auto step=lens_island_catalog_step(request.duration,match->length,second,
+            payload.contains("pureMusic")&&payload["pureMusic"]==true);
+        auto lines=ypm::Parse(payload,step.duration).lines;
+        if(selected&&(step.keepIfEmpty||!lines.empty()))*selected=*match;
+        if(!lines.empty())return lines;
+        if(!step.retryIfEmpty)break;
+        match=Match(page,request,ypm::CatalogId(match->id));
+        if(!match||match->length<=1)break;
     }
     return {};
 }
@@ -211,17 +172,18 @@ struct ExternalLyrics::Impl {
         double duration=0;
         std::string thumbnail,artwork;
     };
-    std::map<std::string, Entry> cache;
-    std::deque<std::string> order;
-
-    // UI-thread state: the current track. Position always belongs to the player.
-    std::string key;
-    bool requested = false;
+    std::array<Entry,12> cache;
+    std::unique_ptr<caption_cache::Cache,decltype(&caption_cache::lens_island_cache_drop)> lookup{
+        caption_cache::lens_island_cache_new(),caption_cache::lens_island_cache_drop};
+    Entry* Current(){
+        const auto slot=lens_island_cache_current(lookup.get());
+        return slot<cache.size()?&cache[slot]:nullptr;
+    }
     std::atomic<std::uint64_t> coverGeneration{0};
     bool coverBusy=false;
     struct CoverJob {
         std::shared_ptr<Impl> owner;
-        std::string key,url;
+        std::string url;
         std::uint64_t token;
     };
     static void CALLBACK ReadCover(PTP_CALLBACK_INSTANCE,void* raw) noexcept{
@@ -232,17 +194,17 @@ struct ExternalLyrics::Impl {
         try{if(!cancelled())data=ypm::RequestCover(job->url,cancelled);}catch(...){}
         std::lock_guard guard(state->mutex);
         state->coverBusy=false;
-        if(cancelled()||state->key!=job->key)return;
-        const auto found=state->cache.find(job->key);
-        if(found==state->cache.end()||found->second.thumbnail!=job->url)return;
-        found->second.artwork=std::move(data);
-        found->second.thumbnail.clear(); // No polling loop on missing artwork.
+        if(cancelled())return;
+        auto* entry=state->Current();
+        if(!entry||entry->thumbnail!=job->url)return;
+        entry->artwork=std::move(data);
+        entry->thumbnail.clear(); // No polling loop on missing artwork.
     }
     // Called with mutex held after the lyric result has already been published.
     // One bounded, optional pool job cannot delay text for a later selection.
     void QueueCover(const std::shared_ptr<Impl>& owner,const std::string& url){
         if(coverBusy||url.empty())return;
-        auto job=std::make_unique<CoverJob>(CoverJob{owner,key,url,++coverGeneration});
+        auto job=std::make_unique<CoverJob>(CoverJob{owner,url,++coverGeneration});
         if(TrySubmitThreadpoolCallback(ReadCover,job.get(),nullptr)){
             coverBusy=true;
             job.release();
@@ -289,11 +251,7 @@ struct ExternalLyrics::Impl {
             std::lock_guard lock(mutex);
             if (stop) return;
             if(generation.load()!=request.generation)continue;
-            if (!cache.count(request.key)) {
-                order.push_back(request.key);
-                while (order.size() > 12) { cache.erase(order.front()); order.pop_front(); }
-            }
-            cache[request.key] = std::move(entry);
+            cache[lens_island_cache_store(lookup.get(),entry.at,entry.failed,bool(entry.cues))]=std::move(entry);
         }
     }
 };
@@ -317,11 +275,11 @@ void ExternalLyrics::ApplyCover(dynamic_island::Media& media) {
     auto& album=impl_->album; // Only the UI thread swaps this pointer.
     if(!media.available||!media.artwork.empty()||ypm::CatalogId(media.neteaseSongId).empty())return;
     const auto key=media.neteaseSongId+"\n"+media.neteaseCover;
-    if(album&&album->key==key){
-        if(!album->done)return;
-        if(!album->art.empty()){media.artwork=album->art;return;}
-        if(GetTickCount64()-album->completed<60000)return;
-    }
+    // Only inspect worker-owned payloads after observing completion.
+    const bool same=album&&album->key==key,done=same&&album->done;
+    const auto plan=caption_cache::lens_island_album(same,done,done&&!album->art.empty(),done?GetTickCount64()-album->completed:0);
+    if(plan==caption_cache::Cover::Wait)return;
+    if(plan==caption_cache::Cover::Use){media.artwork=album->art;return;}
     if(album)album->cancelled=true;
     album=std::make_shared<Impl::Album>();album->key=key;
     try{
@@ -345,90 +303,61 @@ void ExternalLyrics::Clear(bool keepCover) {
     auto& s = *impl_;
     if(!keepCover&&s.album){s.album->cancelled=true;s.album.reset();}
     std::lock_guard lock(s.mutex);
-    if (!s.key.empty()){++s.generation;++s.coverGeneration;}
-    s.key.clear();
-    s.requested = false;
+    if(lens_island_cache_clear(s.lookup.get())){++s.generation;++s.coverGeneration;}
     s.pending.reset();
 }
 
 dynamic_island::LyricCues ExternalLyrics::Matched() const{
     std::lock_guard guard(impl_->mutex);
-    const auto entry=impl_->cache.find(impl_->key);
-    return entry==impl_->cache.end()?nullptr:entry->second.cues;
+    const auto* entry=impl_->Current();
+    return entry?entry->cues:nullptr;
 }
 double ExternalLyrics::Duration() const{
     std::lock_guard guard(impl_->mutex);
-    const auto entry=impl_->cache.find(impl_->key);
-    return entry==impl_->cache.end()?0:entry->second.duration;
+    const auto* entry=impl_->Current();
+    return entry?entry->duration:0;
 }
 const char* ExternalLyrics::Apply(dynamic_island::Media& media) {
     auto& s = *impl_;
     const auto now = GetTickCount64();
     media.lyrics.reset();
-    if (!media.available || !std::isfinite(media.position) || media.position<0 ||
-        !std::isfinite(media.duration) || media.duration<0 || media.duration>86400 || media.position>86400 ||
-        Normal(media.title).empty()||(ypm::CatalogId(media.neteaseSongId).empty()&&
-        (media.artist.empty()?media.duration<=1:Artists(media.artist).empty()))) { Clear(); return "waiting"; }
-    // Do not submit local paths, URLs or unusual control strings as metadata.
-    for(const auto* field:{&media.title,&media.artist}){
-        if(field->empty())continue;
-        if(field->size()>220||field->find_first_of(L"\\\r\n")!=field->npos||field->find(L"://")!=field->npos||
-           field->front()==L'/'||std::any_of(field->begin(),field->end(),[](wchar_t c){return c<32;})){
-            Clear();return "waiting";
-        }
+    std::string key;
+    if(!caption_cache::lens_island_metadata(island_playback::Read(media),
+        island_settings::Borrow(media.neteaseSongId),island_settings::Write(key))){
+        Clear();return "waiting";
     }
-    const auto key = media.app + "\n" + media.id + "\n" + media.neteaseSongId + "\n" + text::Utf8(media.title) + "\n" +
-                     text::Utf8(media.artist) + "\n" + std::to_string(std::lround(media.duration));
     std::lock_guard guard(s.mutex);
-    if (key != s.key) {
-        ++s.generation;++s.coverGeneration;s.pending.reset();
-        s.key = key;
-        s.requested = false;
+    const auto plan=lens_island_cache_select(s.lookup.get(),island_settings::Borrow(key),now,media.playing,
+        media.positionKnown,!media.artwork.empty(),s.coverBusy);
+    if(plan.changed){++s.generation;++s.coverGeneration;s.pending.reset();}
+    if(plan.cancelCover)++s.coverGeneration;
+    if(plan.slot<s.cache.size()){
+        const auto& entry=s.cache[plan.slot];
+        if(plan.cover){
+            if(!entry.artwork.empty())media.artwork=entry.artwork;
+            else if(media.playing)s.QueueCover(impl_,entry.thumbnail);
+        }
+        if(plan.show)media.lyrics=entry.cues;
+    }else if(plan.request){
+        if (!worker_.joinable()) {
+            try {
+                worker_ = std::thread([state = impl_] {
+                    state->Run();
+                    std::lock_guard finished(state->mutex);
+                    state->done = true;
+                    state->wake.notify_all();
+                });
+            } catch (...) { return "offline"; }
+        }
+        const auto evicted=lens_island_cache_begin(s.lookup.get());
+        if(evicted<s.cache.size())s.cache[evicted]={};
+        s.pending=Request{key,media.title,media.artist,media.duration,++s.generation,media.neteaseSongId};
+        s.wake.notify_all();
+    }else if(plan.cancel){
+        ++s.generation;
+        s.pending.reset();
     }
-
-    dynamic_island::LyricCues cues;
-    {
-        if(s.coverBusy&&(!media.playing||!media.artwork.empty()))++s.coverGeneration;
-        const auto found = s.cache.find(key);
-        const bool retry = found != s.cache.end() && found->second.failed &&
-                           now>=found->second.at && now-found->second.at>=60000;
-        if (found != s.cache.end() && !retry) {
-            if(media.artwork.empty()){
-                if(!found->second.artwork.empty())media.artwork=found->second.artwork;
-                else if(media.playing)s.QueueCover(impl_,found->second.thumbnail);
-            }
-            cues = found->second.cues;
-            if(!cues)return found->second.failed?"offline":"nomatch";
-        }
-        else if ((!s.requested || retry)&&media.playing) {
-            if (!worker_.joinable()) {
-                try {
-                    worker_ = std::thread([state = impl_] {
-                        state->Run();
-                        std::lock_guard finished(state->mutex);
-                        state->done = true;
-                        state->wake.notify_all();
-                    });
-                } catch (...) { return "offline"; }
-            }
-            s.requested = true;
-            if(retry){
-                s.cache.erase(found);
-                s.order.erase(std::remove(s.order.begin(),s.order.end(),key),s.order.end());
-            }
-            s.pending = Request{key, media.title, media.artist, media.duration, ++s.generation, media.neteaseSongId};
-            s.wake.notify_all();
-        }
-        else if(!media.playing&&s.requested){
-            ++s.generation;
-            s.requested=false;
-            s.pending.reset();
-        }
-    }
-    if (!cues) return s.requested?"searching":"waiting";
-    if(!media.positionKnown)return "timing";
-    media.lyrics = std::move(cues);
-    return "online";
+    return plan.status;
 }
 
 }  // namespace lume::shell

@@ -290,16 +290,20 @@ void Requests(){
 }
 }
 int main(int argc,char** argv){
-    if(argc==2&&std::string_view(argv[1])=="--brim"){
+    if(argc==2&&(std::string_view(argv[1])=="--brim"||std::string_view(argv[1])=="--brim-native")){
         using lume::platform::windows::InvokeBrim;
-        if(!InvokeBrim({{"op","musicTest"}}).value("ok",false))return 2;
         auto parsed=InvokeBrim({{"op","parse"},{"durationMs",18000},
             {"text","[00:01.00]<00:01.00>测试<00:02.00>行\n[00:05.00]下一行"}});
         auto lines=lume::shell::BrimLines(parsed,18);
         auto cues=lume::shell::LyricCuesOf(lines);
         if(!cues||cues->size()!=2||cues->front().text!=L"测试行"||cues->front().words.size()!=2||
             cues->front().words[1].start!=2||cues->back().start!=5)return 3;
-        std::cout<<"PASS: BrimDeck C# playback and mocked HTTP, timed words across the native bridge.\n";
+        if(!InvokeBrim({{"op","providerTest"}}).value("ok",false))return 5;
+        if(GetModuleHandleW(L"hostfxr.dll")||GetModuleHandleW(L"coreclr.dll"))return 4;
+        std::cout<<"PASS: timed words and simulated metadata through Rust without loading .NET.\n";
+        if(!InvokeBrim({{"op","musicTest"}}).value("ok",false))return 2;
+        if(GetModuleHandleW(L"hostfxr.dll")||GetModuleHandleW(L"coreclr.dll"))return 6;
+        std::cout<<"PASS: Brim playback and command fixtures without .NET.\n";
         return 0;
     }
     try{EnhancedLrc();RecordingFit();Parsing();Requests();}

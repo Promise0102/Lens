@@ -1,5 +1,7 @@
 package com.doraemon.windsend.ui.history
 
+import com.doraemon.windsend.ui.rust.RustUi
+import com.doraemon.windsend.ui.rust.bit
 import android.content.Context
 import android.content.res.Resources
 import android.net.Uri
@@ -8,7 +10,6 @@ import androidx.core.net.toUri
 import com.doraemon.windsend.R
 import com.doraemon.windsend.diagnostics.DiagnosticOperationContext
 import com.doraemon.windsend.feedback.copyMessage
-import com.doraemon.windsend.history.HistoryContentType
 import com.doraemon.windsend.history.HistoryFileItem
 import com.doraemon.windsend.history.HistoryTextContent
 import com.doraemon.windsend.history.HistoryUriAccess
@@ -87,12 +88,10 @@ internal class HistoryActionCoordinator(
         item: HistoryFileItem,
         reportFeedback: (message: String, isError: Boolean) -> Unit,
     ) {
-        if (item.isDirectory) return
-        if (item.isImage) {
-            onOpenImagePreview(entry, item)
-            return
+        when (RustUi.page(42, intArrayOf(item.isDirectory.bit(), item.isImage.bit()))[0]) {
+            1 -> onOpenImagePreview(entry, item)
+            2 -> openExternalFile(item, reportFeedback)
         }
-        openExternalFile(item, reportFeedback)
     }
 
     fun openExternalFile(
@@ -166,10 +165,14 @@ internal class HistoryActionCoordinator(
         entry: TransferHistoryEntry,
         reportFeedback: (message: String, isError: Boolean) -> Unit,
     ): HistoryTextContent.Complete? {
-        val message = when (val content = repository.loadTextContent(entry)) {
-            is HistoryTextContent.Complete -> return content
-            is HistoryTextContent.Partial -> R.string.history_text_partial_action
-            HistoryTextContent.Unavailable -> R.string.history_text_unavailable
+        val content = repository.loadTextContent(entry)
+        val plan = RustUi.page(48, intArrayOf(
+            (content is HistoryTextContent.Complete).bit(), (content is HistoryTextContent.Partial).bit(),
+        ))
+        val message = when (plan[0]) {
+            0 -> return content as HistoryTextContent.Complete
+            1 -> R.string.history_text_partial_action
+            else -> R.string.history_text_unavailable
         }
         reportFeedback(resources.getString(message), true)
         return null
@@ -189,38 +192,50 @@ internal class HistoryActionCoordinator(
         entry: TransferHistoryEntry,
         reportFeedback: (message: String, isError: Boolean) -> Unit,
     ) {
-        when (entry.contentType) {
-            HistoryContentType.TEXT -> scope.launch {
+        val item = entry.filesPayload.firstItem
+        val command = RustUi.page(
+            42, intArrayOf(
+                entry.contentType.dbValue, (item != null).bit(), (item?.hasUsableUri == true).bit(),
+                HistoryActionPolicy.supportsOpenSavedFolder(entry).bit(),
+            ),
+        )
+        when (command[0]) {
+            1 -> scope.launch {
                 val content = loadTextForAction(entry, reportFeedback) ?: return@launch
                 copyText(entry, content, reportFeedback)
             }
+            2 -> openFileItem(entry, checkNotNull(item), reportFeedback)
+            3 -> onOpenImagePreview(entry, checkNotNull(item))
+            4 -> openSavedFolder(entry, reportFeedback)
+            5 -> onOpenEntryDetail(entry)
+            else -> reportFeedback(resources.getString(R.string.history_file_unavailable), true)
+        }
+    }
 
-            HistoryContentType.IMAGE -> {
-                val imageItem = entry.filesPayload.firstItem
-                if (imageItem != null && imageItem.hasUsableUri) {
-                    onOpenImagePreview(entry, imageItem)
-                } else {
-                    reportFeedback(resources.getString(R.string.history_file_unavailable), true)
-                }
-            }
+    private fun delivery(entry: TransferHistoryEntry, resend: Boolean) =
+        RustUi.page(43, intArrayOf(resend.bit(), entry.contentType.dbValue, -1, 0))[0]
 
-            HistoryContentType.FILE -> {
-                val fileItem = entry.filesPayload.firstItem
-                if (fileItem != null) {
-                    openFileItem(entry, fileItem, reportFeedback)
-                } else {
-                    reportFeedback(resources.getString(R.string.history_file_unavailable), true)
-                }
-            }
+    private class FileDelivery(val command: Int, val files: List<HistoryFileItem>)
 
-            HistoryContentType.BATCH -> {
-                if (HistoryActionPolicy.supportsOpenSavedFolder(entry)) {
-                    openSavedFolder(entry, reportFeedback)
-                } else {
-                    onOpenEntryDetail(entry)
-                }
+    private suspend fun readableFiles(entry: TransferHistoryEntry, resend: Boolean): FileDelivery {
+        val items = entry.filesPayload.items
+        val state = IntArray(2 + items.size)
+        state[0] = resend.bit()
+        items.forEachIndexed { i, file ->
+            state[2 + i] = file.isDirectory.bit() or ((file.locationUri != null).bit() shl 1)
+        }
+        val probes = RustUi.page(47, state)
+        for (i in 1 until probes.size) {
+            val index = probes[i]
+            val item = items[index]
+            if (HistoryThumbnailLoader.isUriReadable(context, item.locationUri)) {
+                state[2 + index] = state[2 + index] or 4 or (item.isImage.bit() shl 3) or
+                    ((item.uriAccess == HistoryUriAccess.PERSISTENT).bit() shl 4)
             }
         }
+        state[1] = 1
+        val result = RustUi.page(47, state)
+        return FileDelivery(result[0], List(result.size - 1) { items[result[it + 1]] })
     }
 
     fun shareEntry(
@@ -228,7 +243,7 @@ internal class HistoryActionCoordinator(
         reportFeedback: (message: String, isError: Boolean) -> Unit,
     ) {
         val chooserTitle = resources.getString(R.string.feedback_share_chooser)
-        if (entry.contentType == HistoryContentType.TEXT) {
+        if (delivery(entry, resend = false) == 1) {
             scope.launch {
                 val content = loadTextForAction(entry, reportFeedback) ?: return@launch
                 if (!FileActionLauncher.shareText(context, content.text, chooserTitle)) {
@@ -238,20 +253,18 @@ internal class HistoryActionCoordinator(
             return
         }
         scope.launch {
-            val accessible = entry.filesPayload.items.filter { item ->
-                !item.isDirectory && HistoryThumbnailLoader.isUriReadable(context, item.locationUri)
-            }
-            if (accessible.isEmpty()) {
-                reportFeedback(resources.getString(R.string.history_share_no_files), true)
-                return@launch
+            val batch = readableFiles(entry, resend = false)
+            val accessible = batch.files
+            val mime = when (batch.command) {
+                3 -> accessible.first().mimeType ?: FileActionLauncher.mimeTypeForFileName(accessible.first().name)
+                4 -> "image/*"
+                5 -> "*/*"
+                else -> {
+                    reportFeedback(resources.getString(R.string.history_share_no_files), true)
+                    return@launch
+                }
             }
             val uris = accessible.mapNotNull { it.locationUri?.toUri() }
-            val mime = when {
-                accessible.size == 1 -> accessible.first().mimeType
-                    ?: FileActionLauncher.mimeTypeForFileName(accessible.first().name)
-                accessible.all { it.isImage } -> "image/*"
-                else -> "*/*"
-            }
             if (!FileActionLauncher.shareFiles(context, uris, mime, chooserTitle)) {
                 reportFeedback(resources.getString(R.string.feedback_share_failed), true)
             }
@@ -263,7 +276,7 @@ internal class HistoryActionCoordinator(
         targetDevice: DeviceProfile,
         postScreenFeedback: (message: String, isError: Boolean) -> Unit,
     ) {
-        if (entry.contentType == HistoryContentType.TEXT) {
+        if (delivery(entry, resend = true) == 1) {
             val opId = nextDiagnosticOpId()
             scope.launch(DiagnosticOperationContext(opId)) {
                 val content = loadTextForAction(entry, postScreenFeedback) ?: return@launch
@@ -273,7 +286,7 @@ internal class HistoryActionCoordinator(
                 } catch (err: CancellationException) {
                     throw err
                 } catch (err: Throwable) {
-                    if (err !is ProtocolException) {
+                    if (RustUi.page(48, intArrayOf((err is ProtocolException).bit()))[0] != 0) {
                         onRecordActionFailure(targetDevice.id, opId, err)
                     }
                     onPostFeedback(OperationFailure.from(err).toActionFeedback(resources, opId))
@@ -282,19 +295,17 @@ internal class HistoryActionCoordinator(
             return
         }
         scope.launch {
-            val accessible = entry.filesPayload.items.filter { item ->
-                !item.isDirectory && HistoryThumbnailLoader.isUriReadable(context, item.locationUri)
-            }
-            if (accessible.isEmpty()) {
-                postScreenFeedback(resources.getString(R.string.history_resend_files_unavailable), true)
-                return@launch
+            val batch = readableFiles(entry, resend = true)
+            val accessible = batch.files
+            val access = when (batch.command) {
+                6 -> HistoryUriAccess.PERSISTENT
+                7 -> HistoryUriAccess.TEMPORARY
+                else -> {
+                    postScreenFeedback(resources.getString(R.string.history_resend_files_unavailable), true)
+                    return@launch
+                }
             }
             val uris = accessible.mapNotNull { it.locationUri?.toUri() }
-            val access = if (accessible.all { it.uriAccess == HistoryUriAccess.PERSISTENT }) {
-                HistoryUriAccess.PERSISTENT
-            } else {
-                HistoryUriAccess.TEMPORARY
-            }
             // Post start hint before starting upload so a synchronous DEVICE_BUSY_LOCAL rejection
             // supersedes the start toast instead of being overwritten by it.
             postScreenFeedback(resources.getString(R.string.history_resend_upload_started, targetDevice.name), false)

@@ -6,6 +6,7 @@
 
 namespace lume::platform::windows {
 class LayeredSurface;
+struct RustWidgetCanvas;
 struct WidgetRect { float x=0,y=0,width=0,height=0; };
 struct WidgetBitmap { unsigned width=0,height=0;std::vector<std::uint32_t> pixels; };
 enum class WidgetTextAlign { Left,Center,Right };
@@ -83,8 +84,15 @@ public:
     std::size_t CachedBitmaps()const;
     std::uint64_t SurfaceGeneration() const;
 private:
-    bool EndFrame();
-    struct State;
-    std::unique_ptr<State> state_;
+    friend struct WidgetCanvasView;
+    explicit WidgetCanvas(RustWidgetCanvas* borrowed):state_(borrowed){}
+    RustWidgetCanvas* state_;
+};
+// The Rust controller owns the draw target. A feature borrows a canvas only
+// for its synchronous draw call, including when the feature closes its HWND.
+struct WidgetCanvasView {
+    WidgetCanvas canvas;
+    explicit WidgetCanvasView(RustWidgetCanvas* c):canvas(c){}
+    ~WidgetCanvasView(){canvas.state_=nullptr;}
 };
 }

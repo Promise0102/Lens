@@ -1,45 +1,25 @@
 package com.doraemon.windsend.ui.diagnostics
 
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
+import com.doraemon.windsend.ui.rust.NativeFeed
+import com.doraemon.windsend.ui.rust.PanelStyle
+import androidx.compose.runtime.key
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.viewinterop.AndroidView
+import com.doraemon.windsend.ui.rust.bit
+import com.doraemon.windsend.ui.rust.RustBox
+import com.doraemon.windsend.ui.rust.RustLabelAction
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material.icons.outlined.PlayArrow
-import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.Share
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import com.doraemon.windsend.ui.rust.UiAction
+import com.doraemon.windsend.ui.rust.Chrome
+import com.doraemon.windsend.ui.rust.rustChrome
+import com.doraemon.windsend.ui.rust.RustDialog
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
+import com.doraemon.windsend.ui.rust.RustText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -53,10 +33,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalResources
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -67,19 +46,25 @@ import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.diagnostics.DiagnosticStats
 import com.doraemon.windsend.diagnostics.PersistedEventHistory
-import com.doraemon.windsend.platform.ProvideAppClipboard
 import com.doraemon.windsend.platform.UserErrorMessageMapper
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.runtime.StartupMetrics
 import com.doraemon.windsend.ui.layout.centeredMaxContentWidth
-import com.doraemon.windsend.ui.layout.withoutBottom
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-@OptIn(ExperimentalMaterial3Api::class)
+private enum class LogCommand(val label: Int, val icon: String) {
+    Check(R.string.diagnostics_self_check, "play"),
+    Clear(R.string.diagnostics_clear_logs, "delete"),
+    Copy(R.string.diagnostics_menu_copy_visible, "content_copy"),
+    Visible(R.string.diagnostics_menu_export_visible, "share"),
+    Filtered(R.string.diagnostics_menu_export_filtered, "share"),
+    Full(R.string.diagnostics_menu_export_full, "description"),
+}
+
 @Composable
 fun DiagnosticsScreen(
     recorder: DiagnosticRecorder,
@@ -95,7 +80,7 @@ fun DiagnosticsScreen(
         filterSummary: String,
         deviceNamesById: Map<String, String>,
     ) -> Result<Unit>,
-) = ProvideAppClipboard {
+) {
     val layoutDirection = LocalLayoutDirection.current
     val resources = LocalResources.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -207,6 +192,23 @@ fun DiagnosticsScreen(
     }
     val filtersActive = hasActiveDiagnosticFilters(searchQuery, minLevelFilter, stageFilter)
 
+    val width = LocalWindowInfo.current.containerDpSize.width.value.toInt()
+    val density = LocalDensity.current
+    val scale = (density.fontScale * 1000).toInt()
+    val disk = sourceMode == DiagnosticLogSource.DISK_HISTORY
+    val layout = remember(filteredChronological.size, filtersActive, isLoadingDisk, disk, width, scale,
+        searchQuery.isNotEmpty(), minLevelFilter, stageFilter) {
+        LogPlan(intArrayOf(filteredChronological.size, filtersActive.bit(), isLoadingDisk.bit(),
+            disk.bit(), width, scale, searchQuery.isNotEmpty().bit(), DiagnosticLevel.entries.size,
+            DiagnosticStage.entries.size, minLevelFilter.ordinal, stageFilter?.ordinal ?: -1))
+    }
+    val page = layout.menu
+    val compact = page[3] != 0
+    val cursor = rememberSaveable { intArrayOf(-1, -1, -1, 0) }
+    val crashes = remember(persistedHistory, disk) {
+        if (disk) persistedHistory?.let { countRecordedCrashes(it.events) } ?: 0 else 0
+    }
+
     fun showImmediateSnackbar(message: String) {
         scope.launch {
             snackbarHostState.currentSnackbarData?.dismiss()
@@ -267,321 +269,96 @@ fun DiagnosticsScreen(
         stageFilter = null
     }
 
-    Scaffold(
-        snackbarHost = { SnackbarHost(snackbarHostState) },
-        topBar = {
-            TopAppBar(
-                title = { Text(stringResource(R.string.diagnostics_title)) },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            Icons.AutoMirrored.Outlined.ArrowBack,
-                            contentDescription = stringResource(R.string.common_back),
-                        )
-                    }
-                },
-                actions = {
-                    IconButton(
-                        onClick = {
-                            emitSelfCheckTrace(recorder)
-                            refreshTick++
-                            showImmediateSnackbar(
-                                resources.getString(R.string.diagnostics_self_check_recorded),
-                            )
-                        },
-                    ) {
-                        Icon(
-                            Icons.Outlined.PlayArrow,
-                            contentDescription = stringResource(R.string.diagnostics_self_check),
-                        )
-                    }
-                    IconButton(onClick = { refreshTick++ }) {
-                        Icon(
-                            Icons.Outlined.Refresh,
-                            contentDescription = stringResource(R.string.diagnostics_refresh),
-                        )
-                    }
-                    IconButton(onClick = { showClearDialog = true }) {
-                        Icon(
-                            Icons.Outlined.Delete,
-                            contentDescription = stringResource(R.string.diagnostics_clear_logs),
-                        )
-                    }
-                    Box {
-                        IconButton(onClick = { showExportMenu = true }) {
-                            Icon(
-                                Icons.Outlined.Share,
-                                contentDescription = stringResource(R.string.diagnostics_export),
-                            )
-                        }
-                        DropdownMenu(
-                            expanded = showExportMenu,
-                            onDismissRequest = { showExportMenu = false },
-                        ) {
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        stringResource(
-                                            R.string.diagnostics_menu_copy_visible,
-                                            filteredChronological.size,
-                                        ),
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        painter = painterResource(R.drawable.ic_content_copy),
-                                        contentDescription = null,
-                                    )
-                                },
-                                enabled = filteredChronological.isNotEmpty(),
-                                onClick = {
-                                    showExportMenu = false
-                                    copyVisibleEvents()
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        stringResource(
-                                            if (filtersActive) {
-                                                R.string.diagnostics_menu_export_filtered
-                                            } else {
-                                                R.string.diagnostics_menu_export_visible
-                                            },
-                                            filteredChronological.size,
-                                        ),
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(Icons.Outlined.Share, contentDescription = null)
-                                },
-                                enabled = filteredChronological.isNotEmpty(),
-                                onClick = {
-                                    showExportMenu = false
-                                    exportFilteredEvents()
-                                },
-                            )
-                            HorizontalDivider()
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.diagnostics_menu_export_full)) },
-                                leadingIcon = {
-                                    Icon(
-                                        painter = painterResource(R.drawable.ic_description),
-                                        contentDescription = null,
-                                    )
-                                },
-                                onClick = {
-                                    showExportMenu = false
-                                    scope.launch {
-                                        val result = onExportBundle()
-                                        result.onFailure { err ->
-                                            showImmediateSnackbar(
-                                                resources.getString(
-                                                    R.string.diagnostics_export_failed,
-                                                    UserErrorMessageMapper.formatThrowable(resources, err),
-                                                ),
-                                            )
-                                        }
-                                    }
-                                },
-                            )
-                        }
-                    }
-                },
-            )
-        },
-    ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding.withoutBottom(layoutDirection)),
-            contentAlignment = Alignment.TopCenter,
-        ) {
-            Column(
-                modifier = Modifier
-                    .centeredMaxContentWidth()
-                    .fillMaxSize()
-                    .padding(horizontal = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                StatsSummaryCard(
-                    stats = stats,
-                    startupMetrics = startupMetrics,
-                    diskHistory = persistedHistory.takeIf { sourceMode == DiagnosticLogSource.DISK_HISTORY },
-                    showLiveTailToggle = sourceMode == DiagnosticLogSource.CURRENT_SESSION,
-                    liveTailEnabled = liveTailEnabled,
-                    onToggleLiveTail = { liveTailEnabled = !liveTailEnabled },
-                )
-
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    val options = DiagnosticLogSource.entries
-                    options.forEachIndexed { index, option ->
-                        SegmentedButton(
-                            selected = sourceMode == option,
-                            onClick = { sourceMode = option },
-                            shape = SegmentedButtonDefaults.itemShape(index = index, count = options.size),
-                        ) {
-                            Text(
-                                stringResource(
-                                    when (option) {
-                                        DiagnosticLogSource.CURRENT_SESSION -> R.string.diagnostics_source_current
-                                        DiagnosticLogSource.DISK_HISTORY -> R.string.diagnostics_source_disk
-                                    },
-                                ),
-                            )
-                        }
-                    }
-                }
-
-                if (isLoadingDisk) {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                }
-
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    placeholder = {
-                        Text(
-                            text = stringResource(R.string.diagnostics_search_placeholder),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    },
-                    leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
-                    trailingIcon = if (searchQuery.isNotEmpty()) {
-                        {
-                            IconButton(onClick = { searchQuery = "" }) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Close,
-                                    contentDescription = stringResource(R.string.diagnostics_search_clear),
-                                )
-                            }
-                        }
-                    } else {
-                        null
-                    },
-                )
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    DiagnosticLevel.entries.forEach { level ->
-                        FilterChip(
-                            selected = minLevelFilter == level,
-                            onClick = { minLevelFilter = level },
-                            label = { Text("${level.name}+") },
-                        )
-                    }
-                }
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    FilterChip(
-                        selected = stageFilter == null,
-                        onClick = { stageFilter = null },
-                        label = { Text(stringResource(R.string.diagnostics_all_stages)) },
-                    )
-                    DiagnosticStage.entries.forEach { stage ->
-                        FilterChip(
-                            selected = stageFilter == stage,
-                            onClick = { stageFilter = if (stageFilter == stage) null else stage },
-                            label = { Text(stage.name) },
-                        )
-                    }
-                }
-
-                if (filtersActive) {
-                    FilteredActionsStrip(
-                        matchedCount = filteredChronological.size,
-                        totalCount = rawEvents.size,
-                        onCopyFiltered = ::copyVisibleEvents,
-                        onExportFiltered = ::exportFilteredEvents,
-                        onResetFilters = ::resetFilters,
-                    )
-                }
-
-                if (eventRows.isEmpty() && !isLoadingDisk) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth(),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = stringResource(
-                                if (filtersActive) {
-                                    R.string.diagnostics_filtered_empty_title
-                                } else {
-                                    R.string.diagnostics_empty_title
-                                },
-                            ),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(bottom = 16.dp + innerPadding.calculateBottomPadding()),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        items(items = eventRows, key = { it.key }) { row ->
-                            DiagnosticEventCard(
-                                itemKey = row.key,
-                                event = row.event,
-                                includeDate = sourceMode == DiagnosticLogSource.DISK_HISTORY,
-                                deviceNamesById = deviceNamesById,
-                                activeSearchQuery = searchQuery,
-                                onFilterByQuery = { query ->
-                                    searchQuery = query
-                                    minLevelFilter = DiagnosticLevel.TRACE
-                                    stageFilter = null
-                                },
-                                onCopy = {
-                                    val formatted = DiagnosticRecorder.formatEventForClipboard(
-                                        event = row.event,
-                                        deviceNameResolver = deviceNamesById::get,
-                                    )
-                                    val copied = onCopyEvent(formatted)
-                                    showImmediateSnackbar(
-                                        resources.getString(
-                                            if (copied) {
-                                                R.string.diagnostics_event_copied
-                                            } else {
-                                                R.string.history_copy_text_failed
-                                            },
-                                        ),
-                                    )
-                                },
-                            )
-                        }
-                    }
+    fun runCommand(command: LogCommand) {
+        showExportMenu = false
+        when (command) {
+            LogCommand.Check -> {
+                emitSelfCheckTrace(recorder)
+                refreshTick++
+                showImmediateSnackbar(resources.getString(R.string.diagnostics_self_check_recorded))
+            }
+            LogCommand.Clear -> showClearDialog = true
+            LogCommand.Copy -> copyVisibleEvents()
+            LogCommand.Visible, LogCommand.Filtered -> exportFilteredEvents()
+            LogCommand.Full -> scope.launch {
+                onExportBundle().onFailure { err ->
+                    showImmediateSnackbar(resources.getString(
+                        R.string.diagnostics_export_failed, UserErrorMessageMapper.formatThrowable(resources, err),
+                    ))
                 }
             }
         }
     }
 
+    val toolbar = buildList {
+        add(UiAction("back", resources.getString(R.string.common_back), tap = onBack))
+        if (!compact) add(UiAction("play", resources.getString(R.string.diagnostics_self_check)) { runCommand(LogCommand.Check) })
+        add(UiAction("refresh", resources.getString(R.string.diagnostics_refresh)) { refreshTick++ })
+        if (!compact) add(UiAction("delete", resources.getString(R.string.diagnostics_clear_logs)) { runCommand(LogCommand.Clear) })
+        add(UiAction(if (compact) "more" else "share", resources.getString(
+            if (compact) R.string.home_more_options else R.string.diagnostics_export)) { showExportMenu = true })
+    }
+    val commands = if (!showExportMenu) emptyList() else page.drop(5).map { id ->
+        val command = LogCommand.entries[id]
+        val scoped = command == LogCommand.Copy || command == LogCommand.Visible || command == LogCommand.Filtered
+        val text = if (scoped) resources.getString(command.label, filteredChronological.size)
+            else resources.getString(command.label)
+        UiAction(command.icon, text, !scoped || page[4] != 0) { runCommand(command) }
+    }
+    val colors = MaterialTheme.colorScheme
+    RustBox(
+        Modifier.fillMaxSize().rustChrome(Chrome.Page, fill = colors.background)
+            .windowInsetsPadding(WindowInsets.safeDrawing),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        key(colors, density, resources.configuration.locales, layoutDirection) {
+            AndroidView(
+                modifier = Modifier.centeredMaxContentWidth().fillMaxSize(),
+                factory = { context ->
+                    val feed = NativeFeed(context, resources, colors)
+                    DiagnosticWindow(feed, PanelStyle(colors.surface.luminance() < .5f, feed.accent,
+                        density.fontScale, feed.rtl), cursor)
+                },
+                update = { window ->
+                    window.chrome(toolbar, commands, showExportMenu) { showExportMenu = false }
+                    window.bind(layout, stats, startupMetrics, persistedHistory, crashes, liveTailEnabled,
+                        isLoadingDisk, eventRows, rawEvents.size, searchQuery, deviceNamesById,
+                        onQuery = { searchQuery = it },
+                        onLive = { liveTailEnabled = !liveTailEnabled },
+                        onSource = { sourceMode = it },
+                        onLevel = { minLevelFilter = it },
+                        onStage = { stageFilter = it },
+                        onFilter = { query ->
+                            searchQuery = query
+                            minLevelFilter = DiagnosticLevel.TRACE
+                            stageFilter = null
+                        },
+                        onCopy = { event ->
+                            val formatted = DiagnosticRecorder.formatEventForClipboard(event, deviceNamesById::get)
+                            showImmediateSnackbar(resources.getString(if (onCopyEvent(formatted))
+                                R.string.diagnostics_event_copied else R.string.history_copy_text_failed))
+                        },
+                        onCopyMatches = ::copyVisibleEvents,
+                        onExport = ::exportFilteredEvents,
+                        onReset = ::resetFilters,
+                    )
+                },
+            )
+        }
+        SnackbarHost(snackbarHostState, modifier = Modifier.align(Alignment.BottomCenter))
+    }
+
     if (showClearDialog) {
-        AlertDialog(
+        RustDialog(
             onDismissRequest = { showClearDialog = false },
-            title = { Text(stringResource(R.string.diagnostics_clear_title)) },
-            text = { Text(stringResource(R.string.diagnostics_clear_message)) },
+            title = { RustText(stringResource(R.string.diagnostics_clear_title)) },
+            text = { RustText(stringResource(R.string.diagnostics_clear_message)) },
             dismissButton = {
-                TextButton(onClick = { showClearDialog = false }) {
-                    Text(stringResource(R.string.common_cancel))
-                }
+                RustLabelAction(stringResource(R.string.common_cancel), onClick = { showClearDialog = false })
             },
             confirmButton = {
-                TextButton(
+                RustLabelAction(
+                    label = stringResource(R.string.common_clear),
                     onClick = {
                         showClearDialog = false
                         scope.launch {
@@ -590,9 +367,7 @@ fun DiagnosticsScreen(
                             refreshTick++
                         }
                     },
-                ) {
-                    Text(stringResource(R.string.common_clear))
-                }
+                )
             },
         )
     }

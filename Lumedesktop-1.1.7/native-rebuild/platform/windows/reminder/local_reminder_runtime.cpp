@@ -1,10 +1,10 @@
 #include "platform/windows/reminder/local_reminder_runtime.h"
 #include "core/todo/todo_model.h"
 #include "platform/windows/reminder/reminder_attention.h"
+#include "platform/windows/reminder/reminder_policy.h"
+#include "platform/windows/text_util.h"
 #include <unordered_map>
 #include <algorithm>
-#include <cwchar>
-#include <limits>
 #include <tuple>
 #include <utility>
 
@@ -21,37 +21,30 @@ void CALLBACK AttentionChanged(HWINEVENTHOOK hook, DWORD, HWND, LONG, LONG, DWOR
     const auto found = attentionTargets.find(hook);
     if (found != attentionTargets.end()) PostMessageW(found->second, kAttention, 0, 0);
 }
-constexpr UINT kRetryMilliseconds = 30000;
-std::wstring Wide(const std::string& text) {
-    if (text.empty() || text.size() > static_cast<std::size_t>((std::numeric_limits<int>::max)())) return {};
-    const int length = static_cast<int>(text.size());
-    const int count = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), length, nullptr, 0);
-    if (!count) return {};
-    std::wstring result(static_cast<std::size_t>(count), L'\0');
-    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), length, result.data(), count);
-    return result;
+namespace policy=reminder_policy;
+static_assert(static_cast<int>(LocalReminderError::LedgerLoadFailed)==3&&
+              static_cast<int>(LocalReminderError::LedgerWriteFailed)==4&&
+              static_cast<int>(LocalReminderError::PresenterFailed)==5&&
+              static_cast<int>(LocalReminderError::RepositoryUnavailable)==7);
+policy::Local LocalTime(const todo::ILocalTimePort& time,todo::Millis at){
+    const auto local=time.ToLocal(at);
+    if(!local)return {};
+    return {local->date.year,local->date.month,local->date.day,local->hour,local->minute,true};
 }
-std::wstring LocalText(const todo::ILocalTimePort& time, todo::Millis at) {
-    const auto local = time.ToLocal(at);
-    if (!local) return L"时间不可用";
-    wchar_t value[48]{};
-    std::swprintf(value, sizeof(value) / sizeof(value[0]), L"%04d-%02d-%02d %02d:%02d",
-                  local->date.year, local->date.month, local->date.day, local->hour, local->minute);
-    return value;
-}
-ReminderNotice Notice(const todo::TaskView& task, const todo::ILocalTimePort& time, todo::Millis now) {
-    ReminderNotice result{task.id, *task.reminderAt, Wide(task.title), {}, {}};
-    if (task.schedule) {
-        result.time = LocalText(time, task.schedule->startAt) + L" — " + LocalText(time, task.schedule->endAt);
-        result.status = now < task.schedule->startAt ? L"即将开始" : now < task.schedule->endAt ? L"进行中" : L"已结束";
-    } else {
-        result.time = LocalText(time, *task.reminderAt);
-        result.status = L"提醒时间已到";
-    }
+ReminderNotice Notice(const todo::TaskView& task,const todo::ILocalTimePort& time,todo::Millis now){
+    ReminderNotice result{task.id,*task.reminderAt,text::Wide(task.title),{},{}};
+    const auto start=task.schedule?task.schedule->startAt:*task.reminderAt;
+    const auto end=task.schedule?task.schedule->endAt:0;
+    const policy::Schedule schedule{LocalTime(time,start),task.schedule?LocalTime(time,end):policy::Local{},
+        start,end,now,task.schedule.has_value()};
+    policy::lens_reminder_label(schedule,&result,[](void* ctx,policy::Text when,policy::Text status)noexcept{
+        auto& notice=*static_cast<ReminderNotice*>(ctx);
+        notice.time.assign(when.ptr,when.size);notice.status.assign(status.ptr,status.size);
+    });
     return result;
 }
 bool Active(const todo::TaskView& task) {
-    return !task.id.empty() && !task.completed && !task.deletedAt && task.reminderAt.has_value();
+    return policy::lens_reminder_active(!task.id.empty(),task.completed,task.deletedAt.has_value(),task.reminderAt.has_value());
 }
 } // namespace
 
@@ -96,7 +89,7 @@ struct LocalReminderRuntime::Impl : std::enable_shared_from_this<Impl> {
         WatchAttention();
     }
     bool Work() const {
-        return started && !stopped && ((presenter && presenter->Count()) || pending || nextAt || retry);
+        return policy::lens_reminder_work(started,stopped,presenter&&presenter->Count(),pending,nextAt.has_value(),retry);
     }
     void Changed() {
         const State state{Work(), presenter ? presenter->Count() : 0, pending, error, ledger.Error()};
@@ -116,15 +109,63 @@ struct LocalReminderRuntime::Impl : std::enable_shared_from_this<Impl> {
     }
     void Arm(todo::Millis now) {
         CancelTimer();
-        if (!window || stopped || (!nextAt && !retry)) return;
-        std::uint64_t delay = retry ? kRetryMilliseconds : USER_TIMER_MAXIMUM;
-        if (nextAt) {
-            const auto difference = *nextAt > now ? static_cast<std::uint64_t>(*nextAt) - static_cast<std::uint64_t>(now) : 1ULL;
-            delay = (std::min)(delay, difference);
-        }
-        delay = (std::clamp)(delay, static_cast<std::uint64_t>(USER_TIMER_MINIMUM), static_cast<std::uint64_t>(USER_TIMER_MAXIMUM));
-        timerArmed = SetTimer(window, kTimer, static_cast<UINT>(delay), nullptr) != 0;
+        if(!window||stopped)return;
+        const auto delay=policy::lens_reminder_delay(now,nextAt.value_or(0),nextAt.has_value(),retry,
+            USER_TIMER_MINIMUM,USER_TIMER_MAXIMUM);
+        if(!delay)return;
+        timerArmed=SetTimer(window,kTimer,delay,nullptr)!=0;
         if (!timerArmed) { error = LocalReminderError::TimerFailed; retry = true; }
+    }
+    void Deliver(const std::vector<todo::TaskView>& due,todo::Millis now){
+        using policy::Effect;
+        using policy::Reply;
+        std::unique_ptr<policy::Batch,decltype(&policy::lens_reminder_drop)> batch{
+            policy::lens_reminder_batch(due.size(),bool(ports.deliver)),policy::lens_reminder_drop};
+        auto step=policy::lens_reminder_step(batch.get());
+        while(step.op!=Effect::Done){
+            const auto key=[&](){
+                const auto& task=due[step.index];
+                return reminder::Key{task.id,*task.reminderAt};
+            };
+            Reply reply=Reply::Yes;
+            switch(step.op){
+            case Effect::Offer:
+                if(!ports.deliver(Notice(due[step.index],*ports.time,now)))reply=Reply::No;
+                break;
+            case Effect::Mark:
+                if(!ledger.MarkHandled({key()}))reply=Reply::WriteFailed;
+                break;
+            case Effect::Allowed:if(!Allowed())reply=Reply::No;break;
+            case Effect::Hide:presenter->Keep({});break;
+            case Effect::Quiet:quietKeys.push_back(key());break;
+            case Effect::SaveQuiet:
+                if(quietKeys.empty()||ledger.MarkHandled(quietKeys))quietKeys.clear();
+                else reply=Reply::WriteFailed;
+                break;
+            case Effect::Capacity:
+                if(!presenter->CanShow()){
+                    reply=presenter->Count()==0&&presenter->Capacity()>0?Reply::PresenterFailed:Reply::Wait;
+                }
+                break;
+            case Effect::Show:{
+                const auto notice=Notice(due[step.index],*ports.time,now);
+                bool attempted=false,committed=false;
+                const auto shown=presenter->Show(notice,appearance,[&]{
+                    attempted=true;
+                    if(!Allowed())quietKeys.push_back(key());
+                    committed=ledger.MarkHandled({key()});
+                    return committed;
+                },[&]{if(ports.presented)ports.presented(notice);});
+                if(!shown)reply=attempted&&!committed?Reply::WriteFailed:Reply::PresenterFailed;
+                break;
+            }
+            case Effect::Done:break;
+            }
+            step=policy::lens_reminder_next(batch.get(),reply);
+            pending=step.pending;
+        }
+        error=static_cast<LocalReminderError>(step.error);
+        retry=error!=LocalReminderError::None;
     }
     void Refresh() {
         if (!started || stopped) return;
@@ -142,18 +183,12 @@ struct LocalReminderRuntime::Impl : std::enable_shared_from_this<Impl> {
         retry = false;
         pending = 0;
         nextAt.reset();
-        if (!snapshot.writable) {
-            // An unavailable repository is not an authoritative empty list.
-            // Preserve visible notices and retry the injected repository/time
-            // refresh before evaluating delivery again.
-            error = LocalReminderError::RepositoryUnavailable;
-            retry = true;
-            pending = static_cast<std::size_t>(std::count_if(snapshot.tasks.begin(), snapshot.tasks.end(), Active));
-        } else if (!ledger.Ready() && !ledger.Load()) {
-            error = LocalReminderError::LedgerLoadFailed;
-            pending = static_cast<std::size_t>(std::count_if(snapshot.tasks.begin(), snapshot.tasks.end(), Active));
-            retry = pending > 0;
-        } else {
+        if(!snapshot.writable||(!ledger.Ready()&&!ledger.Load())){
+            // Keep visible windows when the repository cannot supply an authoritative snapshot.
+            const auto active=static_cast<std::size_t>(std::count_if(snapshot.tasks.begin(),snapshot.tasks.end(),Active));
+            const auto state=policy::lens_reminder_unavailable(snapshot.writable,active);
+            pending=state.pending;retry=state.retry;error=static_cast<LocalReminderError>(state.error);
+        }else{
             // A failed disk write must not turn a suppressed reminder into a
             // popup when attention becomes available again in this session.
             if (!quietKeys.empty()) {
@@ -173,55 +208,7 @@ struct LocalReminderRuntime::Impl : std::enable_shared_from_this<Impl> {
                 error = LocalReminderError::LedgerWriteFailed;
                 retry = true;
             }
-            // The dynamic island decides for itself (it steps aside for fullscreen
-            // apps and games), so it gets due reminders before the popup policy.
-            auto due = plan.due;
-            if (!retry && ports.deliver) {
-                std::vector<todo::TaskView> left;
-                for (const auto& task : due) {
-                    if (!retry && ports.deliver(Notice(task, *ports.time, now))) {
-                        if (!ledger.MarkHandled({{task.id, *task.reminderAt}})) { error = LocalReminderError::LedgerWriteFailed; retry = true; }
-                        else --pending;
-                        continue;
-                    }
-                    left.push_back(task);
-                }
-                due = std::move(left);
-            }
-            if (!retry && !Allowed()) {
-                // Consume only reminder delivery keys; never complete/delete tasks.
-                // No backlog is displayed when the user returns from a game.
-                presenter->Keep({});
-                for (const auto& task : due) quietKeys.push_back({task.id, *task.reminderAt});
-                if (!quietKeys.empty() && !ledger.MarkHandled(quietKeys)) {
-                    error = LocalReminderError::LedgerWriteFailed; retry = true;
-                } else { quietKeys.clear(); pending = 0; }
-            } else if (!retry) {
-                for (const auto& task : due) {
-                    if (!presenter->CanShow()) {
-                        if (presenter->Count() == 0 && presenter->Capacity() > 0) {
-                            error = LocalReminderError::PresenterFailed; retry = true;
-                        }
-                        break;
-                    }
-                    bool committed = false;
-                    bool attempted = false;
-                    const auto notice = Notice(task, *ports.time, now);
-                    const bool shown = presenter->Show(notice, appearance, [&] {
-                        attempted = true;
-                        if (!Allowed()) quietKeys.push_back({task.id, *task.reminderAt});
-                        committed = ledger.MarkHandled({{task.id, *task.reminderAt}});
-                        return committed;
-                    }, [&] { if (ports.presented) ports.presented(notice); });
-                    if (!shown) {
-                        error = !attempted || committed
-                            ? LocalReminderError::PresenterFailed : LocalReminderError::LedgerWriteFailed;
-                        retry = true;
-                        break;
-                    }
-                    --pending;
-                }
-            }
+            if(!retry)Deliver(plan.due,now);
         }
         if (!stopped) { WatchAttention(); Arm(now); }
         refreshing = false;

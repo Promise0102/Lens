@@ -1,5 +1,7 @@
 #include "apps/shell/netease_local_playback.h"
+#include "apps/shell/island_playback.h"
 #include "platform/windows/brim_bridge.h"
+#include "platform/windows/dynamic_island/playback_wake.h"
 #include "platform/windows/text_util.h"
 
 #include <windows.h>
@@ -38,107 +40,46 @@ bool Equal(View a,View b) {
     return a.size()==b.size()&&!a.empty()&&a.size()<1024&&
         CompareStringOrdinal(a.data(),static_cast<int>(a.size()),b.data(),static_cast<int>(b.size()),TRUE)==CSTR_EQUAL;
 }
-bool VisibleLabel(View s) {
-    if(s.empty()||s.size()>256)return false;
-    for(auto c:s)if(c<32||c==127||(c>=0x2028&&c<=0x202e)||(c>=0x2066&&c<=0x2069))return false;
-    for(View word:{L"网易云音乐",L"NetEase Cloud Music",L"CloudMusic",L"设置",L"播放列表",L"本地音乐",
-                   L"歌单",L"推荐",L"歌词",L"桌面歌词",L"未在播放",L"未播放",L"暂停",L"播放",L"未知歌曲"})
-        if(Equal(s,word))return false;
-    return true;
-}
+using dynamic_island::ffi::Text;
+inline Text Wide(View value) {return dynamic_island::ffi::View(value);}
 struct Track {std::wstring title,artist;};
-Track ParseTitle(View input) {
-    auto s=Trim(input);
-    if(s.empty()||s.size()>560)return {};
-    for(View suffix:{L" - 网易云音乐",L" | 网易云音乐",L" · 网易云音乐",L" - NetEase Cloud Music",
-                     L" | NetEase Cloud Music",L" - CloudMusic",L" [网易云音乐]",L" (网易云音乐)"}) {
-        if(s.size()>suffix.size()&&Equal(s.substr(s.size()-suffix.size()),suffix)){
-            s=Trim(s.substr(0,s.size()-suffix.size()));break;
-        }
-    }
-    auto split=s.rfind(L" - ");
-    if(split==s.npos)split=s.rfind(L" – ");
-    if(split==s.npos)return {};
-    const auto title=Trim(s.substr(0,split)),artist=Trim(s.substr(split+3));
-    if(!VisibleLabel(title)||!VisibleLabel(artist))return {};
-    return {std::wstring(title),std::wstring(artist)};
-}
-// Accept only complete clock labels. Durations in the playback bar may
-// include hours; labels such as a system clock suffix or "01:65" are not times.
-int Clock(View input) {
-    const auto s=Trim(input);
-    if(s.size()<4||s.size()>8)return -1;
-    int fields[3]{},index=0,digits=0;
-    for(wchar_t c:s){
-        if(c==L':'){
-            if(index>=2||!digits||(index>0&&digits!=2))return -1;
-            ++index;digits=0;
-        }else if(c>=L'0'&&c<=L'9'&&++digits<=2)fields[index]=fields[index]*10+c-L'0';
-        else return -1;
-    }
-    if(!index||digits!=2||fields[index]>=60)return -1;
-    if(index==1)return fields[0]*60+fields[1];
-    if(fields[0]>=24||fields[1]>=60)return -1;
-    return fields[0]*3600+fields[1]*60+fields[2];
-}
+struct Notes {Text title,artist;};
+Notes Borrow(const Track& t){return {Wide(t.title),Wide(t.artist)};}
 struct Timeline {
     int elapsed=-1,total=0;
     double fraction=0;
     double Seconds()const{return elapsed+fraction;}
-    bool Valid() const {return total>0&&elapsed>=0&&elapsed<=total&&total<86400&&
-        std::isfinite(fraction)&&fraction>=0&&fraction<1&&Seconds()<=total;}
+    bool Valid() const;
 };
-Timeline ParsePair(View input) {
-    View s=Trim(input);
-    for(View prefix:{L"播放进度",L"进度",L"Playback position",L"Playback progress"}){
-        if(s.size()>prefix.size()&&Equal(s.substr(0,prefix.size()),prefix)){
-            s=Trim(s.substr(prefix.size()));
-            if(!s.empty()&&(s.front()==L':'||s.front()==L'：'))s=Trim(s.substr(1));
-            break;
-        }
-    }
-    for(View separator:{L"/",L"／",L" of ",L" / ",L" - ",L" "}) {
-        const auto at=s.find(separator);
-        if(at==s.npos)continue;
-        Timeline t{Clock(s.substr(0,at)),Clock(s.substr(at+separator.size()))};
-        if(t.Valid())return t;
-    }
-    return {};
-}
-// An arbitrary 0..100 slider is neither a clock nor a duration. Convert
-// its fraction only when a separate player clock supplies the duration.
 struct Range {
     double value=-1,minimum=0,maximum=-1;
-    bool Valid() const {
-        return std::isfinite(value)&&std::isfinite(maximum)&&minimum==0&&
-            maximum>0&&maximum<=86400000&&value>=0&&value<=maximum;
-    }
-    Timeline Resolve(int total,int current,bool seconds,bool milliseconds)const{
-        if(!Valid()||(seconds&&milliseconds))return {};
-        const bool normalized=maximum==1||maximum==100||maximum==1000||maximum==10000;
-        if(total<=0){
-            double duration=0;
-            // Without units, require an independent current-time label to
-            // corroborate the scale. Never assume percentages are seconds.
-            if(seconds)duration=maximum;
-            else if(milliseconds)duration=maximum/1000;
-            else if(!normalized&&current>0&&std::abs(value-current)<1.05)duration=maximum;
-            else if(!normalized&&current>0&&std::abs(value/1000-current)<1.05)duration=maximum/1000;
-            if(duration<1||duration>=86400)return {};
-            total=static_cast<int>(std::ceil(duration));
-        }else{
-            if(total>=86400)return {};
-            const bool unitS=std::abs(maximum-total)<1.05,unitMs=std::abs(maximum/1000-total)<1.05;
-            if((seconds&&!unitS)||(milliseconds&&!unitMs)||(!normalized&&!unitS&&!unitMs))return {};
-        }
-        const double position=seconds?value:milliseconds?value/1000:
-            std::abs(maximum-total)<1.05?value:
-            std::abs(maximum/1000-total)<1.05?value/1000:(value/maximum)*total;
-        if(!std::isfinite(position)||position<0||position>total||(current>=0&&std::abs(current-position)>1.1))return {};
-        const auto whole=static_cast<int>(position);
-        return {whole,total,position-whole};
-    }
+    bool Valid() const;
+    Timeline Resolve(int total,int current,bool seconds,bool milliseconds) const;
 };
+struct Favorite {int value;bool recognized;};
+extern "C" {
+Notes lens_player_title(Text) noexcept;
+int lens_player_clock(Text) noexcept;
+int lens_player_duration(Text) noexcept;
+Timeline lens_player_pair(Text) noexcept;
+bool lens_player_timed(Timeline) noexcept;
+bool lens_player_range(Range) noexcept;
+Timeline lens_player_resolve(Range,int,int,bool,bool) noexcept;
+Favorite lens_player_favorite(Text,int,Text) noexcept;
+}
+static_assert(sizeof(Notes)==32&&sizeof(Timeline)==16&&sizeof(Range)==24&&sizeof(Favorite)==8);
+Track ParseTitle(View value){
+    const auto result=lens_player_title(Wide(value));
+    if(!result.title.size)return {};
+    return {{result.title.ptr,result.title.size},{result.artist.ptr,result.artist.size}};
+}
+int Clock(View s){return lens_player_clock(Wide(s));}
+Timeline ParsePair(View s){return lens_player_pair(Wide(s));}
+bool Timeline::Valid()const{return lens_player_timed(*this);}
+bool Range::Valid()const{return lens_player_range(*this);}
+Timeline Range::Resolve(int total,int current,bool seconds,bool milliseconds)const{
+    return lens_player_resolve(*this,total,current,seconds,milliseconds);
+}
 View AriaValue(View data,View key) {
     while(!data.empty()){
         const auto end=data.find(L';');
@@ -281,11 +222,7 @@ struct PlayerBar {
             ++clockCount;
             return;
         }
-        for(View prefix:{L"总时长",L"时长",L"Duration"}){
-            if(name.size()<=prefix.size()||!Equal(name.substr(0,prefix.size()),prefix))continue;
-            auto text=Trim(name.substr(prefix.size()));
-            if(!text.empty()&&(text.front()==L'：'||text.front()==L':'))text=Trim(text.substr(1));
-            const auto duration=Clock(text);
+        if(const auto duration=lens_player_duration(Wide(name));duration>=0){
             if(duration>0){
                 if(totalClock&&totalClock!=duration)rangeConflict=true;
                 totalClock=duration;
@@ -320,110 +257,94 @@ struct PlayerBar {
     }
 };
 
-// The window caption and playback bar update independently. Prefer a newly
-// verified main-window title, but never attach a previous bar's timing or
-// controls to it. A vanished window is a separate, definitive empty sample.
-void ResolveTrack(Sample& s,const Track& after,bool primary,const PlayerBar* bar){
-    const bool changed=after.title!=s.track.title||after.artist!=s.track.artist;
-    if(!changed&&bar&&!bar->conflictingTitle){
-        if(s.track.title.empty())s.track=bar->named;
-        if(!s.track.title.empty()&&(bar->named.title.empty()||
-           (bar->named.title==s.track.title&&bar->named.artist==s.track.artist)))return;
+// Rust owns the sampled timeline and lease. Only window handles, strings and
+// COM objects stay with their native owner.
+struct ClockState{
+    ULONGLONG changed=0,seen=0,lastClock=0,lastAudio=0;
+    double frozen=0;
+    bool missing=false,advanced=false;
+};
+struct Reading{
+    double position,duration;
+    bool available,playing,known,missing;
+    void Apply(Media& media)const{
+        media.position=position;media.duration=duration;
+        media.positionKnown=known;media.playing=playing;
+        if(missing){media.canControl=false;media.liked=-1;}
     }
-    if(!changed&&!bar&&primary&&!after.title.empty())return;
-    if(primary&&!after.title.empty()){
-        s.track=after;
-        s.capture=Capture::TitleOnly;
-    }else{
-        // Retain the pre-read identity, if present, strictly for matching the
-        // last good sample. Never publish it as a new track.
-        s.capture=Capture::Missing;
-        if(!primary||(bar&&(bar->conflictingTitle||(!bar->named.title.empty()&&
-           (bar->named.title!=s.track.title||bar->named.artist!=s.track.artist)))))
-            s.window=nullptr;
-    }
+};
+struct Observation{
+    Notes track;
+    std::uint64_t session;
+    Timeline time;
+    Activity audio;Capture capture;
+    bool canPause,canPlay,hasWindow,sameWindow;
+};
+struct Captured{Capture capture;bool fromBar,discardWindow;};
+struct Record{double position,duration;bool available,control,known;};
+struct Combination{double position;bool playing,replace,combine,control,copyArtist,copyTime;};
+struct ActionSample{
+    Notes requested,measured;
+    ULONGLONG elapsed;
+    dynamic_island::Action action;
+    int liked,actual;
+    bool identity,stable,control,playing,canPause,canPlay;
+};
+static_assert(sizeof(ClockState)==48&&sizeof(Reading)==24&&sizeof(Observation)==72&&sizeof(Captured)==8);
+static_assert(sizeof(Record)==24&&sizeof(Combination)==16&&sizeof(ActionSample)==96);
+static_assert(static_cast<int>(Activity::Active)==2&&static_cast<int>(Capture::Missing)==2);
+static_assert(static_cast<int>(dynamic_island::Action::ToggleFavorite)==3);
+extern "C" {
+Captured lens_player_identity(Notes,Notes,bool,const Notes*,bool) noexcept;
+Reading lens_player_read(const ClockState&,const island_playback::Track&,ULONGLONG) noexcept;
+Reading lens_player_update(ClockState&,const island_playback::Track&,const Observation&,ULONGLONG) noexcept;
+Record lens_player_record(const island_playback::Track&,bool) noexcept;
+Combination lens_player_combine(const island_playback::Track&,const island_playback::Track&,bool,ULONGLONG) noexcept;
+bool lens_player_supports(const island_playback::Track&,bool,int,dynamic_island::Action,std::uint64_t,island_settings::Bytes) noexcept;
+bool lens_player_current(const ActionSample&) noexcept;
 }
-
+void ResolveTrack(Sample& s,const Track& after,bool primary,const PlayerBar* bar){
+    const auto named=bar?Borrow(bar->named):Notes{};
+    const auto plan=lens_player_identity(Borrow(s.track),Borrow(after),primary,bar?&named:nullptr,bar&&bar->conflictingTitle);
+    s.capture=plan.capture;
+    if(plan.fromBar)s.track=bar->named;
+    if(plan.capture==Capture::TitleOnly)s.track=after;
+    if(plan.discardWindow)s.window=nullptr;
+}
+void Identify(Media& media){
+    media.app="LumaDesk:caption";
+    media.id="caption:"+std::to_string(std::hash<std::wstring>{}(media.title+L"\n"+media.artist));
+    media.available=true;
+}
 struct Tracker {
     OptionalMedia previous;
-    ULONGLONG changed=0,seen=0,lastClock=0,lastAudio=0;
+    ClockState clock;
     HWND window=nullptr;
-    bool missing=false;
-    bool advanced=false;
-    double frozenPosition=-1;
     OptionalMedia Update(const Sample& s,ULONGLONG now) {
-        if(s.capture==Capture::Missing){
-            if(previous&&s.window&&s.window==window&&s.pid==previous->session&&now-seen<TitleGrace&&
-               (s.track.title.empty()||(s.track.title==previous->title&&s.track.artist==previous->artist))){
-                missing=true;
-                return Get(now); // Do not renew the grace period on each failed read.
-            }
-            *this={};return {};
-        }
-        if(!s.pid||s.track.title.empty()||s.track.artist.empty()){*this={};return {};}
-        Media media;
-        media.title=s.track.title;media.artist=s.track.artist;
-        media.app="LumaDesk:caption";
-        media.id="caption:"+std::to_string(std::hash<std::wstring>{}(media.title+L"\n"+media.artist));
-        media.session=static_cast<std::uint64_t>(s.pid);
-        media.available=true;
-        media.canControl=s.canControl;
-        media.liked=s.liked;
-        const bool sameTrack=previous&&window==s.window&&previous->session==media.session&&previous->id==media.id&&
-            previous->title==media.title&&previous->artist==media.artist&&now-seen<Expiry;
-        window=s.window;missing=false;
-        if(!sameTrack){changed=now;lastClock=lastAudio=0;advanced=false;frozenPosition=-1;}
-        const bool paused=s.canPlay&&!s.canPause;
-        const bool running=s.canPause&&!s.canPlay;
-        if(paused)lastAudio=0;
-        else if(s.audio==Activity::Active)lastAudio=now;
-        const bool audible=s.audio==Activity::Active||
-            (lastAudio&&now-lastAudio<1100&&s.audio==Activity::Silent);
-        if(s.time.Valid()){
-            media.positionKnown=true;media.position=s.time.Seconds();media.duration=s.time.total;
-            const bool same=sameTrack&&previous->positionKnown&&previous->duration==media.duration;
-            if(!same){changed=now;advanced=false;}
-            else if(media.position!=previous->position){
-                const double step=media.position-previous->position;
-                advanced=step>0&&step<=2.0+(now-seen)/1000.0;
-                changed=now;
-            }
-            lastClock=now;
-            const bool frozen=same&&now-changed>1750;
-            media.playing=!paused&&media.position<media.duration&&(running||audible||(!frozen&&advanced));
-            // A stuck clock cannot time lyrics, even while audio keeps running.
-            if(frozen&&media.playing)frozenPosition=media.position;
-            if(frozenPosition==media.position&&media.playing){media.positionKnown=false;media.position=0;lastClock=0;}
-            else frozenPosition=-1;
-        }else{
-            media.playing=!paused&&(running||audible);
-            // A duration is a property of the track. Keep it on minimize so
-            // a lost progress bar does not invalidate cached lyrics/cover.
-            if(sameTrack)media.duration=previous->duration;
-            // Keep a real sample only across one brief missing refresh while
-            // playback is confirmed. Never extrapolate from a title or peak.
-            if(s.capture==Capture::Stable&&media.playing&&sameTrack&&previous->playing&&previous->positionKnown&&
-               lastClock&&now-lastClock<850&&now-changed<950){
-                media.positionKnown=true;media.position=previous->position;
-                media.duration=previous->duration;
-            }else{lastClock=0;advanced=false;}
-        }
-        if(!media.playing){advanced=false;lastAudio=0;}
-        seen=now;previous=media;
-        return media;
-    }
-    OptionalMedia Get(ULONGLONG now) const {
-        if(!previous||now-seen>Expiry||(missing&&now-seen>=TitleGrace))return {};
-        auto result=*previous;
-        if(missing){
-            result.canControl=false;result.liked=-1;
-            result.positionKnown=false;result.position=0;
+        const auto plan=lens_player_update(clock,island_playback::Read(previous),{Borrow(s.track),s.pid,s.time,
+            s.audio,s.capture,s.canPause,s.canPlay,s.window!=nullptr,window==s.window},now);
+        if(!plan.available){*this={};return {};}
+        if(plan.missing){
+            auto result=*previous;
+            plan.Apply(result);
             return result;
         }
-        if(result.playing&&result.positionKnown){
-            if(now-lastClock>1200){result.positionKnown=false;result.position=0;}
-            else result.position=std::min(result.duration,result.position+std::min(.95,(now-changed)/1000.0));
-        }
+        Media media;
+        media.session=s.pid;
+        media.title=s.track.title;media.artist=s.track.artist;
+        Identify(media);
+        media.canControl=s.canControl;
+        media.liked=s.liked;
+        plan.Apply(media);
+        window=s.window;
+        previous=std::move(media);
+        return previous;
+    }
+    OptionalMedia Get(ULONGLONG now) const {
+        const auto plan=lens_player_read(clock,island_playback::Read(previous),now);
+        if(!plan.available)return {};
+        auto result=*previous;
+        plan.Apply(result);
         return result;
     }
 };
@@ -561,39 +482,19 @@ struct Intent {
     int liked=-1;
 };
 bool Supports(const Media& media,Action action,std::uint64_t session,std::string_view id){
-    if(!media.available||media.app!="LumaDesk:caption"||!session||session!=media.session||
-       id.empty()||media.id!=id)return false;
-    if(action==Action::ToggleFavorite)return media.liked==0||media.liked==1;
-    return media.canControl&&(action==Action::Toggle||action==Action::Previous||action==Action::Next);
+    return lens_player_supports(island_playback::Read(media),media.canControl,media.liked,
+        action,session,island_settings::Borrow(id));
 }
 bool Current(const Intent& request,const Sample& previous,ULONGLONG now){
-    if(previous.capture!=Capture::Stable||!request.hwnd||request.hwnd!=previous.window||
-       request.session!=previous.pid||now-request.started>800||
-       request.track.title.empty()||request.track.artist.empty()||
-       request.track.title!=previous.track.title||request.track.artist!=previous.track.artist)return false;
-    if(request.action==Action::ToggleFavorite)return request.liked>=0&&request.liked==previous.liked;
-    if(!previous.canControl)return false;
-    if(request.action==Action::Toggle)return previous.canPause!=previous.canPlay&&request.playing==previous.canPause;
-    return request.action==Action::Previous||request.action==Action::Next;
+    return lens_player_current({Borrow(request.track),Borrow(previous.track),now-request.started,
+        request.action,request.liked,previous.liked,
+        request.hwnd&&request.hwnd==previous.window&&request.session==previous.pid,
+        previous.capture==Capture::Stable,previous.canControl,request.playing,previous.canPause,previous.canPlay});
 }
 int FavoriteFlag(View name,int toggle,View pressed){
-    // A generic "like" glyph alone is not a reliable persisted state.
-    int state=-1;
-    if(Equal(name,L"取消喜欢")||Equal(name,L"取消喜爱")||Equal(name,L"移除喜欢")||
-       Equal(name,L"从我喜欢的音乐中移除")||Equal(name,L"已喜欢")||Equal(name,L"Unlike")||
-       Equal(name,L"Remove from liked songs"))state=1;
-    else if(Equal(name,L"喜欢")||Equal(name,L"喜欢这首歌")||Equal(name,L"添加到我喜欢的音乐")||
-            Equal(name,L"Like this song")||Equal(name,L"Add to liked songs"))state=0;
-    else if(!Equal(name,L"like")&&!Equal(name,L"heart")&&!Equal(name,L"喜欢歌曲"))return -1;
-    const auto aria=Equal(pressed,L"true")?1:Equal(pressed,L"false")?0:-1;
-    if(toggle>=0&&aria>=0&&toggle!=aria)return -1;
-    const int actual=toggle>=0?toggle:aria;
-    if(actual>=0&&state>=0&&state!=actual)return -1;
-    return actual>=0?actual:state;
+    return lens_player_favorite(Wide(name),toggle,Wide(pressed)).value;
 }
-bool FavoriteName(View name){
-    return FavoriteFlag(name,-1,{})>=0||Equal(name,L"like")||Equal(name,L"heart")||Equal(name,L"喜欢歌曲");
-}
+bool FavoriteName(View name){return lens_player_favorite(Wide(name),-1,{}).recognized;}
 struct CommandButton {
     ComPtr<IUIAutomationElement> element;
     ComPtr<IUIAutomationInvokePattern> invoke;
@@ -835,54 +736,46 @@ OptionalMedia ReadBrimTrack() {
     media.title=text::Wide(record.value("title",""));
     media.artist=text::Wide(record.value("artist",""));
     media.neteaseSongId=record.value("songId","");
-    if(media.title.empty()||!media.session||media.title.size()>512||media.artist.size()>512)return {};
+    auto input=island_playback::Read(media);
+    input.duration=record.value("durationMs",0.0);
+    input.position=record.value("positionMs",-1.0);
+    const auto result=lens_player_record(input,record.value("controls",false));
+    if(!result.available)return {};
+    Identify(media);
     media.neteaseCover=record.value("artwork","");
-    media.app="LumaDesk:caption";
-    media.id="caption:"+std::to_string(std::hash<std::wstring>{}(media.title+L"\n"+media.artist));
-    media.available=true;
     media.playing=record.value("playing",false);
-    media.canPrevious=media.canNext=media.canToggle=media.canControl=
-        !media.neteaseSongId.empty()&&record.value("controls",false);
-    media.duration=record.value("durationMs",0.0)/1000.;
-    const double position=record.value("positionMs",-1.0)/1000.;
-    if(media.duration>0&&media.duration<=86400&&position>=0&&position<=media.duration){
-        media.position=position;
-        media.positionKnown=media.estimatedPosition=true;
-        media.canSeek=media.canControl;
-    }
+    media.canPrevious=media.canNext=media.canToggle=media.canControl=result.control;
+    media.duration=result.duration;
+    media.position=result.position;
+    media.positionKnown=media.estimatedPosition=result.known;
+    media.canSeek=result.known&&result.control;
     return media;
 }
 OptionalMedia Combine(OptionalMedia current,OptionalMedia log,ULONGLONG elapsed){
-    if(!log||elapsed>Expiry)return current;
-    if(log->playing&&log->positionKnown)
-        log->position=std::min(log->duration,log->position+elapsed/1000.);
-    if(!current)return log;
-    if(current->session!=log->session||current->title!=log->title||
-       (!log->artist.empty()&&!current->artist.empty()&&current->artist!=log->artist)){
-        if(!log->playing&&current->playing)return current;
-        return log;
-    }
-    current->neteaseSongId=log->neteaseSongId;
-    current->neteaseCover=log->neteaseCover;
-    if(log->canControl){
+    const auto plan=lens_player_combine(island_playback::Read(current),island_playback::Read(log),
+        log&&log->canControl,elapsed);
+    if(plan.replace){log->position=plan.position;return log;}
+    if(!plan.combine)return current;
+    current->neteaseSongId=std::move(log->neteaseSongId);
+    current->neteaseCover=std::move(log->neteaseCover);
+    if(plan.control){
         current->canPrevious=current->canNext=current->canToggle=current->canControl=true;
         current->canSeek=log->canSeek;
     }
-    if(current->artist.empty())current->artist=log->artist;
-    // An advancing player record must survive a stale, paused UIA clock.
-    // A render peak alone cannot advance the clock of a paused record.
-    if(log->positionKnown&&(!current->positionKnown||(log->playing&&!current->playing))){
-        current->position=log->position;
+    if(plan.copyArtist)current->artist=std::move(log->artist);
+    if(plan.copyTime){
+        current->position=plan.position;
         current->positionKnown=current->estimatedPosition=true;
         current->duration=log->duration;
     }
-    if(log->playing||log->positionKnown)current->playing=log->playing;
+    current->playing=plan.playing;
     return current;
 }
 } // namespace local_playback
 
 struct NeteaseLocalPlayback::State {
     std::mutex mutex;
+    std::shared_ptr<platform::windows::PlaybackWake> changes;
     std::condition_variable wake;
     bool requested=false,release=false,stop=false,done=false;
     ULONGLONG due=0,generation=0;
@@ -891,15 +784,24 @@ struct NeteaseLocalPlayback::State {
     ULONGLONG logAt=0,recordUntil=0;
     bool recordDone=false,game=false;
     std::condition_variable recordWake;
-    std::optional<nlohmann::json> transport;
+    // A late worker completion must never reject a more recent opposite click.
+    ULONGLONG revision=0;
+    Delivery delivery=Delivery::Sent;
+    struct Transport {nlohmann::json payload;ULONGLONG revision;};
+    std::optional<Transport> transport;
     bool QueueTransport(const dynamic_island::Media& shown,const char* command,double seconds=-1){
         const auto now=GetTickCount64();
         if(stop||!shown.available||shown.app!="LumaDesk:caption"||!logTrack||!logTrack->canControl||
            logTrack->session!=shown.session||logTrack->id!=shown.id||logTrack->neteaseSongId!=shown.neteaseSongId||
            now-logAt>local_playback::Expiry||now>=recordUntil)return false;
         if(seconds>=0&&(!logTrack->canSeek||seconds>logTrack->duration))return false;
-        transport=nlohmann::json{{"op","transport"},{"command",command},{"pid",shown.session},
-            {"songId",shown.neteaseSongId},{"seconds",seconds}};
+        const bool toggle=std::string_view(command)=="pause"||std::string_view(command)=="resume";
+        if(transport&&toggle!=(transport->revision!=0))return false;
+        // An explicit pause/resume replaces an unsent toggle with the final
+        // direction. Never send a second generic media key as a fallback.
+        transport=Transport{nlohmann::json{{"op","transport"},{"command",command},{"pid",shown.session},
+            {"songId",shown.neteaseSongId},{"seconds",seconds}},toggle?++revision:0};
+        if(toggle)delivery=Delivery::Queued;
         recordWake.notify_one();
         return true;
     }
@@ -914,14 +816,21 @@ struct NeteaseLocalPlayback::State {
             while(!stop&&generation==token&&GetTickCount64()<recordUntil){
                 const auto command=std::exchange(transport,std::nullopt);
                 lock.unlock();
-                if(command)platform::windows::InvokeBrim(*command);
+                bool sent=false;
                 OptionalMedia next;
-                try{next=ReadBrimTrack();}catch(...){}
+                try{
+                    if(command)sent=platform::windows::InvokeBrim(command->payload).value("sent",false);
+                    next=ReadBrimTrack();
+                }catch(...){}
                 lock.lock();
                 if(stop||generation!=token)break;
+                if(command&&command->revision&&command->revision==revision)
+                    delivery=sent?Delivery::Sent:Delivery::Failed;
                 const auto now=GetTickCount64();
                 if(next){
+                    const bool changed=logTrack&&logTrack->playing!=next->playing;
                     logTrack=std::move(next);logAt=now;
+                    if(changed&&changes)changes->Changed();
                 }else if(logTrack&&(now-logAt>Expiry||PlayerImage(static_cast<DWORD>(logTrack->session)).empty())){
                     logTrack.reset();
                 }
@@ -943,6 +852,7 @@ struct NeteaseLocalPlayback::State {
     std::optional<local_playback::Intent> action;
     HWND lastWindow=nullptr;
     ULONGLONG inhibitUntil=0;
+    bool lastToggle=false;
     void Run() noexcept {
         using namespace local_playback;
         const HRESULT init=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
@@ -965,6 +875,9 @@ struct NeteaseLocalPlayback::State {
             if(release){release=false;lock.unlock();reader.reset();continue;}
             const auto token=generation;
             const auto intent=std::exchange(action,std::nullopt);
+            const auto version=revision;
+            const bool toggle=intent&&intent->action==Action::Toggle;
+            bool sent=false,recheck=false;
             requested=false;
             lock.unlock();
             const auto before=GetTickCount64();
@@ -976,11 +889,19 @@ struct NeteaseLocalPlayback::State {
                     sample=reader->Poll(buttons);
                     if(intent){
                         lock.lock();
-                        const bool valid=!stop&&token==generation;
+                        const bool valid=!stop&&token==generation&&(!toggle||version==revision);
                         lock.unlock();
-                        if(valid&&reader->Invoke(*intent,sample,buttons)){
-                            // Never optimistically update Like or transport.
-                            // The next independent read must confirm the effect.
+                        if(valid&&toggle&&sample.canPause!=intent->playing){
+                            // The previous click may still be taking effect.
+                            // Re-read once without firing a toggle in reverse.
+                            auto opposite=*intent;
+                            opposite.playing=!opposite.playing;
+                            const auto now=GetTickCount64();
+                            recheck=Current(opposite,sample,now)&&now-intent->started<RecheckDelay;
+                        }else if(valid&&reader->Invoke(*intent,sample,buttons)){
+                            sent=true;
+                        }
+                        if(sent&&!toggle){
                             sample.canControl=false;sample.liked=-1;
                         }
                     }
@@ -990,11 +911,20 @@ struct NeteaseLocalPlayback::State {
             if(!sample.pid||now-before>Expiry){reader.reset();sample={};}
             lock.lock();
             if(token!=generation||stop)continue;
+            if(toggle&&version==revision){
+                if(recheck)action=intent;
+                else delivery=sent?Delivery::Sent:Delivery::Failed;
+            }
             try{
+                const bool wasPlaying=tracker.previous&&tracker.previous->playing;
+                const bool hadReading=tracker.previous.has_value();
                 const auto current=tracker.Update(sample,now);
+                if(changes&&hadReading&&current&&wasPlaying!=current->playing&&
+                   sample.capture==Capture::Stable&&sample.canPause!=sample.canPlay)
+                    changes->Changed();
                 lastWindow=sample.window;
-                retry=!followup&&(sample.capture==Capture::TitleOnly||
-                       (sample.capture==Capture::Missing&&current.has_value()));
+                retry=(recheck&&version==revision)||(!followup&&(sample.capture==Capture::TitleOnly||
+                       (sample.capture==Capture::Missing&&current.has_value())));
                 due=retry?~ULONGLONG{}:now+(intent?160:
                     !sample.pid&&!logTrack?AbsentDelay:
                     (current&&current->playing)||(logTrack&&logTrack->playing)?ActiveDelay:QuietDelay);
@@ -1007,6 +937,10 @@ struct NeteaseLocalPlayback::State {
     }
 };
 NeteaseLocalPlayback::NeteaseLocalPlayback():state_(std::make_shared<State>()){}
+void NeteaseLocalPlayback::SetWake(std::shared_ptr<platform::windows::PlaybackWake> changes){
+    std::lock_guard lock(state_->mutex);
+    state_->changes=std::move(changes);
+}
 NeteaseLocalPlayback::~NeteaseLocalPlayback(){
     std::unique_lock lock(state_->mutex);
     state_->stop=true;state_->wake.notify_all();state_->recordWake.notify_all();
@@ -1023,6 +957,7 @@ void NeteaseLocalPlayback::Clear(){
     if(!state_->due&&!state_->requested&&!state_->tracker.previous&&!state_->recordUntil)return;
     ++state_->generation;
     state_->recordUntil=state_->logAt=0;state_->transport.reset();
+    state_->delivery=Delivery::Failed;state_->lastToggle=false;
     state_->recordWake.notify_one();
     state_->tracker={};state_->logTrack.reset();state_->requested=false;state_->due=0;
     state_->lastWindow=nullptr;state_->action.reset();state_->inhibitUntil=0;
@@ -1044,17 +979,22 @@ bool NeteaseLocalPlayback::Control(dynamic_island::Action action,const dynamic_i
     const auto session=shown.session;
     const auto& id=shown.id;
     const auto now=GetTickCount64();
-    if(state_->stop||state_->release||state_->action||!state_->lastWindow||
-       !worker_.joinable()||now<state_->inhibitUntil)return false;
+    const bool toggle=action==Action::Toggle;
+    if(state_->stop||state_->release||!state_->lastWindow||!worker_.joinable()||
+       (state_->action&&(!toggle||state_->action->action!=Action::Toggle))||
+       (now<state_->inhibitUntil&&(!toggle||!state_->lastToggle)))return false;
     const auto media=state_->tracker.Get(now);
     if(!media||!local_playback::Supports(*media,action,session,id))return false;
     state_->action=local_playback::Intent{action,session,std::string(id),{media->title,media->artist},state_->lastWindow,
-        now,media->playing,media->liked};
+        now,toggle?shown.playing:media->playing,media->liked};
+    state_->lastToggle=toggle;
+    if(toggle){++state_->revision;state_->delivery=Delivery::Queued;}
     state_->requested=true;state_->inhibitUntil=now+450;state_->wake.notify_one();
     return true;
 }
-std::optional<dynamic_island::Media> NeteaseLocalPlayback::Snapshot(bool game){
+std::optional<dynamic_island::Media> NeteaseLocalPlayback::Snapshot(bool game,Delivery* delivery){
     std::lock_guard lock(state_->mutex);
+    if(delivery)*delivery=state_->delivery;
     state_->game=game;
     const auto now=GetTickCount64();
     if(!recordWorker_.joinable()){

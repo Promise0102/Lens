@@ -4,74 +4,46 @@
 #include "platform/windows/countdown/countdown_view.h"
 #include "platform/windows/widget_ui/LumeWidgetColorPicker.h"
 #include "platform/windows/widget_ui/LumeWidgetMenu.h"
-#include "vendor/nlohmann/json.hpp"
+#include "core/widget/widget_bridge.h"
 #include <utility>
 namespace lume::shell {
 using namespace platform::windows;
 namespace {
 constexpr UINT_PTR kTick=0x7102;
 struct Stored { countdown::Event event; CountdownLook look; };
-Stored Load(settings::IFileStore& files,const std::string& path){
-    Stored stored;std::string text;
-    if(path.empty()||!files.ReadBounded(path,8192,text))return stored;
-    const auto json=nlohmann::json::parse(text,nullptr,false);
-    if(!json.is_object())return stored;
-    const auto number=[&](const char* key,int low,int high,int& out){
-        const auto found=json.find(key);
-        if(found!=json.end()&&found->is_number_integer()&&*found>=low&&*found<=high)out=found->get<int>();
-    };
-    if(const auto found=json.find("preset");found!=json.end()&&found->is_string())
-        if(const auto preset=countdown::ParsePreset(found->get<std::string>()))stored.event.preset=*preset;
-    if(const auto found=json.find("title");found!=json.end()&&found->is_string()){
-        auto title=found->get<std::string>();if(title.size()<=countdown::kTitleLimit)stored.event.title=std::move(title);
-    }
-    number("date",0,countdown::kLatestDate,stored.event.date);
-    if(const auto found=json.find("yearly");found!=json.end()&&found->is_boolean())stored.event.yearly=found->get<bool>();
-    if(const auto found=json.find("countUp");found!=json.end()&&found->is_boolean())stored.event.countUp=found->get<bool>();
-    number("style",1,kCountdownStyles,stored.look.style);number("color",0,0xffffff,stored.look.color);number("alpha",0,255,stored.look.alpha);
-    number("accent",0,0xffffff,stored.look.accent);number("accentAlpha",0,255,stored.look.accentAlpha);
-    return stored;
+using namespace widget::bridge;
+struct EventData {countdown::Preset preset;Str title;int date;bool yearly,up;CountdownLook look;};
+struct Target {Stored* ctx;bool (*put)(Stored*,const EventData*);};
+using Lunar=decltype(&calendar::LunarDateMatches);
+extern "C" {
+void lens_countdown_load(const Files*,Str,Target);
+void lens_countdown_extra(const EventData*,calendar::Date,Lunar,widget_paint::Writer);
+int lens_countdown_edit(const EventData*,const Files*,Str,int,calendar::Date,Lunar,Target);
 }
-bool Save(settings::IFileStore& files,const std::string& path,const Stored& stored){
-    if(path.empty())return true;
-    const nlohmann::json json{{"version",1},{"preset",std::string(countdown::PresetName(stored.event.preset))},{"title",stored.event.title},
-        {"date",stored.event.date},{"yearly",stored.event.yearly},{"countUp",stored.event.countUp},{"style",stored.look.style},{"color",stored.look.color},
-        {"alpha",stored.look.alpha},{"accent",stored.look.accent},{"accentAlpha",stored.look.accentAlpha}};
-    const auto pending=path+".tmp";
-    if(files.Write(pending,json.dump())&&files.Rename(pending,path))return true;
-    files.Remove(pending);return false;
+Target Output(Stored& s){
+    return {&s,[](Stored* out,const EventData* p) noexcept {
+        try{
+            *out={{p->preset,p->title.Copy(),p->date,p->yearly,p->up},p->look};
+            return true;
+        }catch(...){return false;}
+    }};
+}
+EventData Input(const Stored& s){
+    const auto& e=s.event;
+    return {e.preset,Text(e.title),e.date,e.yearly,e.countUp,s.look};
 }
 calendar::Date LocalToday(){SYSTEMTIME now{};GetLocalTime(&now);return {now.wYear,now.wMonth,now.wDay};}
-std::wstring Wide(const std::string& text){
-    if(text.empty())return {};
-    const int size=MultiByteToWideChar(CP_UTF8,0,text.data(),static_cast<int>(text.size()),nullptr,0);
-    std::wstring wide(static_cast<std::size_t>(std::max(0,size)),L'\0');
-    if(size>0)MultiByteToWideChar(CP_UTF8,0,text.data(),static_cast<int>(text.size()),wide.data(),size);
-    return wide;
-}
-// A JSON string literal of UTF-16 text.
-std::wstring Quoted(const std::wstring& text){
-    std::wstring out=L"\"";
-    for(const wchar_t ch:text){
-        if(ch==L'"'||ch==L'\\'){out+=L'\\';out+=ch;}
-        else if(ch<0x20){wchar_t code[8]{};swprintf_s(code,L"\\u%04x",static_cast<unsigned>(ch));out+=code;}
-        else out+=ch;
-    }
-    return out+L"\"";
-}
 const std::vector<std::wstring> kStyleNames{L"样式一",L"样式二",L"样式三"};
 }
 struct CountdownSession::Impl{
     Impl(HINSTANCE instance,std::string path,Notify notify,std::function<void()> settings,settings::IFileStore* files):
         shell(instance,std::move(path),std::move(notify),std::move(settings),files,Ports()),
-        filePath(shell.Path().empty()?std::string{}:shell.Path()+".event"),stored(Load(shell.Files(),filePath)){}
+        filePath(shell.Path().empty()?std::string{}:shell.Path()+".event"),filesPort(Port(shell.Files())){
+        lens_countdown_load(&filesPort,Text(filePath),Output(stored));
+    }
     WidgetShellPorts Ports(){
         WidgetShellPorts ports;
         ports.type="countdown";ports.windowTitle=L"Lens 倒数日";
-        ports.enable=ui::PageCommand::CountdownEnable;ports.disable=ui::PageCommand::CountdownDisable;
-        ports.liquid=ui::PageCommand::CountdownLiquidGlass;ports.frosted=ui::PageCommand::CountdownFrostedGlass;ports.none=ui::PageCommand::CountdownMaterialNone;ports.acrylic=ui::PageCommand::CountdownAcrylic;
-        ports.reset=ui::PageCommand::CountdownReset;
-        ports.scaleFirst=ui::PageCommand::CountdownScaleFirst;ports.scaleLast=ui::PageCommand::CountdownScaleLast;
         ports.draw=[this](WidgetCanvas& canvas,float w,float h){
             shownDay=today();DrawCountdown(canvas,w,h,countdown::Read(stored.event,shownDay),stored.look);
         };
@@ -82,7 +54,8 @@ struct CountdownSession::Impl{
         };
         ports.command=[this](UINT command){
             if(command>=LumeWidgetMenu::PanelStyleCommand&&command<LumeWidgetMenu::PanelStyleCommand+kCountdownStyles){
-                const bool ok=ApplyStyle(static_cast<int>(command-LumeWidgetMenu::PanelStyleCommand)+1);shell.Notify_(!ok);
+                const int code=static_cast<int>(ui::PageCommand::CountdownStyleFirst)+static_cast<int>(command-LumeWidgetMenu::PanelStyleCommand);
+                shell.Notify_(Apply(code,stored)<=0);
             }
         };
         ports.square=[this]{return CountdownIsSquare(stored.look.style);};
@@ -98,37 +71,23 @@ struct CountdownSession::Impl{
         ports.running=[this](bool on){
             if(const HWND hwnd=shell.Handle()){if(on)SetTimer(hwnd,kTick,30000,nullptr);else KillTimer(hwnd,kTick);}
         };
-        ports.extra=[this]{return Extra();};
-        ports.resetOwn=[this]{
-            auto next=stored;next.look.color=0xffffff;next.look.alpha=255;next.look.accent=CountdownLook{}.accent;next.look.accentAlpha=255;
-            const bool saved=Store(next);shell.Paint();return saved;
+        ports.extra=[this]{
+            const auto data=Input(stored);std::wstring extra;
+            lens_countdown_extra(&data,today(),calendar::LunarDateMatches,widget_paint::To(&extra));return extra;
         };
+        ports.resetOwn=[this]{return Apply(static_cast<int>(ui::PageCommand::CountdownReset),stored)>0;};
         return ports;
     }
-    std::wstring Extra()const{
-        const auto reading=countdown::Read(stored.event,today());
-        return L",\"style\":\""+std::to_wstring(stored.look.style)+L"\",\"color\":\""+widget_session::ColorText(stored.look.color)+
-            L"\",\"accent\":\""+widget_session::ColorText(stored.look.accent)+L"\",\"preset\":\""+
-            Wide(std::string(countdown::PresetName(stored.event.preset)))+L"\",\"title\":"+Quoted(Wide(reading.title))+
-            L",\"date\":"+std::to_wstring(reading.set?calendar::DaysSinceUnixEpoch(reading.target):0)+
-            L",\"yearly\":"+(stored.event.yearly?L"true":L"false")+L",\"mode\":\""+(stored.event.countUp?L"up":L"down")+L"\""+L",\"days\":"+std::to_wstring(reading.set?reading.days:0)+
-            L",\"set\":"+(reading.set?L"true":L"false");
-    }
-    bool Store(const Stored& next){
-        if(!countdown::Valid(next.event)||!Save(shell.Files(),filePath,next)){shell.SetError(L"save");return false;}
-        stored=next;shell.SetError({});return true;
-    }
-    bool ApplyStyle(int style){
-        if(style==stored.look.style)return true;
-        const bool shape=CountdownIsSquare(style)!=CountdownIsSquare(stored.look.style);
-        auto next=stored;next.look.style=style;
-        if(!Store(next))return false;
-        if(shape)return shell.Refit();
-        shell.Paint();return true;
-    }
-    bool ApplyEvent(const countdown::Event& event){
-        auto next=stored;next.event=event;
-        const bool saved=Store(next);shell.Paint();return saved;
+    int Apply(int code,const Stored& candidate){
+        Stored next;
+        const auto data=Input(candidate);
+        const auto effect=lens_countdown_edit(&data,&filesPort,Text(filePath),code,today(),calendar::LunarDateMatches,Output(next));
+        if(effect<0)shell.SetError(L"save");
+        if(effect<=1)return effect;
+        stored=std::move(next);shell.SetError({});
+        if((effect&4)&&!shell.Refit())return -1;
+        if(effect&2)shell.Paint();
+        return effect;
     }
     // The title and date editor; what it saves makes the event a custom one.
     void Edit(HWND owner){
@@ -142,7 +101,8 @@ struct CountdownSession::Impl{
             auto event=stored.event;event.preset=countdown::Preset::Custom;
             if(title.size()>countdown::kTitleLimit)return false;
             event.title=std::move(title);event.date=date;
-            const bool saved=ApplyEvent(event);shell.Notify_(!saved);return saved;
+            const bool saved=Apply(static_cast<int>(ui::PageCommand::CountdownEdit),{event,stored.look})>0;
+            shell.Notify_(!saved);return saved;
         });
     }
     std::optional<std::wstring> Pick(HWND owner,bool accent){
@@ -154,46 +114,24 @@ struct CountdownSession::Impl{
         auto next=stored;
         (accent?next.look.accent:next.look.color)=(color.red<<16)|(color.green<<8)|color.blue;
         (accent?next.look.accentAlpha:next.look.alpha)=color.alpha;
-        const bool saved=Store(next);shell.Paint();return shell.State(true,saved);
+        const auto code=accent?ui::PageCommand::CountdownAccent:ui::PageCommand::CountdownColor;
+        return shell.State(true,Apply(static_cast<int>(code),next)>0);
     }
     std::optional<std::wstring> HandlePage(ui::PageCommand command,HWND owner){
         using C=ui::PageCommand;
         if(shell.Busy())return {};
-        const auto in=[&](C first,C last){return command>=first&&command<=last;};
-        const auto offset=[&](C first){return static_cast<int>(command)-static_cast<int>(first);};
-        if(in(C::CountdownStyleFirst,C::CountdownStyleLast))return shell.State(true,ApplyStyle(offset(C::CountdownStyleFirst)+1));
         if(command==C::CountdownColor)return Pick(owner,false);
         if(command==C::CountdownAccent)return Pick(owner,true);
         if(command==C::CountdownEdit){Edit(owner);return shell.State();}
-        auto event=stored.event;
-        if(in(C::CountdownPresetFirst,C::CountdownPresetLast)){
-            const auto preset=static_cast<countdown::Preset>(offset(C::CountdownPresetFirst));
-            if(preset==countdown::Preset::Custom&&event.preset!=countdown::Preset::Custom){
-                // From a holiday to an event of one's own: start from that holiday.
-                const auto reading=countdown::Read(event,today());
-                event.title=reading.title;if(reading.set)event.date=calendar::DaysSinceUnixEpoch(reading.target);
-            }
-            event.preset=preset;
-            if(preset!=countdown::Preset::Custom)event.countUp=false;  // A holiday is always counted down to.
-        }
-        else if(in(C::CountdownDateFirst,C::CountdownDateLast)){event.preset=countdown::Preset::Custom;event.date=offset(C::CountdownDateFirst);
-            if(event.title.empty())event.title=countdown::Read(stored.event,today()).title;}
-        else if(command==C::CountdownYearlyOn||command==C::CountdownYearlyOff)event.yearly=command==C::CountdownYearlyOn;
-        else if(command==C::CountdownCountUpOn||command==C::CountdownCountUpOff){
-            event.countUp=command==C::CountdownCountUpOn;
-            if(event.countUp&&event.preset!=countdown::Preset::Custom){
-                // Counting up is of a day of one's own: it starts from today.
-                event.preset=countdown::Preset::Custom;event.title=u8"纪念日";event.date=calendar::DaysSinceUnixEpoch(today());
-            }
-        }
-        else return shell.HandlePage(command);
-        return shell.State(true,ApplyEvent(event));
+        if(command==C::CountdownReset)return shell.HandlePage(command);
+        const auto result=Apply(static_cast<int>(command),stored);
+        return result?shell.State(true,result>0):shell.HandlePage(command);
     }
     std::function<calendar::Date()> today=&LocalToday;
     calendar::Date shownDay{};
     Editor editor;
     WidgetShell shell;
-    std::string filePath;Stored stored;
+    std::string filePath;Files filesPort;Stored stored;
 };
 CountdownSession::CountdownSession(HINSTANCE instance,std::string path,Notify notify,std::function<void()> settings,settings::IFileStore* files):
     impl_(std::make_unique<Impl>(instance,std::move(path),std::move(notify),std::move(settings),files)){}

@@ -1,5 +1,6 @@
 package com.doraemon.windsend.protocol.transfer
 
+import com.doraemon.windsend.protocol.RustProtocol
 import com.doraemon.windsend.protocol.UploadOperationInfo
 import com.doraemon.windsend.protocol.io.PositionedByteSource
 
@@ -66,11 +67,7 @@ data class TransferProgressSnapshot(
     val activeConnections: Int,
 ) {
     val fraction: Float
-        get() = when {
-            totalBytes > 0L -> (transferredBytes.toDouble() / totalBytes.toDouble()).toFloat().coerceIn(0f, 1f)
-            totalFiles > 0 -> (completedFiles.toFloat() / totalFiles.toFloat()).coerceIn(0f, 1f)
-            else -> 1f
-        }
+        get() = RustProtocol.fraction(transferredBytes, totalBytes, completedFiles, totalFiles)
 }
 
 data class UploadResult(
@@ -91,64 +88,18 @@ data class UploadResult(
  * `windSend-rs`'s `NormalizePath` across Windows, macOS, and Linux desktops.
  */
 object TransferPathSanitizer {
-    private val FORBIDDEN_CHARS = Regex("""[\\/:*?"<>|\u0000-\u001F]""")
-
-    fun sanitizeFileName(raw: String?, fallback: String = DEFAULT_FILE_NAME): String {
-        val candidate = raw
-            ?.trim()
-            ?.replace(FORBIDDEN_CHARS, "_")
-            // Only strip trailing dots/spaces (illegal on Windows) so Unix dotfiles like
-            // `.gitignore` and `.env` keep their leading dot while `.` / `..` / `...` still fall back.
-            ?.trimEnd('.', ' ')
-            ?.trim()
-            .orEmpty()
-        if (candidate.isEmpty() || candidate == "." || candidate == "..") {
-            return fallback
-        }
-        return candidate
-    }
-
-    fun joinRelativePath(vararg segments: String): String {
-        val cleanSegments = mutableListOf<String>()
-        for (rawSegment in segments) {
-            if (rawSegment.isBlank()) continue
-            for (part in rawSegment.replace('\\', '/').split('/')) {
-                val trimmed = part.trim()
-                if (trimmed.isEmpty() || trimmed == "." || trimmed == "..") continue
-                val sanitized = sanitizeFileName(trimmed, fallback = "")
-                if (sanitized.isNotEmpty()) {
-                    cleanSegments.add(sanitized)
-                }
-            }
-        }
-        return cleanSegments.joinToString("/")
-    }
-
-    fun extractRemoteBaseName(rawRemotePath: String, fallback: String = DEFAULT_FILE_NAME): String {
-        val normalized = rawRemotePath.replace('\\', '/').trimEnd('/')
-        val segment = normalized.substringAfterLast('/')
-        return sanitizeFileName(segment, fallback = fallback)
-    }
-
-    fun isImageFileName(name: String): Boolean {
-        val dotIdx = name.lastIndexOf('.')
-        if (dotIdx <= 0 || dotIdx == name.lastIndex) return false
-        return name.substring(dotIdx + 1).lowercase() in IMAGE_EXTENSIONS
-    }
-
-    fun isVideoFileName(name: String): Boolean {
-        val dotIdx = name.lastIndexOf('.')
-        if (dotIdx <= 0 || dotIdx == name.lastIndex) return false
-        return name.substring(dotIdx + 1).lowercase() in VIDEO_EXTENSIONS
-    }
-
     const val DEFAULT_FILE_NAME: String = "untitled"
 
-    private val IMAGE_EXTENSIONS: Set<String> = setOf(
-        "jpg", "jpeg", "png", "gif", "bmp", "webp", "svg", "ico", "tif", "tiff", "heic", "heif", "avif",
-    )
+    fun sanitizeFileName(raw: String?, fallback: String = DEFAULT_FILE_NAME): String =
+        RustProtocol.path(1, raw.orEmpty().encodeToByteArray()).decodeToString().ifEmpty { fallback }
 
-    private val VIDEO_EXTENSIONS: Set<String> = setOf(
-        "mp4", "mov", "m4v", "avi", "mpeg", "mpg", "webm", "ogg", "wmv", "flv", "mkv", "ts",
-    )
+    fun joinRelativePath(vararg segments: String): String =
+        RustProtocol.path(2, segments.joinToString("/").encodeToByteArray()).decodeToString()
+
+    fun extractRemoteBaseName(rawRemotePath: String, fallback: String = DEFAULT_FILE_NAME): String =
+        RustProtocol.path(3, rawRemotePath.encodeToByteArray()).decodeToString().ifEmpty { fallback }
+
+    fun isImageFileName(name: String): Boolean = RustProtocol.media(name.encodeToByteArray()) == 1
+
+    fun isVideoFileName(name: String): Boolean = RustProtocol.media(name.encodeToByteArray()) == 2
 }

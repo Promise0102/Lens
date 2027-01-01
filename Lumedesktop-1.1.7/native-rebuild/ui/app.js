@@ -1,4 +1,4 @@
-import { createBridge } from "./bridge.js";
+import { createBridge, managerNavigation } from "./bridge.js";
 import { prepareInitialView } from "./startup.js";
 import {mountSettingsSelect} from './settings-frame.js';
 import {mountSettingsChoice} from './settings-choice.js';
@@ -20,7 +20,7 @@ import {islandStatus,syncIslandControls,validIslandHoverDelay,previewIslandHover
 import {createComponentSettingsController} from './component-settings.js';
 import {createComponentSettingsCommands} from './component-settings-commands.js';
 import {mountOrganizerTitleEditor} from './organizer.js';
-import {updateIslandTime} from './island-time.js';
+import {updateIslandTime,timeSelection,timeShowsClock,timeControls} from './island-time.js';
 import {islandStyleWidgets} from './island-styles.js';
 import {mountExpandedWidgetPicker} from './expanded-widgets.js';
 import {mountTodoBoards} from './todo-board.js';
@@ -35,6 +35,7 @@ import { createNoticeController } from "./notice.js";
 import { setLanguage, t } from "./localization.js";
 import { DIAGNOSTICS_ENABLED, createDiagnosticsRecorder, buildDiagnosticReport, diagnosticReportText } from "./diagnostics.js";
 const bridge = createBridge();
+const manager = managerNavigation(window,bridge);
 const diagnosticsRecorder = createDiagnosticsRecorder({enabled:DIAGNOSTICS_ENABLED});
 const announcedDiagnosticMismatches=new Set();
 const announcedDiagnosticFaults=new Set();
@@ -386,6 +387,7 @@ function dispatch(event,afterRender) {
 function updateState(event) {
   const previousState=state;
   state = reduce(state, event);
+  manager.changed(previousState.view,state.view,event.type);
   if(organizerTimer!==null&&state.organizerStatus!=='saving'){clearTimeout(organizerTimer);organizerTimer=null;}
   glass.sync();  // The glass controls follow the component's material.
   if(state.view==='desktopBeauty'&&state.dock!==previousState.dock)syncHomePreview(content,'dock',state);
@@ -503,7 +505,7 @@ function syncTimeTimer(){
   const island=state.dynamicIsland;
   const homeClock=state.view==='desktopBeauty'&&island.enabled&&homeFilter!=='off'&&!island.leftWidget&&!island.rightWidget;
   const showClock=state.visible&&!document.hidden&&(homeClock||state.view==='dynamicIsland'&&tab==='time')&&
-    island.compactTimeEnabled!==false&&island.compactTimeFont!==6;
+    timeControls(island).enabled&&timeShowsClock(island);
   if(!showClock){clearInterval(islandTimeTimer);islandTimeTimer=null;}
   else if(islandTimeTimer===null){
     const tick=()=>updateIslandTime(content,state.dynamicIsland);
@@ -607,8 +609,7 @@ content.addEventListener("click", (event) => {
     }
   } else if(button.dataset.islandTime){
     const key=button.dataset.islandTime,value=Number(button.dataset.value);
-    if(['compactFace','compactTimeFont'].includes(key)&&Number.isInteger(value)&&value>=0&&value<=6&&
-       (state.dynamicIsland[key]??0)!==value)request('dynamicIsland',key,value);
+    if(timeSelection(state.dynamicIsland,key,value))request('dynamicIsland',key,value);
   } else if(button.dataset.islandStyleWidget){
     if(islandStyleWidgets.includes(button.dataset.islandStyleWidget)){
       const changed=button.getAttribute('aria-pressed')!=='true';
@@ -713,6 +714,10 @@ content.addEventListener(
 );
 document.addEventListener("visibilitychange", updateVisibility);
 const unsubscribe = bridge.subscribe((message) => {
+  if(message.type==='manager-change'){
+    if(!message.saved)showNotice(t('设置未生效，请检查模块状态。','Change failed. Check the module status.'));
+    return;
+  }
   if (message.type?.startsWith("wallpaper-")) return;
   if (message.type==='home-backdrop-state') { applicationSettings.handleMessage(message); return; }
   if(message.type==='bongoCat-state'){
@@ -865,7 +870,7 @@ const unsubscribe = bridge.subscribe((message) => {
     tab = isIsland ? (message.section==='time' ? 'time' : showLyrics ? 'lyrics' : showIslandNotifications ? 'notifications' : 'home') : message.page==="todayTodo" ? "todo" : message.page==="dock" ? "dock" : "settings";
     if(showIslandStyle)state={...state,islandStyleWidget:message.section};
     if (state.view !== message.page) {
-      state = {...state, view:message.page, history:["icons","taskbar","minimize","radial","dock","dynamicIsland","mifi","organizer"].includes(message.page)?["desktopBeauty"]:["desktopBeauty","widgets"]};
+      state = {...state, view:message.page, history:["icons","taskbar","minimize","radial","dock","dynamicIsland","mifi","organizer","widgets","systemGlass","link","clipboard"].includes(message.page)?["desktopBeauty"]:["desktopBeauty","widgets"]};
     }
     render();
     if(showIslandNotifications)sendIslandNotificationCommand({version:1,scope:'island-notifications',action:'snapshot'});
@@ -904,15 +909,9 @@ window.addEventListener("beforeunload", () => {
   titlebar.dispose();
   unsubscribe();
 });
-const resumed=/^#resume-(widgets|home)-([0-9]{1,6})$/.exec(location.hash);
-if(resumed?.[1]==='widgets')state=reduce(state,{type:'navigate',view:'widgets'});
+if(manager.list==='widgets')state=reduce(state,{type:'navigate',view:'widgets'});
 render();
-if(resumed){
-  const grid=content.querySelector('.CardGrid');
-  if(grid)grid.scrollTop=Number(resumed[2]);
-  // Drop even this non-sensitive bookmark as soon as the view has consumed it.
-  history.replaceState(null,'',location.pathname);
-}
+manager.restore(content.querySelector('.CardGrid'));
 initialized = true;
 prepareInitialView(content).then(() => {
   if (!bridge.send("ready")) dispatch({ type: "unavailable", scope:"all" });

@@ -27,7 +27,7 @@
                 wchar_t text[121]{};
                 GetWindowTextW(reinterpret_cast<HWND>(l),text,121);
                 self->inbox.Search(text);
-                if(!self->animating)self->Place();
+                if(!self->clock.Running())self->Place();
                 return 0;
             }
             if(tag==2&&(msg==WM_KILLFOCUS||(msg==WM_KEYDOWN&&(w==VK_ESCAPE||w==VK_RETURN)))){
@@ -76,12 +76,7 @@
             inbox.Choose(notice_columns::Kind::ReadAll,*history);SyncReadMarkers();
         }else if(command==2){
             IslandClip clip;
-            for(const auto& group:inbox.Groups(*history))if(group.Contains(chosen)){
-                for(auto it=group.items.rbegin();it!=group.items.rend();++it)if(notice_columns::HasText(**it)){
-                    if(!clip.text.empty())clip.text+=L"\r\n";
-                    clip.text+=(*it)->body;
-                }
-            }
+            inbox.Copy(*history,chosen,clip.text);
             if(!clip.text.empty())CopyEntry(clip);
         }else if(command==3){
             inbox.share=notice_columns::Columns::DefaultShare;inbox.folded=false;

@@ -1,6 +1,7 @@
 package com.doraemon.windsend.protocol.sync
 
 import com.doraemon.windsend.protocol.ProtocolException
+import com.doraemon.windsend.protocol.RustProtocol
 
 enum class SyncQueueRejectionKind {
     UNSUPPORTED_PAYLOAD_KIND,
@@ -67,25 +68,23 @@ class SyncOutboundQueue(
     private val limits: SyncQueueLimits = SyncQueueLimits(),
 ) {
     private val pending = ArrayDeque<SyncOutboundEntry>()
-    private var nextEventId: Long = 1L
-    private var ackedUpTo: Long = 0L
-    private var totalBytes: Int = 0
-    private var imageBytes: Int = 0
+    // Assigned ID, cumulative ACK, pending bytes, pending image bytes.
+    private var counters = LongArray(4)
 
     @Synchronized
-    fun ackUpTo(): Long = ackedUpTo
+    fun ackUpTo(): Long = counters[1]
 
     @Synchronized
-    fun lastAssignedEventId(): Long = (nextEventId - 1L).coerceAtLeast(0L)
+    fun lastAssignedEventId(): Long = counters[0]
 
     @Synchronized
     fun pendingCount(): Int = pending.size
 
     @Synchronized
-    fun pendingBytes(): Int = totalBytes
+    fun pendingBytes(): Int = counters[2].toInt()
 
     @Synchronized
-    fun pendingImageBytes(): Int = imageBytes
+    fun pendingImageBytes(): Int = counters[3].toInt()
 
     @Synchronized
     fun replayRequirements(): ReplayRequirements {
@@ -115,77 +114,60 @@ class SyncOutboundQueue(
         }
 
         val encoded = ClipboardPayloadCodec.encodeBody(snapshot.payload)
-        if (encoded.size > capabilities.maxBodyBytes) {
-            return SyncQueueEnqueueResult.Rejected(
-                kind = SyncQueueRejectionKind.PAYLOAD_TOO_LARGE,
-                message = "Payload size ${encoded.size} exceeds negotiated maxBodyBytes ${capabilities.maxBodyBytes}",
-            )
-        }
-
-        if (pending.size >= limits.maxPendingEvents) {
-            return SyncQueueEnqueueResult.Rejected(
-                kind = SyncQueueRejectionKind.PENDING_EVENT_LIMIT_EXCEEDED,
-                message = "Unacknowledged outbound queue reached limit (${limits.maxPendingEvents})",
-            )
-        }
-
-        val projectedTotal = totalBytes + encoded.size
-        if (projectedTotal > limits.maxPendingBytes) {
-            return SyncQueueEnqueueResult.Rejected(
-                kind = SyncQueueRejectionKind.PENDING_BYTES_LIMIT_EXCEEDED,
-                message = "Unacknowledged outbound bytes would exceed ${limits.maxPendingBytes}",
-            )
-        }
-
-        val projectedImages = if (kind == ClipboardPayloadKind.IMAGE_PNG) {
-            imageBytes + encoded.size
-        } else {
-            imageBytes
-        }
-        if (projectedImages > limits.maxPendingImageBytes) {
-            return SyncQueueEnqueueResult.Rejected(
-                kind = SyncQueueRejectionKind.PENDING_IMAGE_BYTES_LIMIT_EXCEEDED,
-                message = "Unacknowledged outbound image bytes would exceed ${limits.maxPendingImageBytes}",
-            )
+        val next = counters.copyOf()
+        val result = RustProtocol.enqueue(
+            next, encoded.size, kind == ClipboardPayloadKind.IMAGE_PNG, capabilities.maxBodyBytes,
+            limits.maxPendingEvents, limits.maxPendingBytes, limits.maxPendingImageBytes,
+        )
+        if (result < 0) {
+            val rejection = when (result) {
+                -2L -> SyncQueueRejectionKind.PAYLOAD_TOO_LARGE to
+                    "Payload size ${encoded.size} exceeds negotiated maxBodyBytes ${capabilities.maxBodyBytes}"
+                -3L -> SyncQueueRejectionKind.PENDING_EVENT_LIMIT_EXCEEDED to
+                    "Unacknowledged outbound queue reached limit (${limits.maxPendingEvents})"
+                -4L -> SyncQueueRejectionKind.PENDING_BYTES_LIMIT_EXCEEDED to
+                    "Unacknowledged outbound bytes would exceed ${limits.maxPendingBytes}"
+                -5L -> SyncQueueRejectionKind.PENDING_IMAGE_BYTES_LIMIT_EXCEEDED to
+                    "Unacknowledged outbound image bytes would exceed ${limits.maxPendingImageBytes}"
+                else -> error("Invalid queue result")
+            }
+            return SyncQueueEnqueueResult.Rejected(rejection.first, rejection.second)
         }
 
         val entry = SyncOutboundEntry(
             sessionId = sessionId,
-            eventId = nextEventId,
+            eventId = result,
             payload = snapshot.payload,
             fingerprint = snapshot.fingerprint,
             source = snapshot.source,
             createdAtEpochMs = snapshot.observedAtEpochMs,
             bodyBytes = encoded,
         )
-        nextEventId += 1L
         pending.addLast(entry)
-        totalBytes = projectedTotal
-        imageBytes = projectedImages
+        counters = next
         return SyncQueueEnqueueResult.Accepted(entry)
     }
 
     @Synchronized
     fun pruneAckedUpTo(ackUpTo: Long): Boolean {
         val lastAssigned = lastAssignedEventId()
-        if (ackUpTo > lastAssigned) {
+        // Negative lengths denote images. Zero-length entries consume only the event quota.
+        val sizes = LongArray(pending.size) { i ->
+            val item = pending[i]
+            if (item.isImage) -item.bodyLength.toLong() else item.bodyLength.toLong()
+        }
+        val count = RustProtocol.prune(counters, ackUpTo, sizes)
+        if (count < 0) {
             throw ProtocolException.Framing(
                 "Peer ackUpTo ($ackUpTo) exceeds largest assigned outbound event ($lastAssigned)",
             )
         }
-        if (ackUpTo <= ackedUpTo) return false
-        ackedUpTo = ackUpTo
-        var removedAny = false
-        while (pending.isNotEmpty() && pending.first().eventId <= ackUpTo) {
-            val removed = pending.removeFirst()
-            totalBytes = (totalBytes - removed.bodyLength).coerceAtLeast(0)
-            if (removed.isImage) {
-                imageBytes = (imageBytes - removed.bodyLength).coerceAtLeast(0)
-            }
-            removedAny = true
-        }
-        return removedAny
+        repeat(count) { pending.removeFirst() }
+        return count > 0
     }
+
+    @Synchronized
+    internal fun nextAfter(sent: Long): SyncOutboundEntry? = pending.firstOrNull { it.eventId > sent }
 
     @Synchronized
     fun pendingEntriesAfter(lastSentEventId: Long): List<SyncOutboundEntry> {

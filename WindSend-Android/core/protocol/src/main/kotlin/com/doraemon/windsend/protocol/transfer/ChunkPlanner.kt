@@ -1,7 +1,6 @@
 package com.doraemon.windsend.protocol.transfer
 
-import java.util.concurrent.TimeUnit
-import kotlin.math.roundToLong
+import com.doraemon.windsend.protocol.RustProtocol
 
 data class ChunkRange(
     val start: Long,
@@ -42,28 +41,8 @@ object ChunkPlanner {
         require(maxConcurrency > 0) { "maxConcurrency must be > 0, got $maxConcurrency" }
         require(minPartBytes > 0L) { "minPartBytes must be > 0, got $minPartBytes" }
 
-        if (fileSize == 0L) {
-            return listOf(ChunkRange(0L, 0L))
-        }
-        if (!supportsRandomAccess || maxConcurrency == 1 || fileSize < minPartBytes * 2L) {
-            return listOf(ChunkRange(0L, fileSize))
-        }
-
-        val maxChunksBySize = (fileSize / minPartBytes).coerceAtLeast(1L).toInt()
-        val chunkCount = minOf(maxConcurrency, maxChunksBySize)
-        if (chunkCount <= 1) {
-            return listOf(ChunkRange(0L, fileSize))
-        }
-
-        val baseSize = fileSize / chunkCount
-        val ranges = ArrayList<ChunkRange>(chunkCount)
-        var cursor = 0L
-        for (index in 0 until chunkCount) {
-            val end = if (index == chunkCount - 1) fileSize else cursor + baseSize
-            ranges.add(ChunkRange(start = cursor, end = end))
-            cursor = end
-        }
-        return ranges
+        val ends = RustProtocol.chunks(fileSize, supportsRandomAccess, maxConcurrency, minPartBytes)
+        return List(ends.size) { i -> ChunkRange(if (i == 0) 0 else ends[i - 1], ends[i]) }
     }
 }
 
@@ -75,11 +54,10 @@ class ProgressThrottler(
     private val minIntervalMs: Long = DEFAULT_MIN_INTERVAL_MS,
     private val speedWindowMs: Long = DEFAULT_SPEED_WINDOW_MS,
 ) {
-    private val lock = Any()
-    private val samples = ArrayDeque<ByteSample>()
-    private var lastEmitNanos: Long = 0L
-    private var hasEmitted: Boolean = false
+    // Header and timestamp/byte pairs. Grow only when Rust cannot append in place.
+    private var samples = LongArray(HEADER + 128 * 2)
 
+    @Synchronized
     fun recordAndMaybeEmit(
         nowNanos: Long,
         transferredBytes: Long,
@@ -90,30 +68,18 @@ class ProgressThrottler(
         activeConnections: Int,
         force: Boolean = false,
     ): TransferProgressSnapshot? {
-        synchronized(lock) {
-            if (samples.isEmpty()) {
-                samples.addLast(ByteSample(nowNanos, transferredBytes))
-            } else if (samples.last().bytes != transferredBytes || force) {
-                samples.addLast(ByteSample(nowNanos, transferredBytes))
+        while (true) {
+            val speedBps = RustProtocol.progress(samples, nowNanos, transferredBytes, force, minIntervalMs, speedWindowMs)
+            if (speedBps == -2L) {
+                val size = samples.size
+                val wrapped = 2 * samples[0].toInt()
+                // Unwrap into the new half. The old head index and length remain valid.
+                val larger = samples.copyOf(size + size - HEADER)
+                samples.copyInto(larger, size, HEADER, HEADER + wrapped)
+                samples = larger
+                continue
             }
-
-            val windowNanos = TimeUnit.MILLISECONDS.toNanos(speedWindowMs)
-            while (samples.size > 2 && nowNanos - samples.first().nanos > windowNanos) {
-                samples.removeFirst()
-            }
-
-            val elapsedSinceLastMs = if (!hasEmitted) {
-                Long.MAX_VALUE
-            } else {
-                TimeUnit.NANOSECONDS.toMillis((nowNanos - lastEmitNanos).coerceAtLeast(0L))
-            }
-            if (!force && hasEmitted && elapsedSinceLastMs < minIntervalMs) {
-                return null
-            }
-
-            hasEmitted = true
-            lastEmitNanos = nowNanos
-            val speedBps = computeBytesPerSecondLocked(nowNanos, transferredBytes)
+            if (speedBps < 0) return null
             return TransferProgressSnapshot(
                 transferredBytes = transferredBytes,
                 totalBytes = totalBytes,
@@ -126,22 +92,9 @@ class ProgressThrottler(
         }
     }
 
-    private fun computeBytesPerSecondLocked(nowNanos: Long, currentBytes: Long): Long {
-        val anchor = samples.firstOrNull() ?: return 0L
-        val dtNanos = nowNanos - anchor.nanos
-        val deltaBytes = (currentBytes - anchor.bytes).coerceAtLeast(0L)
-        if (dtNanos <= 0L || deltaBytes == 0L) return 0L
-        val seconds = dtNanos.toDouble() / NANOS_PER_SECOND
-        if (seconds < MIN_SPEED_WINDOW_SECONDS) return 0L
-        return (deltaBytes.toDouble() / seconds).roundToLong().coerceAtLeast(0L)
-    }
-
-    private data class ByteSample(val nanos: Long, val bytes: Long)
-
     companion object {
         const val DEFAULT_MIN_INTERVAL_MS: Long = 100L
         const val DEFAULT_SPEED_WINDOW_MS: Long = 1_500L
-        private const val NANOS_PER_SECOND: Double = 1_000_000_000.0
-        private const val MIN_SPEED_WINDOW_SECONDS: Double = 0.02
+        private const val HEADER = 5
     }
 }

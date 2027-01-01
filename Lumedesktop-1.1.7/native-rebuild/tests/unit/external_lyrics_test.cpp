@@ -1,9 +1,7 @@
 // Exercise the real matcher/cache with a deterministic provider, never a network.
 #include "apps/shell/external_lyrics.cpp"
 #include "apps/shell/ypm_netease.cpp"
-#include "platform/windows/dynamic_island/media_timeline.h"
 #include <iostream>
-#include <limits>
 
 namespace {
 std::atomic<unsigned> lookups{0};
@@ -40,20 +38,8 @@ Json NeteaseCatalogRequest(const char* path,const Json& fields,bool weapi,Json& 
 
 int main() {
     using namespace lume;
-    using platform::windows::ReadMediaTimeline;
-    const auto absent = ReadMediaTimeline(0, 0, 13438700000.0, false, true);
-    Check(!absent.known && absent.position == 0, "NetEase default SMTC timestamp is unknown, never thirteen billion seconds");
-    const auto incomplete = ReadMediaTimeline(0, 35, .25, true, true);
-    Check(incomplete.known && incomplete.position == 35.25 && incomplete.duration == 0,
-        "a real position can advance without a reported total length");
-    Check(ReadMediaTimeline(180, 35, 100, true, false).position == 35, "pause does not advance an old timestamp");
-    Check(ReadMediaTimeline(180, 179.5, 1, true, true).position == 180, "known total bounds playing position");
-    Check(!ReadMediaTimeline(180, 0, 0, false, true).known, "length without an update timestamp is not a measured position");
-    Check(!ReadMediaTimeline(0, std::numeric_limits<double>::infinity(), 0, true, true).known,
-        "nonfinite position is rejected");
-    Check(!ReadMediaTimeline(0, 35, -10, true, true).known, "future timestamp is rejected");
-    Check(ReadMediaTimeline(0, 35, -.1, true, true).position == 35, "small timestamp skew does not move backward");
-
+    // The SMTC timeline itself is tested beside its Rust implementation,
+    // in winrt::media::tests::timeline_preserves_unknown_length_and_rejects_bad_stamps.
     dynamic_island::Model model;
     dynamic_island::Media media;
     media.available = media.playing = true;

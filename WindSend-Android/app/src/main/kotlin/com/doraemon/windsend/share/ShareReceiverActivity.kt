@@ -9,29 +9,42 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.addCallback
-import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
 import androidx.core.view.doOnPreDraw
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import com.doraemon.windsend.MainActivity
 import com.doraemon.windsend.R
 import com.doraemon.windsend.WindSendApplication
-import com.doraemon.windsend.platform.ProvideAppLocale
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.runtime.AppGraph
 import com.doraemon.windsend.runtime.EntryPoint
 import com.doraemon.windsend.transfer.TransferForegroundService
 import com.doraemon.windsend.transfer.TransferHandle
-import com.doraemon.windsend.ui.theme.ThemePreference
-import com.doraemon.windsend.ui.theme.WindSendTheme
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import com.doraemon.windsend.ui.rust.RustOverlayWindow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+
+/** The activity owns URI grants, the session owns the send and only the
+ * display generation changes on a configuration event. Old view callbacks
+ * lose their lease immediately, even while the Activity is stopped. */
+internal class ShareWindow(private val state: StateFlow<ShareSessionState>) {
+    val generation = MutableStateFlow(Any())
+
+    fun configurationChanged() {
+        if (state.value is ShareSheetState) generation.value = Any()
+    }
+
+    fun accepts(version: Any, model: Any): Boolean =
+        version === generation.value && model is ShareSheetState && state.value === model
+}
 
 /**
  * Lightweight translucent Activity handling Android `ACTION_SEND` and `ACTION_SEND_MULTIPLE`.
@@ -67,75 +80,62 @@ class ShareReceiverActivity : ComponentActivity() {
             if (!isFinishing && !isChangingConfigurations) completeAndFinish(completion.sentTo)
         }
         if (isFinishing) return
-        // Back can arrive before Compose has installed any handlers on a cold start.
         onBackPressedDispatcher.addCallback(this) { dismissWithAnimation() }
-
-        setContent {
-            val settings by graph.settings.collectAsState()
-            val activeTransfers by graph.activeTransfers.collectAsState()
-            val sessionState by session.state.collectAsState()
-            val currentState = when (val current = sessionState) {
-                is ShareSessionState.Completed -> return@setContent
-                is ShareSessionState.Closed -> current.lastSheet
-                is ShareSheetState -> current
-            }
-            val sending = currentState as? ShareSheetState.Sending
-            val upload = sending?.phase as? ShareSendPhase.Uploading
-            val currentTransfer = if (sending != null && upload != null) {
-                activeTransfers[sending.device.id]?.takeIf { it.transferId == upload.handle.transferId }
-            } else {
-                null
-            }
-            val systemDark = isSystemInDarkTheme()
-            val effectiveDark = when (settings.themePreference) {
-                ThemePreference.FOLLOW_SYSTEM -> systemDark
-                ThemePreference.LIGHT -> false
-                ThemePreference.DARK -> true
-            }
-
-            DisposableEffect(effectiveDark) {
-                val navStyle = if (effectiveDark) {
-                    SystemBarStyle.dark(AndroidColor.TRANSPARENT)
-                } else {
-                    SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
-                }
-                enableEdgeToEdge(
-                    statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
-                    navigationBarStyle = navStyle,
-                )
-                onDispose {}
-            }
-
-            ProvideAppLocale(language = settings.appLanguage) {
-                WindSendTheme(
-                    themePreference = settings.themePreference,
-                    colorSeed = settings.colorSeed,
-                    useDynamicColor = settings.useDynamicColor,
-                ) {
-                    ShareSheetContent(
-                        visible = sessionState !is ShareSessionState.Closed,
-                        onHidden = { if (!isFinishing) finishImmediately() },
-                        state = currentState,
-                        payload = session.payload,
-                        activeTransfer = currentTransfer,
-                        onSelectDevice = session::select,
-                        onRetry = session::retry,
-                        onSwitchDevice = session::switchDevice,
-                        onContinueInBackground = if (currentTransfer != null) {
-                            { handoffActiveShareToBackground(showToast = true) }
-                        } else {
-                            null
+        val display = ShareWindow(session.state)
+        addOnConfigurationChangedListener { display.configurationChanged() }
+        fun sheet(version: Any) = RustOverlayWindow(this, sheet = true).apply {
+            isCurrent = { !isFinishing && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) &&
+                display.accepts(version, it) }
+        }
+        var rendered = display.generation.value
+        var overlay = sheet(rendered)
+        setContentView(overlay)
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                var dark: Boolean? = null
+                val frames = combine(session.state, graph.settings, graph.activeTransfers) { state, settings, transfers ->
+                    val sending = state as? ShareSheetState.Sending
+                    val upload = sending?.phase as? ShareSendPhase.Uploading
+                    val active = if (sending == null || upload == null) null else
+                        transfers[sending.device.id]?.takeIf { it.transferId == upload.handle.transferId }
+                    Triple(state, settings, active)
+                }.distinctUntilChanged { a, b -> a.first === b.first && a.second == b.second && a.third == b.third }
+                combine(frames, display.generation) { frame, version -> frame to version }.collect { (frame, version) ->
+                    val (state, settings, active) = frame
+                    if (isFinishing || state is ShareSessionState.Completed) return@collect
+                    if (state is ShareSessionState.Closed) {
+                        overlay.hide { if (!isFinishing) finishImmediately() }
+                        return@collect
+                    }
+                    if (!display.accepts(version, state)) return@collect
+                    if (version !== rendered) {
+                        // Recreate the view, never the Activity: a restart here
+                        // could lose temporary grants or restart a pending send.
+                        val next = sheet(version)
+                        next.restoreViewport(overlay, state)
+                        overlay = next
+                        rendered = version
+                        setContentView(next)
+                        dark = null
+                    }
+                    val resources = overlay.theme(settings)
+                    if (dark != overlay.dark) {
+                        dark = overlay.dark
+                        val nav = if (overlay.dark) SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                            else SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                        enableEdgeToEdge(statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT), navigationBarStyle = nav)
+                    }
+                    overlay.showShare(resources, state as ShareSheetState, session.payload, active,
+                        session::select, session::retry, session::switchDevice,
+                        onBackground = { handoffActiveShareToBackground(showToast = true) },
+                        onOpenApp = {
+                            openMainApp(ShareCloseReason.OPEN_APP,
+                                Intent(this@ShareReceiverActivity, MainActivity::class.java)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP))
                         },
-                        onOpenMainApp = {
-                            openMainApp(
-                                ShareCloseReason.OPEN_APP,
-                                Intent(this, MainActivity::class.java).apply {
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                                },
-                            )
-                        },
-                        onOpenDiagnostics = { opId ->
-                            openMainApp(ShareCloseReason.DIAGNOSTICS, MainActivity.createDiagnosticsIntent(this, opId))
+                        onDiagnostics = { opId ->
+                            openMainApp(ShareCloseReason.DIAGNOSTICS,
+                                MainActivity.createDiagnosticsIntent(this@ShareReceiverActivity, opId))
                         },
                         onDismiss = ::dismissWithAnimation,
                     )

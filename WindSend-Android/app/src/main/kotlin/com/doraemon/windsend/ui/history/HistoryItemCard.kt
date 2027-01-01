@@ -1,406 +1,282 @@
 package com.doraemon.windsend.ui.history
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedCard
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.platform.LocalResources
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.res.pluralStringResource
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
+import android.animation.ValueAnimator
+import android.graphics.Typeface
+import android.text.TextUtils
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.core.view.ViewCompat
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
 import com.doraemon.windsend.R
 import com.doraemon.windsend.history.HistoryContentType
+import com.doraemon.windsend.history.HistoryDirection
 import com.doraemon.windsend.history.HistoryFileItem
 import com.doraemon.windsend.history.TransferHistoryEntry
 import com.doraemon.windsend.transfer.TransferFormatting
+import com.doraemon.windsend.ui.rust.EntryTree
+import com.doraemon.windsend.ui.rust.FeedKind
+import com.doraemon.windsend.ui.rust.NativeFeed
+import com.doraemon.windsend.ui.rust.RustUi
 import java.text.NumberFormat
 import java.util.Locale
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
-private const val CARD_BORDER_ALPHA: Float = 0.65f
-private const val BATCH_INLINE_PREVIEW_LIMIT: Int = 5
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-internal fun HistoryItemCard(
-    entry: TransferHistoryEntry,
-    peerDisplayName: String,
-    onPrimaryAction: (TransferHistoryEntry) -> Unit,
-    onOpenDetail: (TransferHistoryEntry) -> Unit,
-    onOpenFileItem: (HistoryFileItem) -> Unit,
-    trailingControls: @Composable () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val haptic = LocalHapticFeedback.current
-    var batchExpanded by remember(entry.id) { mutableStateOf(false) }
-
-    OutlinedCard(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.outlinedCardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        ),
-        border = BorderStroke(
-            width = 1.dp,
-            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = CARD_BORDER_ALPHA),
-        ),
-    ) {
-        val primaryClick = {
-            if (entry.contentType == HistoryContentType.BATCH) {
-                batchExpanded = !batchExpanded
-            } else {
-                onPrimaryAction(entry)
-            }
-        }
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .combinedClickable(
-                    onClick = primaryClick,
-                    onLongClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onOpenDetail(entry)
-                    },
-                ),
-        ) {
-            when (entry.contentType) {
-                HistoryContentType.TEXT -> TextCardBody(entry, peerDisplayName, trailingControls)
-                HistoryContentType.IMAGE -> ImageCardBody(entry, peerDisplayName, trailingControls)
-                HistoryContentType.FILE -> SingleFileCardBody(entry, peerDisplayName, trailingControls)
-                HistoryContentType.BATCH -> BatchCardBody(
-                    entry = entry,
-                    peerDisplayName = peerDisplayName,
-                    expanded = batchExpanded,
-                    onOpenDetail = { onOpenDetail(entry) },
-                    onOpenFileItem = onOpenFileItem,
-                    trailingControls = trailingControls,
-                )
-            }
-        }
+/** Recycled card. One Android layout pass binds the native geometry, shaped
+ * labels, accessible actions and a cancellable thumbnail request. */
+internal class HistoryItemCard(private val feed: NativeFeed) : FrameLayout(feed.context) {
+    private val res = feed.res
+    private val card = feed.Surface(feed.paper, 1, 1f)
+    private val art = feed.Art()
+    private val image = ImageView(context).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
+    private val lead = FrameLayout(context)
+    private val title = feed.text(5).apply {
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        ellipsize = TextUtils.TruncateAt.END
     }
-}
+    private val summary = feed.text(6, feed.muted).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
+    private val metadata = feed.text(7, feed.muted).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
+    private val disclosure = feed.Art()
+    private val pin = feed.Art()
+    private val more = feed.Art()
+    private val preview = feed.text(8)
+    private val snippet = feed.Surface(feed.surface, 18, .5f)
+    private val children = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+    private var loader: Job? = null
+    private var animation: ValueAnimator? = null
+    private var owner: TransferHistoryEntry? = null
+    private var pointerOwner: TransferHistoryEntry? = null
 
-@Composable
-private fun TextCardBody(
-    entry: TransferHistoryEntry,
-    peerDisplayName: String,
-    trailingControls: @Composable () -> Unit,
-) {
-    Column(modifier = Modifier.padding(14.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_description),
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(22.dp),
-                )
-            }
-            Spacer(modifier = Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                val charCount = entry.textCharCount ?: entry.textPreview?.length ?: 0
-                val titleText = if (charCount > 0) {
-                    val formatted = remember(charCount) { NumberFormat.getIntegerInstance().format(charCount) }
-                    "${stringResource(R.string.history_type_text)} · ${pluralStringResource(R.plurals.history_char_count, charCount, formatted)}"
-                } else {
-                    stringResource(R.string.history_type_text)
-                }
-                Text(
-                    text = titleText,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                MetadataRow(entry = entry, peerDisplayName = peerDisplayName)
-            }
-            trailingControls()
+    init {
+        val pad = feed.size(2)
+        val side = feed.size(3)
+        val inset = feed.size(10)
+        card.setPadding(pad, pad, pad, pad)
+        card.isFocusable = true
+        lead.setBackgroundColor(feed.tile)
+        lead.addView(art)
+        lead.addView(image)
+        val body = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(title)
+            addView(summary)
+            addView(metadata)
+            summary.setPadding(0, inset, 0, 0)
+            metadata.setPadding(0, inset, 0, 0)
         }
-        Spacer(modifier = Modifier.height(10.dp))
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(12.dp),
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(
-                width = 1.dp,
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
-            ),
-        ) {
-            Text(
-                text = entry.textPreview.orEmpty().ifBlank { stringResource(R.string.history_empty_text) },
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f),
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            )
+        val end = LinearLayout(context).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(disclosure, feed.size(15), side)
+            addView(pin, side, side)
+            addView(more, side, side)
         }
+        card.addView(feed.Line(FeedKind.History, lead, body, end))
+        preview.ellipsize = TextUtils.TruncateAt.END
+        val x = feed.size(12)
+        val y = feed.size(13)
+        preview.setPadding(x, y, x, y)
+        snippet.addView(preview)
+        card.addView(snippet, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+            .apply { topMargin = feed.size(11) })
+        card.addView(children)
+        addView(card, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL))
     }
-}
 
-@Composable
-private fun ImageCardBody(
-    entry: TransferHistoryEntry,
-    peerDisplayName: String,
-    trailingControls: @Composable () -> Unit,
-) {
-    val file = entry.filesPayload.firstItem
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        HistoryThumbnailBox(
-            file = file,
-            modifier = Modifier.size(60.dp),
-        )
-        Spacer(modifier = Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = file?.name ?: stringResource(R.string.history_type_image),
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = TransferFormatting.formatBytes(entry.dataSizeBytes),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            MetadataRow(entry = entry, peerDisplayName = peerDisplayName)
-        }
-        trailingControls()
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        card.layoutParams.width = minOf(MeasureSpec.getSize(widthMeasureSpec), feed.size(0))
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
     }
-}
 
-@Composable
-private fun SingleFileCardBody(
-    entry: TransferHistoryEntry,
-    peerDisplayName: String,
-    trailingControls: @Composable () -> Unit,
-) {
-    val file = entry.filesPayload.firstItem
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(52.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                painter = painterResource(fileIconRes(file)),
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                modifier = Modifier.size(26.dp),
-            )
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) pointerOwner = owner
+        if (pointerOwner !== owner) {
+            // ListView can reuse a holder while a refresh is being committed.
+            // Never turn the release of the old press into a click on its successor.
+            val cancel = MotionEvent.obtain(event)
+            cancel.action = MotionEvent.ACTION_CANCEL
+            super.dispatchTouchEvent(cancel)
+            cancel.recycle()
+            pointerOwner = null
+            return true
         }
-        Spacer(modifier = Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = file?.name ?: stringResource(R.string.history_type_file),
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            val extSuffix = file?.extension?.takeIf { it.isNotEmpty() }?.uppercase(Locale.ROOT)
-            val subtitle = if (extSuffix != null) {
-                "$extSuffix · ${TransferFormatting.formatBytes(entry.dataSizeBytes)}"
-            } else {
+        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL)
+            pointerOwner = null
+        return super.dispatchTouchEvent(event)
+    }
+
+    fun recycle() {
+        animate().cancel()
+        translationY = 0f
+        cancelPendingInputEvents()
+        owner = null
+        loader?.cancel()
+        loader = null
+        animation?.cancel()
+        animation = null
+        image.setImageDrawable(null)
+        preview.text = ""
+        children.removeAllViews()
+        card.setOnClickListener(null)
+        card.setOnLongClickListener(null)
+    }
+
+    fun bind(entry: TransferHistoryEntry, tree: EntryTree, peer: String, list: HistoryList) {
+        recycle()
+        owner = entry
+        fun live() = owner === entry && list.owns(entry)
+        val payload = entry.filesPayload
+        val head = payload.firstItem
+        val batch = tree.disclosure
+        val outgoing = entry.direction == HistoryDirection.OUTGOING
+        val label = when (entry.contentType) {
+            HistoryContentType.IMAGE -> head?.name ?: res.getString(R.string.history_type_image)
+            HistoryContentType.FILE -> head?.name ?: res.getString(R.string.history_type_file)
+            HistoryContentType.BATCH -> formatBatchSummary(res, payload)
+            HistoryContentType.TEXT -> {
+                val count = entry.textCharCount ?: entry.textPreview?.length ?: 0
+                val text = res.getString(R.string.history_type_text)
+                if (count <= 0) text else text + " · " + res.getQuantityString(R.plurals.history_char_count,
+                    count, NumberFormat.getIntegerInstance().format(count))
+            }
+        }
+        title.text = label
+        title.maxLines = tree.titleLines
+        metadata.text = formatHistoryTime(entry.createdAtEpochMs) + (if (outgoing) " · ↑ " else " · ↓ ") + peer
+        summary.visibility = if (tree.summary) VISIBLE else GONE
+        if (tree.summary) {
+            val ext = head?.extension?.takeIf { entry.contentType == HistoryContentType.FILE && it.isNotEmpty() }
+            summary.text = (ext?.let { it.uppercase(Locale.ROOT) + " · " } ?: "") +
                 TransferFormatting.formatBytes(entry.dataSizeBytes)
-            }
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            MetadataRow(entry = entry, peerDisplayName = peerDisplayName)
         }
-        trailingControls()
+        snippet.visibility = if (tree.previewLines > 0) VISIBLE else GONE
+        if (tree.previewLines > 0) {
+            preview.maxLines = tree.previewLines
+            preview.text = entry.textPreview.orEmpty().ifBlank { res.getString(R.string.history_empty_text) }
+        }
+        val glyph = when {
+            entry.contentType == HistoryContentType.IMAGE -> "image"
+            batch -> if (payload.imagesOnly) "image" else "folder"
+            tree.previewLines > 0 -> "description"
+            else -> fileGlyph(head)
+        }
+        art.bind(glyph, feed.accent, feed.px(tree.glyph.value.toInt()))
+        val artwork = feed.px(tree.artwork.value.toInt())
+        art.layoutParams = LayoutParams(artwork, artwork)
+        image.layoutParams = LayoutParams(artwork, artwork)
+        feed.clip(lead, artwork / 4f)
+        image.visibility = GONE
+        image.contentDescription = null
+        val uri = head?.takeIf { entry.contentType == HistoryContentType.IMAGE && it.hasUsableUri }?.locationUri
+        if (uri != null) loader = list.scope.launch {
+            val bitmap = HistoryThumbnailLoader.loadThumbnail(context, uri) ?: return@launch
+            if (live()) {
+                image.setImageBitmap(bitmap.asAndroidBitmap())
+                image.contentDescription = head.name
+                image.visibility = VISIBLE
+            }
+        }
+        disclosure.visibility = if (batch) VISIBLE else GONE
+        disclosure.bind("expand_more", feed.muted)
+        pin.bind(if (entry.isPinned) "push_pin" else "push_pin_outlined", if (entry.isPinned) feed.accent else feed.muted)
+        pin.action(if (entry.isPinned) R.string.history_action_unpin else R.string.history_action_pin) {
+            if (live()) list.actions.pin(entry)
+        }
+        more.bind("more", feed.muted)
+        more.action(R.string.history_entry_actions) { if (live()) list.menu(entry, more) }
+
+        fun details() { if (live()) list.interactions.openFromList(entry) }
+        fun expand(open: Boolean, animate: Boolean) {
+            if (open && children.childCount == 0) {
+                for (file in payload.items.take(tree.filesShown)) {
+                    val item = fileRow(file)
+                    if (!file.isDirectory) item.setOnClickListener {
+                        if (live() && entry.id in list.expanded) list.actions.file(entry, file)
+                    }
+                    children.addView(item)
+                }
+                if (tree.showAll) {
+                    val total = payload.totalFileCount + payload.totalDirectoryCount
+                    children.addView(feed.text(8, feed.accent).apply {
+                        text = res.getQuantityString(R.plurals.history_action_view_all_items, total, total)
+                        gravity = Gravity.END or Gravity.CENTER_VERTICAL
+                        minimumHeight = feed.size(19)
+                        isFocusable = true
+                        setOnClickListener { details() }
+                    })
+                }
+            }
+            animation?.cancel()
+            val params = children.layoutParams
+            children.importantForAccessibility = if (open) IMPORTANT_FOR_ACCESSIBILITY_AUTO
+                else IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            if (!animate || !ValueAnimator.areAnimatorsEnabled() || children.childCount == 0) {
+                children.visibility = if (open) VISIBLE else GONE
+                params.height = LayoutParams.WRAP_CONTENT
+                children.layoutParams = params
+                disclosure.rotation = if (open) 180f else 0f
+                return
+            }
+            val start = if (children.visibility == GONE) 0 else children.height
+            val w = (card.width - card.paddingLeft - card.paddingRight).coerceAtLeast(0)
+            children.visibility = VISIBLE
+            children.measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
+            val extent = children.measuredHeight.coerceAtLeast(1)
+            animation = ValueAnimator.ofInt(start, if (open) extent else 0).apply {
+                duration = RustUi.motion(28, 0f, 0f, 0f).toLong()
+                setInterpolator { RustUi.easing(it) }
+                addUpdateListener {
+                    val h = it.animatedValue as Int
+                    disclosure.rotation = 180f * h / extent
+                    params.height = if (open && h == extent) LayoutParams.WRAP_CONTENT else h
+                    children.layoutParams = params
+                    if (!open && h == 0) children.visibility = GONE
+                }
+                start()
+            }
+        }
+        expand(batch && entry.id in list.expanded, false)
+        card.setOnClickListener {
+            if (!live()) return@setOnClickListener
+            if (batch) {
+                val open = list.expanded.add(entry.id)
+                if (!open) list.expanded.remove(entry.id)
+                expand(open, true)
+            } else list.actions.primary(entry)
+        }
+        card.setOnLongClickListener { details(); true }
+        ViewCompat.replaceAccessibilityAction(card, AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_LONG_CLICK,
+            res.getString(R.string.history_action_details)) { _, _ -> details(); true }
     }
-}
 
-@Composable
-private fun BatchCardBody(
-    entry: TransferHistoryEntry,
-    peerDisplayName: String,
-    expanded: Boolean,
-    onOpenDetail: () -> Unit,
-    onOpenFileItem: (HistoryFileItem) -> Unit,
-    trailingControls: @Composable () -> Unit,
-) {
-    val resources = LocalResources.current
-    val payload = entry.filesPayload
-    val chevronRotation by animateFloatAsState(
-        targetValue = if (expanded) 180f else 0f,
-        animationSpec = tween(durationMillis = 180),
-        label = "historyBatchChevron",
-    )
-
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.65f)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    painter = painterResource(
-                        if (payload.imagesOnly) R.drawable.ic_image else R.drawable.ic_folder,
-                    ),
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onTertiaryContainer,
-                    modifier = Modifier.size(24.dp),
-                )
-            }
-            Spacer(modifier = Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = formatBatchSummary(resources, payload),
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = TransferFormatting.formatBytes(entry.dataSizeBytes),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                MetadataRow(entry = entry, peerDisplayName = peerDisplayName)
-            }
-            Icon(
-                painter = painterResource(R.drawable.ic_expand_more),
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier
-                    .size(22.dp)
-                    .graphicsLayer { rotationZ = chevronRotation },
-            )
-            trailingControls()
+    private fun fileRow(item: HistoryFileItem) = LinearLayout(context).apply {
+        gravity = Gravity.CENTER_VERTICAL
+        minimumHeight = feed.size(19)
+        isFocusable = !item.isDirectory
+        val icon = feed.Art().apply { bind(fileGlyph(item), feed.accent, feed.size(16)) }
+        val path = feed.text(6).apply {
+            text = item.relativePath
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.MIDDLE
         }
-
-        AnimatedVisibility(visible = expanded && payload.items.isNotEmpty()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
-            ) {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
-                Spacer(modifier = Modifier.height(8.dp))
-                payload.items.take(BATCH_INLINE_PREVIEW_LIMIT).forEach { fileItem ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable(enabled = !fileItem.isDirectory) { onOpenFileItem(fileItem) }
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            painter = painterResource(fileIconRes(fileItem)),
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Text(
-                            text = fileItem.relativePath,
-                            style = MaterialTheme.typography.bodySmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = if (fileItem.isDirectory) {
-                                stringResource(R.string.history_folder_label)
-                            } else {
-                                TransferFormatting.formatBytes(fileItem.sizeBytes)
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-                val totalListed = payload.totalFileCount + payload.totalDirectoryCount
-                if (totalListed > BATCH_INLINE_PREVIEW_LIMIT) {
-                    TextButton(
-                        onClick = onOpenDetail,
-                        modifier = Modifier.align(Alignment.End),
-                    ) {
-                        Text(pluralStringResource(R.plurals.history_action_view_all_items, totalListed, totalListed))
-                    }
-                }
-            }
+        val meta = feed.text(7, feed.muted).apply {
+            text = if (item.isDirectory) res.getString(R.string.history_folder_label)
+                else TransferFormatting.formatBytes(item.sizeBytes)
+        }
+        addView(icon, feed.size(14), feed.size(14))
+        if (feed.spec[20] == 1) addView(LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(path)
+            addView(meta)
+        }, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        else {
+            addView(path, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+            addView(meta)
         }
     }
 }

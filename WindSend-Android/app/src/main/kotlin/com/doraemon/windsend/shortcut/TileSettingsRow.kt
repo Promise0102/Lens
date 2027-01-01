@@ -1,27 +1,29 @@
 package com.doraemon.windsend.shortcut
 
+import com.doraemon.windsend.ui.rust.RustUi
+import com.doraemon.windsend.ui.rust.bit
+import com.doraemon.windsend.ui.rust.RustActions
+import com.doraemon.windsend.ui.rust.UiAction
+import com.doraemon.windsend.ui.rust.RustColumn
+import com.doraemon.windsend.ui.rust.RustRow
+import com.doraemon.windsend.ui.rust.RustLabelAction
 import android.content.Intent
 import androidx.annotation.StringRes
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import com.doraemon.windsend.ui.rust.Chrome
+import com.doraemon.windsend.ui.rust.rustChrome
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.ListItem
+import com.doraemon.windsend.ui.rust.RustRing
+import com.doraemon.windsend.ui.rust.RustIcon
+import com.doraemon.windsend.ui.rust.RustListItem
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.doraemon.windsend.ui.rust.RustText
+import com.doraemon.windsend.ui.rust.RustTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -36,6 +38,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -52,7 +56,7 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun TileSettingsRow() {
     val context = LocalContext.current
-    ListItem(
+    RustListItem(
         modifier = Modifier.clickable {
             // On Android 8–12 the locale override can supply a non-Activity context.
             context.startActivity(
@@ -60,10 +64,10 @@ internal fun TileSettingsRow() {
             )
         },
         colors = listItemColorsForEnabled(true),
-        leadingContent = { Icon(painterResource(R.drawable.ic_quick_settings), null) },
-        headlineContent = { Text(stringResource(R.string.tile_menu)) },
-        supportingContent = { Text(stringResource(R.string.tile_settings_hint)) },
-        trailingContent = { Icon(painterResource(R.drawable.ic_chevron_right), null) },
+        leadingContent = { RustIcon("quick_settings", null) },
+        headlineContent = { RustText(stringResource(R.string.tile_menu)) },
+        supportingContent = { RustText(stringResource(R.string.tile_settings_hint)) },
+        trailingContent = { RustIcon("chevron_right", null) },
     )
 }
 
@@ -87,10 +91,10 @@ internal fun TileEditorSheet(
     }
     ShortcutEditorSheet(R.string.tile_menu, 16.dp, onDismiss) {
         when (val state = load) {
-            TileLoad.Loading -> CircularProgressIndicator(Modifier.align(Alignment.CenterHorizontally))
+            TileLoad.Loading -> RustRing(Modifier.align(Alignment.CenterHorizontally))
             TileLoad.Failed -> {
-                Text(stringResource(R.string.tile_load_failed))
-                TextButton(onClick = { load = TileLoad.Loading }) { Text(stringResource(R.string.common_retry)) }
+                RustText(stringResource(R.string.tile_load_failed))
+                RustLabelAction(stringResource(R.string.common_retry), onClick = { load = TileLoad.Loading })
             }
             is TileLoad.Ready -> TileEditor(state.styles, direction, onSelect, tiles.addRequester) { draft ->
                 val saved = tiles.save(draft)
@@ -121,7 +125,7 @@ private fun TileEditor(
     var failed by remember(draft) { mutableStateOf(false) }
 
     TilePreviews(draft, direction, !busy, onSelect)
-    Text(
+    RustText(
         stringResource(R.string.shortcut_automatic_hint),
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -134,15 +138,15 @@ private fun TileEditor(
             placeholder = stringResource(direction.clipboardLabel),
             maxLength = TileAppearance.MAX_NAME_LENGTH,
             enabled = !busy,
-            suffix = { Text("${current.name.codePointCount(0, current.name.length)}/${TileAppearance.MAX_NAME_LENGTH}") },
+            suffix = { RustText("${current.name.codePointCount(0, current.name.length)}/${TileAppearance.MAX_NAME_LENGTH}") },
         ) { name -> draft = draft.with(direction, current.copy(name = name)) }
     }
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
+    RustColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        RustText(
             stringResource(R.string.tile_preset, stringResource(current.preset.description)),
             style = MaterialTheme.typography.titleSmall,
         )
-        Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        RustRow(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             for (preset in TilePreset.entries) {
                 ShortcutIconChoice(preset.icon(direction), preset.description, current.preset == preset, !busy) {
                     draft = draft.with(direction, current.copy(preset = preset))
@@ -150,43 +154,36 @@ private fun TileEditor(
             }
         }
     }
-    if (addRequester != null) {
-        TileAddAction(addRequester, direction, initial, current != initial[direction], enabled = !busy)
-    } else if (!failed) {
-        TileAddHint(R.string.tile_add_hint)
-    }
-    if (failed) {
-        Text(
+    val controls = RustUi.page(30, intArrayOf(
+        busy.bit(), (draft != initial).bit(), (current != TileAppearance()).bit(),
+        (addRequester != null).bit(), failed.bit(),
+    ))
+    for (row in controls.drop(2)) when (row) {
+        0 -> TileAddAction(checkNotNull(addRequester), direction, initial, current != initial[direction], enabled = !busy)
+        1 -> TileAddHint(R.string.tile_add_hint)
+        2 -> RustText(
             stringResource(R.string.tile_save_failed),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.error,
         )
     }
-    Row(
-        Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        TextButton(
-            onClick = { draft = draft.with(direction, TileAppearance()) },
-            enabled = !busy && current != TileAppearance(),
-        ) {
-            Text(stringResource(R.string.shortcut_reset))
-        }
-        Button(
-            onClick = {
+    RustActions(listOf(
+        UiAction("outline", stringResource(R.string.shortcut_reset), enabled = controls[0] != 0) {
+            draft = draft.with(direction, TileAppearance())
+        },
+        UiAction("filled", stringResource(R.string.shortcut_save), enabled = controls[1] != 0) {
+            if (!busy) {
                 busy = true
                 scope.launch {
-                    failed = !save(draft)
-                    busy = false
+                    try {
+                        failed = !save(draft)
+                    } finally {
+                        busy = false
+                    }
                 }
-            },
-            enabled = !busy && draft != initial,
-            modifier = Modifier.weight(1f),
-        ) {
-            Text(stringResource(R.string.shortcut_save))
-        }
-    }
+            }
+        },
+    ))
 }
 
 @Composable
@@ -201,11 +198,11 @@ private fun TileAddAction(
     var pending by remember { mutableStateOf(false) }
     var result by remember(direction) { mutableStateOf<TileAddResult?>(null) }
     val label = stringResource(direction.label)
-    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-        TextButton(
+    RustColumn(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+        RustTextButton(
             enabled = enabled && !pending,
             onClick = {
-                if (pending) return@TextButton
+                if (pending) return@RustTextButton
                 pending = true
                 result = null
                 requester.request(direction, saved) {
@@ -214,17 +211,17 @@ private fun TileAddAction(
                 }
             },
         ) {
-            Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-            Text(stringResource(R.string.tile_add, label), Modifier.padding(start = 6.dp))
+            RustIcon("add", contentDescription = null, modifier = Modifier.size(18.dp))
+            RustText(stringResource(R.string.tile_add, label), Modifier.padding(start = 6.dp))
         }
         if (hasChanges) TileAddHint(R.string.tile_add_saved_style)
-        Column(Modifier.semantics { liveRegion = LiveRegionMode.Polite }) {
+        RustColumn(Modifier.semantics { liveRegion = LiveRegionMode.Polite }) {
             when (result) {
                 TileAddResult.ADDED -> TileAddHint(R.string.tile_added, label)
                 TileAddResult.ALREADY_ADDED -> TileAddHint(R.string.tile_already_added, label)
                 TileAddResult.NOT_ADDED -> TileAddHint(R.string.tile_add_hint)
                 TileAddResult.FAILED -> {
-                    Text(stringResource(R.string.tile_add_failed), color = MaterialTheme.colorScheme.error)
+                    RustText(stringResource(R.string.tile_add_failed), color = MaterialTheme.colorScheme.error)
                     TileAddHint(R.string.tile_add_hint)
                 }
                 null -> Unit
@@ -235,7 +232,7 @@ private fun TileAddAction(
 
 @Composable
 private fun TileAddHint(@StringRes message: Int, vararg args: Any) {
-    Text(
+    RustText(
         stringResource(message, *args),
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -251,23 +248,23 @@ private fun TilePreviews(
 ) {
     val colors = MaterialTheme.colorScheme
     val shape = MaterialTheme.shapes.large
-    Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    RustRow(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         for (direction in TransferDirection.entries) {
             val style = draft[direction]
             val active = selected == direction
-            val outline = if (active) Modifier.border(2.dp, colors.primary, shape) else Modifier
             val tint = if (active) colors.onPrimaryContainer else colors.onSurface
-            Column(
-                Modifier.weight(1f).clip(shape).then(outline)
-                    .background(if (active) colors.primaryContainer else colors.surfaceContainerHigh)
+            RustColumn(
+                Modifier.weight(1f).clip(shape)
+                    .rustChrome(Chrome.Surface, fill = if (active) colors.primaryContainer else colors.surfaceContainerHigh,
+                        edge = colors.primary, stroke = if (active) 2.dp else 0.dp, radius = 16.dp)
                     .selectable(active, enabled, Role.RadioButton) { onSelect(direction) }
                     .padding(horizontal = 8.dp, vertical = 14.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text(stringResource(direction.label), style = MaterialTheme.typography.labelMedium, color = tint)
-                Icon(painterResource(style.preset.icon(direction)), null, Modifier.size(30.dp), tint)
-                Text(
+                RustText(stringResource(direction.label), style = MaterialTheme.typography.labelMedium, color = tint)
+                Image(painterResource(style.preset.icon(direction)), null, Modifier.size(30.dp), colorFilter = ColorFilter.tint(tint))
+                RustText(
                     style.label(stringResource(direction.clipboardLabel)),
                     style = MaterialTheme.typography.titleSmall,
                     color = tint,

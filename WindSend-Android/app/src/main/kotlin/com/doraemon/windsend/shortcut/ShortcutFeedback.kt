@@ -1,5 +1,7 @@
 package com.doraemon.windsend.shortcut
 
+import com.doraemon.windsend.ui.rust.RustUi
+import com.doraemon.windsend.ui.rust.bit
 import android.content.res.Resources
 import com.doraemon.windsend.clipboard.ClipboardOutcome
 import com.doraemon.windsend.clipboard.ClipboardReceipt
@@ -56,11 +58,9 @@ internal class ShortcutFeedback(
 
     // Always render the overlay card so every OEM/ROM shows a clear completion mark;
     // saved files needing a local copy decision stay open until the user acts.
-    val presentation = when (status) {
-        ShortcutStatus.BUSY, ShortcutStatus.FAILURE, ShortcutStatus.NOTICE -> ShortcutPresentation.INTERACTIVE
-        ShortcutStatus.EMPTY -> ShortcutPresentation.EMPTY_NOTICE
-        ShortcutStatus.SUCCESS -> if (fileActions != null) ShortcutPresentation.FILE_ACTIONS else ShortcutPresentation.BRIEF
-    }
+    private val timing = RustUi.page(15, intArrayOf(status.ordinal, (fileActions != null).bit()))
+    val presentation = ShortcutPresentation.entries[timing[0]]
+    val timeoutMillis = timing[1].toLong()
 
     fun message(resources: Resources): String = when (result) {
         is ClipboardOutcome.Immediate -> result.summaryWithoutPreview(resources)

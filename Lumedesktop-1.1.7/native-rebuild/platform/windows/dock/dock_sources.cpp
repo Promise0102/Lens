@@ -1,3 +1,4 @@
+#include "core/dock/dock_ffi.h"
 #include "platform/windows/dock/dock_sources.h"
 #include "platform/windows/dock/dock_animation_targets.h"
 #include "platform/windows/lume_window_ids.h"
@@ -12,12 +13,10 @@
 #include <exdisp.h>
 #include <shldisp.h>
 #include <wrl/client.h>
-#include <dwmapi.h>
 #include <algorithm>
 #include <cstdint>
 #include <filesystem>
 #include <map>
-#include <set>
 
 namespace lume::platform::windows::dock_sources {
 namespace {
@@ -85,29 +84,21 @@ std::wstring Description(const std::wstring& path) {
     }
     return {};
 }
-bool TaskbarWindow(HWND window) {
-    if (!IsWindowVisible(window)) return false;
-    const auto extended = GetWindowLongPtrW(window, GWL_EXSTYLE);
-    if (GetWindow(window, GW_OWNER) && !(extended & WS_EX_APPWINDOW)) return false;
-    if ((extended & WS_EX_TOOLWINDOW) && !(extended & WS_EX_APPWINDOW)) return false;
-    if ((extended & WS_EX_NOACTIVATE) && !(extended & WS_EX_APPWINDOW)) return false;
-    DWORD cloaked = 0;
-    if (SUCCEEDED(DwmGetWindowAttribute(window,DWMWA_CLOAKED,&cloaked,sizeof(cloaked))) && cloaked) {
-        // Keep the same Dock item while its real window is hidden behind
-        // the Genie surface. Shell cloaks (e.g. another desktop) still win.
-        if (cloaked != DWM_CLOAKED_APP || !GetPropW(window,window_ids::AnimationOwnerProperty)) return false;
-    }
-    if (!GetWindowTextLengthW(window)) return false;
-    wchar_t name[64]{};
-    GetClassNameW(window, name, 64);
-    for (const auto* shell : {L"Progman", L"WorkerW", L"Shell_TrayWnd", L"Shell_SecondaryTrayWnd"})
-        if (!wcscmp(name, shell)) return false;
-    DWORD pid = 0;
-    GetWindowThreadProcessId(window, &pid);
-    return pid && pid != GetCurrentProcessId();
+struct Identity {std::uint64_t handle;DWORD pid,thread;};
+struct Candidate {dock::ffi::Text key;Identity window;};
+enum class Command : unsigned {Focus,Toggle,Cycle,CloseOne,CloseAll};
+static_assert(sizeof(Identity)==16 && sizeof(Candidate)==32);
+enum class RecycleOp : unsigned {OpenBin,Check,CheckShortcut,Recycle};
+using WideView=dock::ffi::View<wchar_t>;
+using Text=dock::ffi::Text;
+extern "C" {
+    void lens_dock_desktop_paths(dock::ffi::View<WideView>,void*,bool(*)(void*,Text)) noexcept;
+    bool lens_dock_recycle_sources(dock::ffi::View<Text>,bool,void*,bool(*)(void*,RecycleOp,Text)) noexcept;
+    Identity lens_dock_task_window(std::uint64_t,const wchar_t*) noexcept;
+    bool lens_dock_control(Command,std::uint64_t,dock::ffi::View<Candidate>,dock::ffi::Text,UINT) noexcept;
 }
 using Microsoft::WRL::ComPtr;
-struct Window { HWND handle; std::string key, target, name; bool explorer; };
+struct Window { HWND handle; std::string key, target, name; bool explorer; Identity identity; };
 
 void ResolveExplorerLocations(std::vector<Window>& windows) {
     std::map<HWND, Window*> explorer;
@@ -176,9 +167,9 @@ std::vector<Window> Windows() {
     std::pair<std::vector<Window>*, std::map<DWORD, std::wstring>*> context{&windows, &images};
     EnumWindows([](HWND window, LPARAM data) -> BOOL {
         auto& state = *reinterpret_cast<std::pair<std::vector<Window>*, std::map<DWORD, std::wstring>*>*>(data);
-        if (!TaskbarWindow(window)) return TRUE;
-        DWORD pid = 0;
-        GetWindowThreadProcessId(window, &pid);
+        const auto identity = lens_dock_task_window(reinterpret_cast<std::uint64_t>(window),window_ids::AnimationOwnerProperty);
+        if (!identity.pid) return TRUE;
+        const auto pid=identity.pid;
         auto found = state.second->find(pid);
         if (found == state.second->end()) found = state.second->emplace(pid, ImagePath(pid)).first;
         const auto& process = found->second;
@@ -191,7 +182,7 @@ std::vector<Window> Windows() {
         wchar_t name[64]{};
         if (explorer) GetClassNameW(window, name, ARRAYSIZE(name));
         state.first->push_back({window, PathKey(*normalized), *normalized, {},
-                                explorer && (wcscmp(name, L"CabinetWClass") == 0 || wcscmp(name, L"ExploreWClass") == 0)});
+                                explorer && (wcscmp(name, L"CabinetWClass") == 0 || wcscmp(name, L"ExploreWClass") == 0),identity});
         return TRUE;
     }, reinterpret_cast<LPARAM>(&context));
     ResolveExplorerLocations(windows);
@@ -207,18 +198,14 @@ bool IsWindowsSettings(const std::string& path) {
 
 std::vector<std::string> DesktopPaths() {
     std::vector<std::string> paths;
-    for (const auto& folder : {KnownFolder(FOLDERID_Desktop), KnownFolder(FOLDERID_PublicDesktop)}) {
-        if (folder.empty()) continue;
-        std::error_code error;
-        for (std::filesystem::directory_iterator it(folder, std::filesystem::directory_options::skip_permission_denied, error), end;
-             !error && it != end; it.increment(error)) {
-            const auto path = it->path().wstring();
-            const DWORD attributes = GetFileAttributesW(path.c_str());
-            if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)))
-                continue;
-            if (const auto normalized = organizer::NormalizeLocalPath(OrganizerUtf8(path))) paths.push_back(*normalized);
-        }
-    }
+    const auto user=KnownFolder(FOLDERID_Desktop),shared=KnownFolder(FOLDERID_PublicDesktop);
+    const WideView roots[]={{user.data(),user.size()},{shared.data(),shared.size()}};
+    lens_dock_desktop_paths({roots,2},&paths,[](void* raw,Text path) noexcept {
+        try {
+            static_cast<std::vector<std::string>*>(raw)->emplace_back(path.data,path.len);
+            return true;
+        } catch(...) {return false;}
+    });
     return paths;
 }
 
@@ -251,172 +238,84 @@ std::string ShortcutTarget(const std::string& path) {
     return result;
 }
 
-std::vector<dock::RunningApp> RunningApps() {
-    // Windows() is top-down Z-order and changes whenever a window is
-    // activated. Assign each executable a stable first-seen sequence instead,
-    // so the Dock does not reshuffle running icons on every foreground change.
-    static std::map<std::string, std::uint64_t> firstSeen;
-    static std::uint64_t nextSequence = 1;
-    std::vector<std::pair<std::uint64_t, dock::RunningApp>> ordered;
-    std::map<std::string, std::size_t> seen;
-    const auto windows = Windows();
-    for (const auto& window : windows) {
-        const auto [entry, first] = seen.emplace(window.key, ordered.size());
-        if (!first) {
-            ordered[entry->second].second.windows.push_back(reinterpret_cast<std::uint64_t>(window.handle));
-            continue;
-        }
-        auto sequence = firstSeen.find(window.key);
-        if (sequence == firstSeen.end()) {
-            if (firstSeen.size() > 512) {
-                firstSeen.clear();
-                nextSequence = 1;
-            }
-            sequence = firstSeen.emplace(window.key, nextSequence++).first;
-        }
-        const auto frontWindow = reinterpret_cast<std::uint64_t>(window.handle);
-        if (!window.name.empty()) {
-            ordered.push_back({sequence->second, {window.target, window.name, false, frontWindow, {frontWindow}}});
-            continue;
-        }
-        // Version resources are file reads; the Dock refreshes every few seconds.
-        static std::map<std::string, std::wstring> descriptions;
-        auto cached = descriptions.find(window.target);
-        if (cached == descriptions.end()) {
-            if (descriptions.size() > 512) descriptions.clear();
-            cached = descriptions.emplace(window.target, Description(OrganizerWide(window.target))).first;
-        }
-        const auto& name = cached->second;
-        dock::RunningApp app{window.target, name.empty() ? dock::EntryName(window.target) : OrganizerUtf8(name), false, frontWindow, {frontWindow}};
-        ordered.push_back({sequence->second, std::move(app)});
+namespace {
+dock::ffi::Plan WindowPlan(const std::vector<Window>& windows, bool grouped, const std::string& executable = {}) {
+    std::vector<dock::ffi::Window> input;
+    input.reserve(windows.size());
+    for (const auto& window : windows)
+        input.push_back({dock::ffi::Bytes(window.key),reinterpret_cast<std::uint64_t>(window.handle)});
+    return dock::ffi::lens_dock_windows(dock::ffi::Span(input), dock::ffi::Bytes(PathKey(executable)), grouped, executable.empty());
+}
+std::string DisplayName(const Window& window) {
+    if (!window.name.empty()) return window.name;
+    // Keep the expensive file version lookups cached between refreshes.
+    static std::map<std::string,std::wstring> descriptions;
+    auto cached = descriptions.find(window.target);
+    if (cached == descriptions.end()) {
+        if (descriptions.size() > 512) descriptions.clear();
+        cached = descriptions.emplace(window.target, Description(OrganizerWide(window.target))).first;
     }
-    std::stable_sort(ordered.begin(), ordered.end(),
-        [](const auto& left, const auto& right) { return left.first < right.first; });
+    return cached->second.empty() ? dock::EntryName(window.target) : OrganizerUtf8(cached->second);
+}
+}
+std::vector<dock::RunningApp> RunningApps() {
+    const auto windows = Windows();
+    const dock::ffi::Rows plan(WindowPlan(windows,true));
     std::vector<dock::RunningApp> apps;
-    apps.reserve(ordered.size());
-    for (auto& entry : ordered) apps.push_back(std::move(entry.second));
+    apps.reserve(plan.size());
+    for (const auto& row : plan) {
+        const auto& window = windows[row.source];
+        const auto handle = reinterpret_cast<std::uint64_t>(window.handle);
+        if (row.active) apps.push_back({window.target, DisplayName(window), false, handle, {handle}});
+        else apps.back().windows.push_back(handle);
+    }
     return apps;
 }
 
 std::vector<dock::ProgramWindow> ProgramWindowsFor(const std::string& executable) {
-    const auto key = PathKey(executable);
-    // Each window keeps the place it first appeared in while it exists, so
-    // thumbnails do not reshuffle when windows are activated.
-    static std::map<HWND, std::uint64_t> since;
-    static std::uint64_t nextSequence = 1;
-    std::vector<std::pair<std::uint64_t, dock::ProgramWindow>> ordered;
-    std::map<HWND, std::uint64_t> still;
-    for (const auto& window : Windows()) {
-        const auto found = since.find(window.handle);
-        const auto sequence = found != since.end() ? found->second : nextSequence++;
-        still[window.handle] = sequence;
-        if ((!executable.empty() && window.key != key) || ordered.size() >= 48) continue;
+    const auto windows = Windows();
+    const dock::ffi::Rows plan(WindowPlan(windows,false,executable));
+    std::vector<dock::ProgramWindow> result;
+    result.reserve(plan.size());
+    for (const auto& row : plan) {
+        const auto& window = windows[row.source];
         wchar_t title[256]{};
         GetWindowTextW(window.handle, title, 256);
-        ordered.push_back({sequence, {window.target, OrganizerUtf8(title), reinterpret_cast<std::uint64_t>(window.handle),
-                                      IsIconic(window.handle) != FALSE}});
+        result.push_back({window.target,OrganizerUtf8(title),reinterpret_cast<std::uint64_t>(window.handle),
+                          IsIconic(window.handle) != FALSE});
     }
-    since = std::move(still);
-    std::sort(ordered.begin(), ordered.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-    std::vector<dock::ProgramWindow> result;
-    for (auto& entry : ordered) result.push_back(std::move(entry.second));
     return result;
 }
 std::vector<dock::ProgramWindow> ProgramWindows() { return ProgramWindowsFor({}); }
 
 namespace {
-bool BringForward(HWND window, bool animateActivation = false);
-bool MinimizeFromDock(HWND window, bool animate) {
-    // A foreign-thread ShowWindow can minimize without a transition on the window's GUI thread.
-    if (animate && PostMessageW(window, WM_SYSCOMMAND, SC_MINIMIZE, 0)) return true;
-    ShowWindow(window, SW_MINIMIZE);
-    return true;
+bool ControlProgram(Command action,const std::string& executable,std::uint64_t handle,bool animate) {
+    const auto key=PathKey(executable);
+    if(key.empty())return false;
+    // Resolve the same app and its Shell locations again at release. Rust
+    // copies identities before dispatching any calls that can reenter the UI.
+    const auto windows=Windows();
+    std::vector<Candidate> rows;
+    rows.reserve(windows.size());
+    for(const auto& w:windows)rows.push_back({dock::ffi::Bytes(w.key),w.identity});
+    return lens_dock_control(action,handle,dock::ffi::Span(rows),dock::ffi::Bytes(key),
+        animate?dock_animation::ActivatedMessage():0);
 }
 }
 bool FocusWindow(std::uint64_t handle) {
-    const auto window = reinterpret_cast<HWND>(handle);
-    return IsWindow(window) && BringForward(window);
+    return lens_dock_control(Command::Focus,handle,{},{},0);
 }
-
 bool ActivateWindow(std::uint64_t handle, bool animateActivation) {
-    const auto window = reinterpret_cast<HWND>(handle);
-    if (!IsWindow(window)) return false;
-    if (!IsIconic(window) && GetForegroundWindow() == window) return MinimizeFromDock(window, animateActivation);
-    return BringForward(window, animateActivation);
+    return lens_dock_control(Command::Toggle,handle,{},{},animateActivation?dock_animation::ActivatedMessage():0);
 }
-
-namespace {
-// Brings a window forward, preferring the popup the program last used (a
-// launcher's real UI is often an owned window). Returns whether the window
-// is now on screen; false means it could not even be restored (for example
-// an elevated program), so the caller may start the program instead.
-bool BringForward(HWND window, bool animateActivation) {
-    HWND target = GetLastActivePopup(window);
-    if (!target || !IsWindowVisible(target) || !IsWindowEnabled(target)) target = window;
-    if (animateActivation && (IsIconic(window) || IsIconic(target) || GetForegroundWindow() != target)) {
-        // Prepare both minimized and background windows before their native activation.
-        SendMessageTimeoutW(window, dock_animation::ActivatedMessage(), 0, 0, SMTO_ABORTIFHUNG, 200, nullptr);
-    }
-    const auto restore = [animateActivation](HWND hwnd) {
-        if (!IsIconic(hwnd)) return;
-        // Let the app's own UI thread perform its restore, as with a title-bar command.
-        if (animateActivation) {
-            SendMessageTimeoutW(hwnd, WM_SYSCOMMAND, SC_RESTORE, 0, SMTO_ABORTIFHUNG, 250, nullptr);
-            if (!IsIconic(hwnd)) return;
-        }
-        ShowWindow(hwnd, SW_RESTORE);
-    };
-    restore(window);
-    if (target != window) restore(target);
-    if (SetForegroundWindow(target) || GetForegroundWindow() == target) return true;
-    // The foreground lock can refuse a request that came from the Dock click;
-    // join the input queue of the current foreground thread and retry once.
-    const DWORD self = GetCurrentThreadId();
-    const DWORD foreground = GetWindowThreadProcessId(GetForegroundWindow(), nullptr);
-    const bool attached = foreground && foreground != self && AttachThreadInput(self, foreground, TRUE);
-    BringWindowToTop(target);
-    SetForegroundWindow(target);
-    if (attached) AttachThreadInput(self, foreground, FALSE);
-    if (GetForegroundWindow() == target || GetAncestor(GetForegroundWindow(), GA_ROOTOWNER) == window) return true;
-    return IsWindowVisible(target) && !IsIconic(target) && !IsIconic(window);
-}
-}  // namespace
-
 bool ActivateProgram(const std::string& executable, bool animateActivation) {
-    const auto key = PathKey(executable);
-    std::vector<HWND> mine;
-    for (const auto& window : Windows())
-        if (window.key == key) mine.push_back(window.handle);
-    if (mine.empty()) return false;
-    const HWND foreground = GetForegroundWindow();
-    const auto current = std::find(mine.begin(), mine.end(), foreground);
-    HWND target = mine.front();
-    if (current != mine.end()) {
-        if (mine.size() == 1) return MinimizeFromDock(foreground, animateActivation);
-        // EnumWindows is top-down: the next window is the one behind the current.
-        target = std::next(current) == mine.end() ? mine.front() : *std::next(current);
-    }
-    return BringForward(target, animateActivation);
+    return ControlProgram(Command::Cycle,executable,0,animateActivation);
 }
-
 bool CloseProgram(const std::string& executable) {
-    const auto key = PathKey(executable);
-    bool closed = false;
-    for (const auto& window : Windows())
-        if (window.key == key) closed = PostMessageW(window.handle, WM_CLOSE, 0, 0) != FALSE || closed;
-    return closed;
+    return ControlProgram(Command::CloseAll,executable,0,false);
 }
-
 bool CloseOneWindow(const std::string& executable, std::uint64_t exactHandle) {
-    const auto key = PathKey(executable);
-    if (key.empty()) return false;
-    // Resolve again at release, in Z order. Never fall back to a different
-    // window when a specific thumbnail went away or an app has a modal dialog.
-    for (const auto& window : Windows()) {
-        if (window.key != key || (exactHandle && reinterpret_cast<std::uint64_t>(window.handle) != exactHandle)) continue;
-        return IsWindowEnabled(window.handle) && PostMessageW(window.handle, WM_CLOSE, 0, 0) != FALSE;
-    }
-    return false;
+    return ControlProgram(Command::CloseOne,executable,exactHandle,false);
 }
 
 bool IsRecycleBin(const std::string& path) {
@@ -442,49 +341,50 @@ bool IsRecycleBin(const std::string& path) {
     return same;
 }
 
-bool CanRecycle(const std::string& path) {
-    const auto normalized = organizer::NormalizeLocalPath(path);
-    if (!normalized || *normalized != path || path.size() <= 3) return false;
-    const auto wide = OrganizerWide(path);
-    if (wide.empty() || wide.find_first_of(L"<>\"|?*") != std::wstring::npos) return false;
-    for (std::size_t at = 3; at < wide.size();) {
-        const auto slash = wide.find(L'\\', at);
-        const auto stop = slash == std::wstring::npos ? wide.size() : slash;
-        if (wide[stop - 1] == L'.' || wide[stop - 1] == L' ') return false;
-        at = stop + 1;
+namespace {
+struct RecycleRequest {
+    ComPtr<IShellItem> bin;
+    std::vector<std::string> moved;
+    static bool Handle(void* raw,RecycleOp action,Text sourcePath) noexcept {
+        auto& req=*static_cast<RecycleRequest*>(raw);
+        if(action==RecycleOp::OpenBin)
+            return SUCCEEDED(SHGetKnownFolderItem(FOLDERID_RecycleBinFolder,KF_FLAG_DEFAULT,nullptr,IID_PPV_ARGS(&req.bin))) && req.bin;
+        try {
+            std::string path(sourcePath.data,sourcePath.len);
+            if(action==RecycleOp::Check)return !IsWindowsSettings(path);
+            if(action==RecycleOp::CheckShortcut)
+                return !IsWindowsSettings(path) && !IsManagedShellLocationShortcut(path) &&
+                    !IsRecycleBin(path) && !DockShellLocation(OrganizerWide(ShortcutTarget(path)));
+            if(action!=RecycleOp::Recycle || !req.bin)return false;
+            ComPtr<IShellItem> source,parent,destination;
+            ComPtr<ITransferSource> transfer;
+            SFGAOF attributes=0;
+            if(FAILED(SHCreateItemFromParsingName(OrganizerWide(path).c_str(),nullptr,IID_PPV_ARGS(&source))) ||
+               FAILED(source->GetAttributes(SFGAO_FILESYSTEM,&attributes)) || !(attributes&SFGAO_FILESYSTEM) ||
+               FAILED(source->GetParent(&parent)) ||
+               FAILED(parent->BindToHandler(nullptr,BHID_Transfer,IID_PPV_ARGS(&transfer))))return false;
+            // No deletion fallback on providers that cannot recycle.
+            if(FAILED(transfer->RecycleItem(source.Get(),req.bin.Get(),TSF_NORMAL,&destination))||!destination)return false;
+            req.moved.push_back(std::move(path));
+            return true;
+        } catch(...) {return false;}
     }
-    const wchar_t root[]{wide[0], L':', L'\\', L'\0'};
-    const auto drive = GetDriveTypeW(root);
-    if (drive != DRIVE_FIXED && drive != DRIVE_REMOVABLE) return false;
-    const auto attributes = GetFileAttributesW(wide.c_str());
-    if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_SYSTEM) || IsWindowsSettings(path))
-        return false;
-    return !EndsWithLnk(wide) || (!IsManagedShellLocationShortcut(path) && !IsRecycleBin(path) &&
-        !DockShellLocation(OrganizerWide(ShortcutTarget(path))));
+};
+}
+bool CanRecycle(const std::string& path) {
+    const auto item=dock::ffi::Bytes(path);
+    RecycleRequest request;
+    return lens_dock_recycle_sources({&item,1},true,&request,RecycleRequest::Handle);
 }
 
 std::vector<std::string> Recycle(HWND /*owner*/, const std::vector<std::string>& paths) {
-    using Microsoft::WRL::ComPtr;
-    std::vector<std::string> recycled;
-    ComPtr<IShellItem> bin;
-    if (paths.empty() || FAILED(SHGetKnownFolderItem(FOLDERID_RecycleBinFolder, KF_FLAG_DEFAULT, nullptr,
-                                                    IID_PPV_ARGS(&bin)))) return recycled;
-    std::set<std::string> seen;
-    for (const auto& path : paths) {
-        if (!CanRecycle(path) || !seen.insert(PathKey(path)).second) continue;
-        ComPtr<IShellItem> source, parent, destination;
-        ComPtr<ITransferSource> transfer;
-        SFGAOF attributes = 0;
-        if (FAILED(SHCreateItemFromParsingName(OrganizerWide(path).c_str(), nullptr, IID_PPV_ARGS(&source))) ||
-            FAILED(source->GetAttributes(SFGAO_FILESYSTEM, &attributes)) || !(attributes & SFGAO_FILESYSTEM) ||
-            FAILED(source->GetParent(&parent)) ||
-            FAILED(parent->BindToHandler(nullptr, BHID_Transfer, IID_PPV_ARGS(&transfer)))) continue;
-        // This operation only recycles. A storage provider that cannot recycle
-        // must leave the source in place; do not retry through a delete API.
-        if (SUCCEEDED(transfer->RecycleItem(source.Get(), bin.Get(), TSF_NORMAL, &destination)) && destination)
-            recycled.push_back(path);
-    }
-    return recycled;
+    std::vector<Text> rows;
+    rows.reserve(paths.size());
+    for(const auto& path:paths)rows.push_back(dock::ffi::Bytes(path));
+    RecycleRequest request;
+    request.moved.reserve(paths.size());
+    lens_dock_recycle_sources(dock::ffi::Span(rows),false,&request,RecycleRequest::Handle);
+    return std::move(request.moved);
 }
 
 ULONG WatchDesktop(HWND window, UINT message) {

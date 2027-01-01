@@ -1,27 +1,18 @@
+# Interoperate with a JVM phone on ephemeral IPv4 loopback sockets only.
 $ErrorActionPreference='Stop'
-$root=(Resolve-Path "$PSScriptRoot\..\..").Path
-$drop=Join-Path $root 'LumaDrop'
-$go=Join-Path $root 'toolchain\go-sdk\go\bin\go.exe'
-if(!(Test-Path -LiteralPath $go)){$go=(Get-Command go.exe).Source}
-$tmp=Join-Path $PSScriptRoot ('isolated-'+[guid]::NewGuid().ToString('N'))
+$root=(Resolve-Path -LiteralPath "$PSScriptRoot\..\..").Path
+$tmp=Join-Path ([IO.Path]::GetTempPath()) ('Lens-JVM-'+[guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($tmp)
-Push-Location $tmp
+$previous=$env:LENS_JVM_FIXTURE
 try{
-  Copy-Item -LiteralPath "$drop\go.mod","$drop\files_windows.go","$drop\credentials.go","$drop\hub.go","$drop\wire.go","$drop\main.go","$PSScriptRoot\Phone.java","$PSScriptRoot\jvm_test.go" -Destination $tmp
-  $test=[IO.File]::ReadAllText("$drop\wire_test.go")
-  $anchor='root, e := x509.ParseCertificate(caDER)'
-  if(!$test.Contains($anchor)){throw 'Fixture helper changed'}
-  $test=$test.Replace($anchor,'check(t, os.WriteFile(filepath.Join(dir,"fixture-ca.der"),caDER,0600)); '+$anchor)
-  [IO.File]::WriteAllText("$tmp\wire_test.go",$test,[Text.UTF8Encoding]::new($false))
-  & javac.exe --release 11 -encoding UTF-8 .\Phone.java
+  & javac.exe -J-XX:-UsePerfData "-J-Djava.io.tmpdir=$tmp" "-J-Duser.home=$tmp" --release 11 -encoding UTF-8 -d $tmp "$PSScriptRoot\Phone.java"
   if($LASTEXITCODE){throw 'JVM build failed'}
-  & $go test -count=1 -v -timeout 38s -run '^Test(JVMPhone|LocalTransport|ForegroundFileSession|WaitingRecovery)$' .
-  if($LASTEXITCODE){throw 'Interop test failed'}
+  $env:LENS_JVM_FIXTURE=$tmp
+  & cargo test --manifest-path "$root\rust\Cargo.toml" --target x86_64-pc-windows-msvc --locked --offline -p lumadrop tests::jvm_phone -- --ignored --exact
+  if($LASTEXITCODE){throw 'JVM interop test failed'}
 }finally{
-  Pop-Location
-  foreach($file in 'go.mod','files_windows.go','credentials.go','hub.go','wire.go','main.go','Phone.java','jvm_test.go','wire_test.go','Phone.class'){
-    $p=Join-Path $tmp $file
-    if(Test-Path -LiteralPath $p){Remove-Item -LiteralPath $p}
-  }
+  $env:LENS_JVM_FIXTURE=$previous
+  $file=Join-Path $tmp 'Phone.class'
+  if(Test-Path -LiteralPath $file){Remove-Item -LiteralPath $file}
   [IO.Directory]::Delete($tmp,$false)
 }

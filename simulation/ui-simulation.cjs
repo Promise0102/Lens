@@ -4,7 +4,10 @@ const {chromium}=require('playwright');
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path');
 const root=path.resolve(__dirname,'..'),ui=path.resolve(root,'Lumedesktop-1.1.7/build-artifacts/native-rebuild/release/ui');
-const at=name=>fs.readFileSync(path.join(root,'MiFi-client/src',name),'utf8');
+const wifiBridge=()=>require('node:child_process').execFileSync('cargo',[
+ 'run','--quiet','--locked','--offline','--release','--manifest-path',path.join(root,'rust/Cargo.toml'),
+ '-p','lens-mifi','--example','navigation'
+],{encoding:'utf8',windowsHide:true}).trim();
 const demo=JSON.parse(fs.readFileSync(path.join(root,'MiFi-client/vendor/preview.json'),'utf8'));
 const types={'.html':'text/html','.css':'text/css','.js':'text/javascript','.woff2':'font/woff2','.json':'application/json','.svg':'image/svg+xml','.png':'image/png','.jpg':'image/jpeg','.ttf':'font/ttf'};
 const failed=[],external=[];
@@ -71,7 +74,7 @@ const failed=[],external=[];
  await page.setViewportSize({width:450,height:555});
  await page.goto('https://udx710-preview.invalid/');
  await page.waitForSelector('#app main header h2');
- const script=at('navigation.js')+'('+JSON.stringify(at('compact.css')+'\n'+at('glass.css'))+', "monitor","https://udx710-preview.invalid")';
+ const script=wifiBridge()+'("monitor","https://udx710-preview.invalid")';
  // Neither an ordinary browser nor a page on another origin may switch
  // into compact mode, even if a stale copy of the script is evaluated.
  const plain=await browser.newContext({viewport:{width:1366,height:820},locale:'zh-CN',serviceWorkers:'block'});

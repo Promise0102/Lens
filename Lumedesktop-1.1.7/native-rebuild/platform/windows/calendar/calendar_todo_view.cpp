@@ -4,7 +4,8 @@
 #include <algorithm>
 #include <cwchar>
 #include <limits>
-#include <queue>
+#include "core/todo/time_port.h"
+#include "core/todo/file_port.h"
 namespace lume::platform::windows {
 namespace {int Key(calendar::Date d){return (d.year*12+d.month)*32+d.day;}}
 void CalendarTodoView::Update(todo::RepositorySnapshot snapshot,const todo::ILocalTimePort* time){
@@ -44,44 +45,29 @@ const std::vector<std::size_t>& CalendarTodoView::SortedForDay(calendar::Date da
         return (p.schedule?p.schedule->startAt:INT64_MAX)<(q.schedule?q.schedule->startAt:INT64_MAX);});
     return sortedGroups_.emplace(key,std::move(list)).first->second;
 }
+namespace {
+bool ReadSchedule(const todo::RepositorySnapshot* data,std::size_t id,todo::Schedule* out){
+    return todo::bridge::Copy(data->tasks[id].schedule,out);
+}
+static_assert(sizeof(CalendarTimeBlock)==88);
+extern "C" std::size_t lens_calendar_time_blocks(todo::bridge::Port,calendar::Date,storage::Slice<std::size_t>,
+    const todo::RepositorySnapshot*,decltype(&ReadSchedule),CalendarTimeBlock*) noexcept;
+}
 const std::vector<CalendarTimeBlock>& CalendarTodoView::TimeBlocksForDay(calendar::Date date,const todo::ILocalTimePort& time)const{
     static const std::vector<CalendarTimeBlock> empty;
     if(ForDay(date).empty())return empty;
     if(blockTime_!=&time){timeBlocks_.clear();blockTime_=&time;}
     const auto key=Key(date);const auto found=timeBlocks_.find(key);if(found!=timeBlocks_.end())return found->second;
-    std::vector<CalendarTimeBlock> blocks;
-    for(const auto i:SortedForDay(date)){
-        const auto& task=snapshot_.tasks[i];if(!task.schedule)continue;
-        const auto start=time.ToLocal(task.schedule->startAt),end=time.ToLocal(task.schedule->endAt);if(!start)continue;
-        const float first=start->date==date?start->hour*60.f+start->minute:0.f;
-        const float last=end&&end->date==date?end->hour*60.f+end->minute:1440.f;
-        blocks.push_back({i,first,std::max(last,first+15),0,1,start,end});
-    }
-    std::sort(blocks.begin(),blocks.end(),[](const auto& p,const auto& q){return p.start<q.start;});
-    for(std::size_t b=0;b<blocks.size();){
-        std::size_t e=b;float end=blocks[b].end;int lanes=0;
-        using Active=std::pair<float,int>;
-        std::priority_queue<Active,std::vector<Active>,std::greater<Active>> active;
-        std::priority_queue<int,std::vector<int>,std::greater<int>> free;
-        for(;e<blocks.size()&&(e==b||blocks[e].start<end);++e){
-            auto& block=blocks[e];
-            while(!active.empty()&&active.top().first<=block.start){free.push(active.top().second);active.pop();}
-            if(free.empty())block.lane=lanes++;else {block.lane=free.top();free.pop();}
-            active.emplace(block.end,block.lane);end=std::max(end,block.end);
-        }
-        for(std::size_t m=b;m<e;++m)blocks[m].lanes=lanes;
-        b=e;
-    }
+    const auto& ids=SortedForDay(date);
+    std::vector<CalendarTimeBlock> blocks(ids.size());
+    blocks.resize(lens_calendar_time_blocks({&time},date,storage::Slice<std::size_t>(ids),&snapshot_,ReadSchedule,blocks.data()));
     return timeBlocks_.emplace(key,std::move(blocks)).first->second;
 }
+extern "C" void lens_calendar_agenda_boxes(CalendarRect,float,CalendarRect*,CalendarRect*,CalendarRect*) noexcept;
 CalendarAgendaLayout CalculateAgendaLayout(const CalendarLayout& l,float width){
     CalendarAgendaLayout a;a.area=l.agenda;
-    if(a.area.width<=0)return a;
-    const bool small=width<=600;const float left=small?9.0f:19.0f;
-    a.heading={a.area.x+left,a.area.y+(small?6.0f:8.0f),a.area.width-left,0};
-    const float listTop=a.heading.Bottom()+4+26;
-    a.list={a.heading.x,listTop,a.heading.width,std::max(0.0f,a.area.Bottom()-listTop)};
-    a.status={a.list.x,a.area.Bottom()-28,a.list.width,28};return a;
+    lens_calendar_agenda_boxes(a.area,width,&a.heading,&a.list,&a.status);
+    return a;
 }
 std::wstring TodoWide(const std::string& s){
     if(s.empty())return {};

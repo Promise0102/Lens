@@ -1,13 +1,8 @@
 package com.doraemon.windsend.protocol.sync
 
 import com.doraemon.windsend.protocol.ProtocolException
+import com.doraemon.windsend.protocol.RustProtocol
 import com.doraemon.windsend.protocol.crypto.HexEncoding
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonObject
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.text.Normalizer
@@ -176,57 +171,21 @@ data class ClipboardSnapshot(
  * Encodes and decodes `Event` frame bodies matching `windSend-rs/src/sync/clipboard_domain.rs`.
  */
 object ClipboardPayloadCodec {
-    private val json = Json {
-        ignoreUnknownKeys = true
+    fun encodeBody(payload: ClipboardPayload): ByteArray = when (payload) {
+        is ClipboardPayload.Text -> RustProtocol.encodeText(
+            payload.bundle.plainText.encodeToByteArray(), payload.bundle.html?.encodeToByteArray(),
+        ) ?: throw ProtocolException.Framing("Could not encode textBundle")
+        is ClipboardPayload.ImagePng -> payload.bytes.copyOf()
     }
 
-    fun encodeBody(payload: ClipboardPayload): ByteArray {
-        return when (payload) {
-            is ClipboardPayload.Text -> {
-                val obj = buildJsonObject {
-                    put(KEY_PLAIN_TEXT, JsonPrimitive(payload.bundle.plainText))
-                    if (payload.bundle.html != null) {
-                        put(KEY_HTML, JsonPrimitive(payload.bundle.html))
-                    }
-                }
-                obj.toString().toByteArray(StandardCharsets.UTF_8)
-            }
-
-            is ClipboardPayload.ImagePng -> payload.bytes.copyOf()
+    fun decodeBody(kind: ClipboardPayloadKind, body: ByteArray): ClipboardPayload = when (kind) {
+        ClipboardPayloadKind.TEXT_BUNDLE -> {
+            val fields = RustProtocol.decodeText(body)
+                ?: throw ProtocolException.Framing("Malformed textBundle JSON body")
+            ClipboardPayload.Text(TextBundle(fields[0].decodeToString(), fields.getOrNull(1)?.decodeToString()))
         }
+        ClipboardPayloadKind.IMAGE_PNG -> ClipboardPayload.ImagePng(body)
     }
-
-    fun decodeBody(kind: ClipboardPayloadKind, body: ByteArray): ClipboardPayload {
-        return when (kind) {
-            ClipboardPayloadKind.TEXT_BUNDLE -> decodeTextBundle(body)
-            ClipboardPayloadKind.IMAGE_PNG -> ClipboardPayload.ImagePng(body)
-        }
-    }
-
-    private fun decodeTextBundle(body: ByteArray): ClipboardPayload.Text {
-        val text = String(body, StandardCharsets.UTF_8)
-        val obj: JsonObject = runCatching {
-            json.parseToJsonElement(text).jsonObject
-        }.getOrElse { err ->
-            throw ProtocolException.Framing("Malformed textBundle JSON body", err)
-        }
-        val plainTextPrimitive = obj[KEY_PLAIN_TEXT] as? JsonPrimitive
-            ?: throw ProtocolException.Framing("textBundle missing string field 'plainText'")
-        if (!plainTextPrimitive.isString) {
-            throw ProtocolException.Framing("textBundle field 'plainText' must be a JSON string")
-        }
-        val htmlElement = obj[KEY_HTML]
-        val html = when {
-            htmlElement == null -> null
-            htmlElement is JsonPrimitive && htmlElement.contentOrNull == null -> null
-            htmlElement is JsonPrimitive && htmlElement.isString -> htmlElement.content
-            else -> throw ProtocolException.Framing("textBundle field 'html' must be a JSON string or null")
-        }
-        return ClipboardPayload.Text(TextBundle(plainText = plainTextPrimitive.content, html = html))
-    }
-
-    private const val KEY_PLAIN_TEXT: String = "plainText"
-    private const val KEY_HTML: String = "html"
 }
 
 private fun sha256Hex(bytes: ByteArray): String {

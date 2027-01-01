@@ -59,6 +59,21 @@ int main() {
     Check(sample(grain, 32, 32) >> 24 == 204 && sample(grain, 32, 32) != sample(grain, 28, 32),
         "the instance settings apply the opacity and vary the grain");
     Check(paint().pixels == grain.pixels, "the grain does not flicker between unchanged frames");
+    // The preview must never open a desktop capture or a wallpaper file.
+    WidgetBitmap wallpaper{32, 32, std::vector<std::uint32_t>(32 * 32, 0xff123456u)};
+    const auto preview = PrepareAcrylicPreview(wallpaper);
+    Check(preview != nullptr, "prepare a local acrylic preview atlas");
+    wallpaper.pixels.clear();
+    Check(!PrepareAcrylicPreview(wallpaper), "reject a truncated preview bitmap");
+    if (preview) {
+        settings = {0x123456, 0, 87, 0};
+        SetAcrylicSettings(instance, &settings);
+        const auto tile = RenderAcrylicPreview(*preview, instance, {4, 5, 24, 25}, 10);
+        Check(tile.width == 20 && tile.height == 20 && sample(tile, 32, 32) == 0xff123456u &&
+            sample(tile, 0, 0) == 0, "preview retains its original pixels and rounded clip");
+        Check(RenderAcrylicPreview(*preview, instance, {-1, 0, 12, 12}, 0).pixels.empty(),
+            "an off-atlas preview request is rejected");
+    }
     Check(!GetModuleHandleW(L"LumeGlass.dll"), "acrylic does not attach the glass capture module");
     canvas.reset();
     ForgetAcrylicWindow(window);

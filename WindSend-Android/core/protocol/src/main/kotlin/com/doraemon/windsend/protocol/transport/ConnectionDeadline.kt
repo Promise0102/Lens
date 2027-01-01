@@ -1,5 +1,6 @@
 package com.doraemon.windsend.protocol.transport
 
+import com.doraemon.windsend.protocol.RustProtocol
 import java.net.SocketTimeoutException
 import java.util.concurrent.TimeUnit
 
@@ -16,12 +17,7 @@ class ConnectionDeadline internal constructor(
     internal val expiresAtNanos: Long,
     private val nowNanos: () -> Long,
 ) {
-    fun remainingMillis(): Int {
-        val nanos = expiresAtNanos - nowNanos()
-        if (nanos <= 0) return 0
-        // Socket APIs interpret zero as infinite. Round the final fraction up until expiry.
-        return (TimeUnit.NANOSECONDS.toMillis(nanos - 1) + 1).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-    }
+    fun remainingMillis(): Int = RustProtocol.remainingMillis(expiresAtNanos, nowNanos())
 
     internal fun requireMillis(message: String): Int = remainingMillis().also {
         if (it == 0) throw SocketTimeoutException(message)

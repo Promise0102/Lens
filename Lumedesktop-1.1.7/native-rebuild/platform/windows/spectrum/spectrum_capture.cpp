@@ -11,12 +11,19 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
-#include <cstring>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
 namespace lume::platform::windows {
 using Microsoft::WRL::ComPtr;
+extern "C" {
+void* lens_spectrum_buffer();
+void lens_spectrum_release(void*);
+void lens_spectrum_packet(void*,const BYTE*,unsigned,unsigned,bool);
+void lens_spectrum_clear(void*);
+void lens_spectrum_frame(const void*,float*,float*);
+}
 namespace {
 constexpr auto Interval=std::chrono::milliseconds(16);  // about 60 frames a second
 // Without packets for this long the output is silent: let the bars fall.
@@ -118,18 +125,15 @@ struct SpectrumCapture::State {
     }
     void Run(){
         const bool com=SUCCEEDED(CoInitializeEx(nullptr,COINIT_MULTITHREADED));
-        // Left and right are kept apart: the bars show them mirrored, as in
-        // the reference (cava's stereo layout). Mono plays on both sides;
-        // more channels contribute their front left and right.
-        std::vector<float> left(spectrum::FrameSize,0.f),right(spectrum::FrameSize,0.f);std::size_t head=0;
+        std::unique_ptr<void,decltype(&lens_spectrum_release)> buffer(lens_spectrum_buffer(),lens_spectrum_release);
         EndpointRoute route;ComPtr<IMMDevice> device;std::wstring deviceId;
         std::uint64_t observedRevision=0;
         Stream stream;bool open=false;
         auto lastData=std::chrono::steady_clock::now()-IdleAfter,nextOpen=std::chrono::steady_clock::now();
         auto nextRouteCheck=nextOpen;
         const auto clearSamples=[&](const auto& now){
-            std::fill(left.begin(),left.end(),0.f);std::fill(right.begin(),right.end(),0.f);
-            head=0;lastData=now-IdleAfter-Interval;idle=false;
+            lens_spectrum_clear(buffer.get());
+            lastData=now-IdleAfter-Interval;idle=false;
         };
         std::unique_lock lock(mutex);
         while(!stop){
@@ -174,15 +178,7 @@ struct SpectrumCapture::State {
                 hr=stream.capture->GetBuffer(&data,&frames,&flags,nullptr,nullptr);
                 if(FAILED(hr)){lost=true;break;}
                 const bool silent=(flags&AUDCLNT_BUFFERFLAGS_SILENT)!=0;
-                const auto sample=[&](UINT32 i,unsigned c){
-                    if(stream.floating){float v;std::memcpy(&v,data+(i*stream.channels+c)*4,4);return v;}
-                    std::int16_t v;std::memcpy(&v,data+(i*stream.channels+c)*2,2);return static_cast<float>(v)/32768.f;
-                };
-                for(UINT32 i=0;i<frames;++i){
-                    left[head]=silent?0.f:sample(i,0);
-                    right[head]=silent?0.f:sample(i,stream.channels>1?1:0);
-                    head=(head+1)%left.size();
-                }
+                lens_spectrum_packet(buffer.get(),silent?nullptr:data,frames,stream.channels,stream.floating);
                 hr=stream.capture->ReleaseBuffer(frames);
                 if(FAILED(hr)){lost=true;break;}
                 if(!silent)heard=true;
@@ -190,15 +186,13 @@ struct SpectrumCapture::State {
             // Device changed or vanished: reopen the new default shortly.
             if(lost){stream.Close();open=false;clearSamples(now);heard=false;nextOpen=now+std::chrono::milliseconds(500);}
             if(heard)lastData=now;
-            if(now-lastData>SilenceAfter){std::fill(left.begin(),left.end(),0.f);std::fill(right.begin(),right.end(),0.f);}
+            if(now-lastData>SilenceAfter){lens_spectrum_clear(buffer.get());}
             const bool audible=now-lastData<=IdleAfter;
             if(audible||!idle){
-                const auto ordered=[&](const std::vector<float>& ring){
-                    std::vector<float> frame(ring.size());
-                    for(std::size_t i=0;i<ring.size();++i)frame[i]=ring[(head+i)%ring.size()];
-                    return frame;
-                };
-                Frame next{spectrum::Magnitudes(ordered(left)),spectrum::Magnitudes(ordered(right)),stream.rate?stream.rate:48000};
+                Frame next;
+                next.left.resize(spectrum::FrameSize/2);next.right.resize(spectrum::FrameSize/2);
+                next.sampleRate=stream.rate?stream.rate:48000;
+                lens_spectrum_frame(buffer.get(),next.left.data(),next.right.data());
                 {std::lock_guard guard(mutex);latest=std::move(next);}
                 // One last frame of silence lets the bars settle, then rest.
                 idle=!audible;

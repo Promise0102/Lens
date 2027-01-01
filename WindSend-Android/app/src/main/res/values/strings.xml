@@ -546,6 +546,7 @@
     <string name="diagnostics_title">Diagnostics</string>
     <string name="diagnostics_self_check">Run diagnostic self-check</string>
     <string name="diagnostics_self_check_recorded">Self-check trace recorded (secrets redacted)</string>
+    <string name="history_refresh">Refresh transfer history</string>
     <string name="diagnostics_refresh">Refresh events</string>
     <string name="diagnostics_clear_logs">Clear logs</string>
     <string name="diagnostics_export">Export diagnostic bundle</string>

@@ -1,7 +1,6 @@
 #pragma once
 #include "core/settings/file_store.h"
 #include "core/widget/widget_preferences_store.h"
-#include <complex>
 #include <cstddef>
 #include <string>
 #include <utility>
@@ -83,10 +82,15 @@ std::vector<float> StereoBands(const std::vector<float>& left,const std::vector<
 // an integral filter (noise reduction 0.77) blends in the previous frames.
 class Motion final {
 public:
+    Motion();
+    ~Motion();
+    Motion(const Motion&)=delete;
+    Motion& operator=(const Motion&)=delete;
     // Writes 0..1 heights into `shown`; state restarts when the count changes.
     void Step(std::vector<float>& shown,const std::vector<float>& bands,float seconds);
+    void Frame(std::vector<float>& shown,const std::vector<float>& left,const std::vector<float>& right,
+               unsigned rate,float seconds);
 private:
-    std::vector<float> peak_,fall_,memory_,previous_;
-    float sensitivity_=1;bool settling_=true;
+    void* state_;
 };
 }

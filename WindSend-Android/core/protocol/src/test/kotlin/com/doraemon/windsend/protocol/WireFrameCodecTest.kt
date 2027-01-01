@@ -1,6 +1,7 @@
 package com.doraemon.windsend.protocol
 
 import com.doraemon.windsend.protocol.io.ByteArrayByteSink
+import com.doraemon.windsend.protocol.io.PositionedByteSink
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -13,6 +14,38 @@ import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
 
 class WireFrameCodecTest {
+    @Test
+    fun partialProviderWritesKeepTheRightOffsetsAndCancellationSkipsPartialProgress() {
+        val body = ByteArray(25) { (it + 1).toByte() }
+        val out = java.io.ByteArrayOutputStream()
+        WireFrameCodec.writeResponseFrame(
+            out, RouteResponseHead(code = RouteResponseHead.HTTP_OK, dataLen = body.size.toLong()), body,
+        )
+        val saved = ByteArrayByteSink(sizeBytes = 32)
+        var writes = 0
+        val sink = object : PositionedByteSink by saved {
+            override fun writeAt(position: Long, source: ByteBuffer): Int {
+                writes++
+                val chunk = source.slice().apply { limit(1) }
+                val written = saved.writeAt(position, chunk)
+                source.position(source.position() + written)
+                return written
+            }
+        }
+        val progress = mutableListOf<Int>()
+        fun transfer(cancelAt: Int) = WireFrameCodec.readResponseHeadAndStreamBody(
+            ByteArrayInputStream(out.toByteArray()), body.size.toLong(), sink, 7, ByteArray(8),
+            onBytesWritten = { progress.add(it) },
+            checkActive = { if (writes == cancelAt) throw java.util.concurrent.CancellationException("cancel") },
+        )
+        assertThrows(java.util.concurrent.CancellationException::class.java) { transfer(10) }
+        assertEquals(listOf(8), progress)
+        progress.clear()
+        transfer(-1)
+        assertEquals(listOf(8, 8, 8, 1), progress)
+        assertArrayEquals(body, saved.toByteArray().copyOfRange(7, 32))
+    }
+
     @Test
     fun `encodes 4-byte little-endian request frame with exact windSend-rs field names`() {
         val request = RouteRequestHead(

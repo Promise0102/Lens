@@ -2,9 +2,9 @@ package com.doraemon.windsend.sync
 
 import android.content.ContentValues
 import android.content.Context
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
-import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.AtomicFile
 import android.webkit.MimeTypeMap
@@ -14,20 +14,17 @@ import java.io.*
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.Socket
-import java.nio.ByteBuffer
 import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
 import java.security.KeyStore
 import java.security.SecureRandom
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
-import java.util.Locale
 import java.util.concurrent.atomic.AtomicReference
-import javax.crypto.Mac
-import javax.crypto.spec.SecretKeySpec
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.TrustManagerFactory
+import kotlin.coroutines.CoroutineContext
 import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -41,7 +38,7 @@ internal class LumaDropReceiver(
     private val profile: () -> DeviceProfile?,
     private val onReceived: (String) -> Unit,
     private val onConnected: (Boolean) -> Unit,
-    private val onNotice: (String, String, String, String, List<String>) -> Unit,
+    private val onNotice: (String, String) -> Unit,
     private val filesOnly: Boolean = false,
     private val onRetry: () -> Unit = {},
 ) {
@@ -55,53 +52,42 @@ internal class LumaDropReceiver(
         runCatching { active.getAndSet(null)?.close() }
     }
 
-    suspend fun run() {
+    suspend fun run() = withDropCancellation(::close) {
         var backoff = 1_000L
-        try {
-            while (!stopped.isCompleted) {
-                currentCoroutineContext().ensureActive()
-                var connectedAt = 0L
-                try {
-                    val peer = profile()
-                    val addr = peer?.takeUnless { it.onlyUseRelay }?.let { dropAddress(it.ip) }
-                    if (peer != null && addr != null) {
-                        val raw = Socket(Proxy.NO_PROXY)
-                        active.set(raw)
-                        raw.use {
-                            checkActive(peer)
-                            raw.connect(InetSocketAddress(addr, PORT), 5_000)
-                            raw.soTimeout = 10_000
-                            verifiedTls(raw, peer).use { tls ->
-                                val input = DataInputStream(tls.inputStream.buffered(32 * 1024))
-                                val output = DataOutputStream(tls.outputStream)
-                                checkActive(peer)
-                                authenticate(input, output, peer)
-                                checkActive(peer)
-                                connectedAt = SystemClock.elapsedRealtime()
-                                onConnected(true)
-                                tls.soTimeout = 48_000
-                                receive(peer, input, output)
+        while (!stopped.isCompleted) {
+            currentCoroutineContext().ensureActive()
+            try {
+                val peer = profile()
+                val addr = peer?.dropAddress()
+                if (peer != null && addr != null) {
+                    val raw = Socket(Proxy.NO_PROXY)
+                    active.set(raw)
+                    raw.use {
+                        checkActive(peer)
+                        raw.connect(InetSocketAddress(addr, PORT), 5_000)
+                        raw.soTimeout = 10_000
+                        verifiedTls(raw, peer).use { tls ->
+                            val io = AndroidIo(peer, tls, currentCoroutineContext()) { backoff = 1_000L }
+                            val key = peer.secretKeyHex.toByteArray()
+                            try {
+                                DropProtocol.receive(filesOnly, key, install, Build.MODEL.orEmpty().toByteArray(), io)
+                            } finally {
+                                key.fill(0)
                             }
                         }
                     }
-                } catch (cancel: CancellationException) {
-                    throw cancel
-                } catch (_: Exception) {
-                    // Fail closed. Never log secrets, server details or file names.
-                } finally {
-                    runCatching { active.getAndSet(null)?.close() }
-                    if (connectedAt != 0L) {
-                        onConnected(false)
-                        backoff = 1_000L
-                    }
                 }
-                if (stopped.isCompleted) break
-                onRetry()
-                withTimeoutOrNull(backoff + Random.nextLong(backoff / 5 + 1)) { stopped.await() }
-                backoff = minOf(if (filesOnly) 8_000L else 20_000L, backoff * 2)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                // Fail closed. Never log secrets, server details or file names.
+            } finally {
+                runCatching { active.getAndSet(null)?.close() }
             }
-        } finally {
-            close()
+            if (stopped.isCompleted) break
+            onRetry()
+            withTimeoutOrNull(backoff + Random.nextLong(backoff / 5 + 1)) { stopped.await() }
+            backoff = DropProtocol.nextRetry(filesOnly, backoff)
         }
     }
 
@@ -109,9 +95,7 @@ internal class LumaDropReceiver(
         currentCoroutineContext().ensureActive()
         if (stopped.isCompleted) throw IOException()
         val now = profile() ?: throw IOException()
-        if (now.id != peer.id || now.ip != peer.ip || now.onlyUseRelay ||
-            now.secretKeyHex != peer.secretKeyHex || now.trustedCertificatePem != peer.trustedCertificatePem
-        ) throw IOException()
+        if (!now.matchesDrop(peer)) throw IOException()
     }
 
     private fun verifiedTls(raw: Socket, peer: DeviceProfile): SSLSocket {
@@ -144,151 +128,134 @@ internal class LumaDropReceiver(
         }
     }
 
-    private fun authenticate(input: DataInputStream, output: DataOutputStream, peer: DeviceProfile) {
-        val challenge = ByteArray(32).also(input::readFully)
-        val key = peer.secretKeyHex
-        require(key.length == 64 && key.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' })
-        val raw = ByteArray(32) { key.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
-        val mac = Mac.getInstance("HmacSHA256")
-        try {
-            mac.init(SecretKeySpec(raw, "HmacSHA256"))
-        } finally {
-            raw.fill(0)
-        }
-        val name = phoneName().toByteArray(Charsets.UTF_8)
-        val size = byteArrayOf((name.size ushr 8).toByte(), name.size.toByte())
-        mac.update(dropDomain(filesOnly).toByteArray(Charsets.US_ASCII))
-        mac.update(challenge)
-        mac.update(install)
-        mac.update(size)
-        mac.update(name)
-        output.write(install)
-        output.write(size)
-        output.write(name)
-        output.write(mac.doFinal())
-        output.flush()
-        if (input.readUnsignedByte() != 1) throw IOException()
-    }
+    // Android retains the verified TLS socket, the coroutine lifetime and OS
+    // handles. Rust drives authentication, framing, writes, commits and aborts.
+    private inner class AndroidIo(
+        private val peer: DeviceProfile,
+        private val tls: SSLSocket,
+        private val context: CoroutineContext,
+        private val resetRetry: () -> Unit,
+    ) : DropIo {
+        private val input = tls.inputStream.buffered(32 * 1024)
+        private val output = tls.outputStream
+        private var stream: FileOutputStream? = null
+        private var row: Uri? = null
+        private var temp: File? = null
+        private var saved = ""
 
-    private suspend fun receive(peer: DeviceProfile, input: DataInputStream, output: DataOutputStream) {
-        while (true) {
-            val type = input.readUnsignedByte()
-            checkActive(peer)
-            when (type) {
-                0 -> Unit
-                1 -> {
-                    val name = readText(input, 1024)
-                    require(name.isNotBlank() && name != "." && name != ".." && name == name.trim())
-                    require(!name.endsWith('.') && name.none { badChar(it) || it in "/\\:*?\"<>|" })
-                    val length = input.readLong()
-                    require(length in 0L..(4L * 1024 * 1024 * 1024))
-                    checkActive(peer)
-                    val saved = if (Build.VERSION.SDK_INT >= 29) {
-                        saveShared(name, length, input, peer)
-                    } else {
-                        savePrivate(name, length, input, peer)
-                    }
-                    output.writeByte(1)
-                    output.flush()
-                    runCatching { onReceived(saved) }
-                    continue
-                }
-                2 -> {
-                    if (filesOnly) throw IOException()
-                    val notice = JSONObject(readText(input, 8192))
-                    val kind = notice.get("kind") as String
-                    val source = notice.get("app") as String
-                    require(kind in setOf("progress", "done", "choice"))
-                    require(source.isNotBlank() && source.toByteArray().size <= 64 && source.none(::badChar))
-                    fun clean(s: String): String = s.filterNot(::badChar)
-                    val title = clean((notice.opt("title") as? String).orEmpty())
-                    val question = clean((notice.opt("question") as? String).orEmpty())
-                    val items = notice.optJSONArray("options")
-                    val options = if (items == null) emptyList() else {
-                        require(items.length() <= 64)
-                        List(items.length()) { clean(items.get(it) as String) }
-                    }
-                    checkActive(peer)
-                    runCatching { onNotice(kind, source, title, question, options) }
-                }
-                else -> throw IOException()
-            }
-            output.writeByte(type)
+        private fun checkRunning() {
+            context.ensureActive()
+            if (stopped.isCompleted) throw IOException()
+        }
+
+        override fun active() {
+            checkRunning()
+            if (profile()?.matchesDrop(peer) != true) throw IOException()
+        }
+
+        override fun read(buffer: ByteArray, offset: Int, count: Int): Int {
+            checkRunning()
+            return input.read(buffer, offset, count).also { if (it <= 0) throw EOFException() }
+        }
+
+        override fun send(packet: ByteArray) {
+            output.write(packet)
             output.flush()
         }
-    }
 
-    private suspend fun copy(input: DataInputStream, output: FileOutputStream, length: Long, peer: DeviceProfile) {
-        var remaining = length
-        val buffer = ByteArray(64 * 1024)
-        while (remaining > 0L) {
-            if (stopped.isCompleted) throw IOException()
-            currentCoroutineContext().ensureActive()
-            val count = input.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
-            if (count <= 0) throw EOFException()
-            output.write(buffer, 0, count)
-            remaining -= count
+        override fun connected() {
+            resetRetry()
+            onConnected(true)
+            tls.soTimeout = 48_000
         }
-        output.flush()
-        output.fd.sync()
-        checkActive(peer)
-    }
 
-    @RequiresApi(29)
-    private suspend fun saveShared(name: String, length: Long, input: DataInputStream, peer: DeviceProfile): String {
-        val resolver = app.contentResolver
-        val extension = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
-        val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension) ?: "application/octet-stream"
-        val metadata = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
-            put(MediaStore.MediaColumns.MIME_TYPE, mime)
-            put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/棱光互联/")
-            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        override fun notice(payload: ByteArray) {
+            val message = JSONObject(payload.decodeToString())
+            runCatching { onNotice(message.getString("title"), message.getString("text")) }
         }
-        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, metadata) ?: throw IOException()
-        var published = false
-        try {
-            val descriptor = resolver.openFileDescriptor(uri, "w") ?: throw IOException()
-            android.os.ParcelFileDescriptor.AutoCloseOutputStream(descriptor).use {
-                copy(input, it, length, peer)
+
+        override fun begin(metadata: ByteArray) {
+            val file = JSONObject(metadata.decodeToString())
+            if (Build.VERSION.SDK_INT >= 29) {
+                openShared(file)
+            } else {
+                val base = app.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: File(app.filesDir, "Downloads")
+                val root = File(base, file.getString("folder"))
+                if (!root.isDirectory && !root.mkdirs()) throw IOException()
+                val staging = File.createTempFile(".inbound-", ".part", root)
+                temp = staging
+                stream = FileOutputStream(staging)
             }
-            val key = MediaStore.MediaColumns.DISPLAY_NAME
-            val result = resolver.query(uri, arrayOf(key), null, null, null)?.use {
-                if (it.moveToFirst()) it.getString(0) else null
-            } ?: name
-            checkActive(peer)
-            val publish = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
-            if (resolver.update(uri, publish, null, null) != 1) throw IOException()
-            published = true
-            return result
-        } finally {
-            if (!published) runCatching { resolver.delete(uri, null, null) }
         }
-    }
 
-    private suspend fun savePrivate(name: String, length: Long, input: DataInputStream, peer: DeviceProfile): String {
-        val base = app.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: File(app.filesDir, "Downloads")
-        val root = File(base, "棱光互联")
-        if (!root.isDirectory && !root.mkdirs()) throw IOException()
-        val tmp = File.createTempFile(".inbound-", ".part", root)
-        try {
-            FileOutputStream(tmp).use { copy(input, it, length, peer) }
-            val ext = name.lastIndexOf('.').takeIf { it > 0 } ?: name.length
-            for (index in 0..9999) {
-                checkActive(peer)
-                val visible = if (index == 0) name else name.take(ext) + " (" + index + ")" + name.substring(ext)
+        @RequiresApi(29)
+        private fun openShared(file: JSONObject) {
+            val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.getString("extension"))
+                ?: file.getString("defaultMime")
+            val metadata = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, file.getString("name"))
+                put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/" + file.getString("folder") + "/")
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            val resolver = app.contentResolver
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, metadata) ?: throw IOException()
+            row = uri
+            val descriptor = resolver.openFileDescriptor(uri, "w") ?: throw IOException()
+            stream = android.os.ParcelFileDescriptor.AutoCloseOutputStream(descriptor)
+        }
+
+        override fun write(buffer: ByteArray, count: Int) {
+            checkRunning()
+            checkNotNull(stream).write(buffer, 0, count)
+        }
+
+        override fun sync() {
+            checkNotNull(stream).use {
+                it.flush()
+                it.fd.sync()
+            }
+            stream = null
+        }
+
+        override fun publish(candidate: ByteArray): Boolean {
+            val visible = candidate.decodeToString()
+            if (Build.VERSION.SDK_INT >= 29) {
+                val resolver = app.contentResolver
+                val uri = checkNotNull(row)
+                val key = MediaStore.MediaColumns.DISPLAY_NAME
+                saved = resolver.query(uri, arrayOf(key), null, null, null)?.use {
+                    if (it.moveToFirst()) it.getString(0) else null
+                } ?: visible
+                active()
+                val publish = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+                if (resolver.update(uri, publish, null, null) != 1) throw IOException()
+                row = null
+            } else {
+                val staging = checkNotNull(temp)
+                val root = checkNotNull(staging.parentFile)
                 val destination = File(root, visible)
                 if (destination.canonicalFile.parentFile != root.canonicalFile) throw IOException()
                 try {
-                    Files.move(tmp.toPath(), destination.toPath())
-                    return visible
+                    Files.move(staging.toPath(), destination.toPath())
                 } catch (_: FileAlreadyExistsException) {
-                    // Never replace an earlier transfer.
+                    return false
                 }
+                temp = null
+                saved = visible
             }
-            throw IOException()
-        } finally {
-            tmp.delete()
+            return true
+        }
+
+        override fun received() { runCatching { onReceived(saved) } }
+
+        override fun finish(abort: Boolean, disconnect: Boolean) {
+            if (abort) {
+                runCatching { stream?.close() }
+                row?.let { runCatching { app.contentResolver.delete(it, null, null) } }
+                runCatching { temp?.delete() }
+            }
+            if (disconnect) onConnected(false)
         }
     }
 
@@ -313,24 +280,5 @@ internal class LumaDropReceiver(
     private companion object {
         const val PORT = 6780
         val idLock = Any()
-        fun badChar(c: Char): Boolean =
-            c.isISOControl() || c in '\u2028'..'\u202e' || c in '\u2066'..'\u2069'
-
-        fun readText(input: DataInputStream, limit: Int): String {
-            val size = input.readUnsignedShort()
-            require(size in 1..limit)
-            val body = ByteArray(size).also(input::readFully)
-            return Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(body)).toString()
-        }
-
-        fun phoneName(): String {
-            val model = Build.MODEL.orEmpty().trim()
-            return when (model.uppercase(Locale.ROOT)) {
-                "PGU110", "OPPO PGU110" -> "OPPO Find N2"
-                "23127PN0CC", "23127PN0CG", "23127PN0GC", "23127PN0G", "23127PN0CC/G", "XIAOMI 14" -> "小米 14"
-                else -> model.filterNot(::badChar).trim().takeIf { it.isNotBlank() && it.toByteArray().size <= 120 }
-                    ?: "Android"
-            }
-        }
     }
 }

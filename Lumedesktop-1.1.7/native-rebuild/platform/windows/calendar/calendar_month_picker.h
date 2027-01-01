@@ -15,29 +15,13 @@ public:
     void SetMaterialReady(bool ready);
     // Before Open: the picker reaches past its calendar and paints its own panel.
     void SetOpaque(bool opaque) { opaque_=opaque; }
-    HWND Handle() const { return window_; }
-    bool IsOpen() const { return window_!=nullptr; }
-    int DraftYear() const { return view_.year; }
-    int FocusedMonth() const { return view_.month; }
-    bool MaterialReady() const { return view_.materialReady; }
+    HWND Handle() const;
+    bool IsOpen() const {return Handle()!=nullptr;}
+    int DraftYear() const;
+    int FocusedMonth() const;
+    bool MaterialReady() const;
 private:
-    static LRESULT CALLBACK WindowProc(HWND,UINT,WPARAM,LPARAM);
-    void Paint();
-    void Key(UINT key);
-    void ReadYear();
-    void EditYear();
-    void Select();
-    int Hit(float,float) const;
-    HWND window_=nullptr,owner_=nullptr;
-    unsigned dpi_=96;
-    float width_=304,height_=231;bool opaque_=false;
-    calendar::Preferences preferences_;
-    CalendarPickerRenderState view_;
-    std::unique_ptr<CalendarRenderer> renderer_;
-    std::unique_ptr<WidgetCanvas> acrylicCanvas_;
-    WidgetBitmap acrylicBackground_;
-    uint32_t glassScope_=3;
-    std::function<void(int,int)> select_;
-    std::function<void(bool)> closed_;
+    const void* picker_=nullptr;
+    bool opaque_=false;
 };
 }

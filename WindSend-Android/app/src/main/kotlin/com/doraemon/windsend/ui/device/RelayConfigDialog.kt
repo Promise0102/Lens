@@ -1,26 +1,31 @@
 package com.doraemon.windsend.ui.device
 
-import androidx.compose.foundation.clickable
+import com.doraemon.windsend.ui.rust.RustUi
+import com.doraemon.windsend.ui.rust.bit
+import com.doraemon.windsend.ui.rust.RustStackScope
+import com.doraemon.windsend.ui.rust.RustColumn
+import com.doraemon.windsend.ui.rust.RustRow
+import com.doraemon.windsend.ui.rust.RustLabelAction
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import com.doraemon.windsend.ui.rust.RustDialog
+import com.doraemon.windsend.ui.rust.RustButton
+import com.doraemon.windsend.ui.rust.RustCheck
+import com.doraemon.windsend.ui.rust.RustRing
+import com.doraemon.windsend.ui.rust.RustIcon
+import com.doraemon.windsend.ui.rust.RustIconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.doraemon.windsend.ui.rust.RustField
+import com.doraemon.windsend.ui.rust.RustText
+import com.doraemon.windsend.ui.rust.RustTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -30,7 +35,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalResources
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -43,10 +47,13 @@ import com.doraemon.windsend.protocol.device.DeviceEndpoint
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.protocol.relay.RelayKdfCache
 import com.doraemon.windsend.protocol.relay.RelayPingResult
+import com.doraemon.windsend.ui.home.endpointError
 import com.doraemon.windsend.ui.home.StatusBanner
 import com.doraemon.windsend.ui.home.StatusBannerAction
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+
+private enum class RelayRow { Endpoint, PasswordOption, Password, Test, Result }
 
 private enum class RelayTestStatus {
     IDLE,
@@ -91,232 +98,213 @@ fun RelayConfigDialog(
     }
 
     fun validateInputs(): Pair<DeviceEndpoint, String?>? {
-        val cleanHost = host.trim()
-        if (cleanHost.isEmpty()) {
+        val port = portText.trim().toIntOrNull() ?: 0
+        endpointError(host, port)?.let {
             testStatus = RelayTestStatus.ERROR
-            testMessage = resources.getString(R.string.pairing_err_host_empty)
+            testMessage = resources.getString(it)
             return null
         }
-        val port = portText.trim().toIntOrNull()
-        if (port == null || port !in DeviceEndpoint.MIN_PORT..DeviceEndpoint.MAX_PORT) {
-            testStatus = RelayTestStatus.ERROR
-            testMessage = resources.getString(R.string.pairing_err_port_invalid)
-            return null
-        }
-        val endpoint = DeviceEndpoint.parseOrNull(cleanHost, port)
-        if (endpoint == null) {
-            testStatus = RelayTestStatus.ERROR
-            testMessage = resources.getString(R.string.pairing_err_host_empty)
-            return null
-        }
+        val endpoint = DeviceEndpoint.create(host, port)
         val secret = if (usePassword) password else null
         return endpoint to secret
     }
 
-    val isTesting = testStatus == RelayTestStatus.TESTING
+    val failedOpId = testFailedOpId
+    val rows = RustUi.page(23, intArrayOf(
+        LocalWindowInfo.current.containerDpSize.width.value.toInt(), (LocalDensity.current.fontScale * 1000).toInt(),
+        testStatus.ordinal, usePassword.bit(), (testMessage != null).bit(),
+        (!failedOpId.isNullOrBlank() && onOpenDiagnostics != null).bit(),
+    ))
+    val stacked = rows[0] != 0
+    val isTesting = rows[1] != 0
 
-    AlertDialog(
+    RustDialog(
         onDismissRequest = { if (!isTesting) onDismiss() },
-        title = { Text(stringResource(R.string.device_settings_relay_dialog_title)) },
+        title = { RustText(stringResource(R.string.device_settings_relay_dialog_title)) },
         text = {
-            Column(
+            RustColumn(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
+                    .fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OutlinedTextField(
-                        value = host,
-                        onValueChange = {
-                            host = it
-                            resetTestFeedback()
-                        },
-                        enabled = !isTesting,
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Uri,
-                            autoCorrectEnabled = false,
-                        ),
-                        label = { Text(stringResource(R.string.pairing_field_host)) },
-                        modifier = Modifier.weight(1f),
-                    )
-                    OutlinedTextField(
-                        value = portText,
-                        onValueChange = {
-                            portText = it.filter(Char::isDigit)
-                            resetTestFeedback()
-                        },
-                        enabled = !isTesting,
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        label = { Text(stringResource(R.string.pairing_field_port)) },
-                        modifier = Modifier.width(96.dp),
-                    )
-                }
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(enabled = !isTesting) {
-                            usePassword = !usePassword
-                            if (!usePassword) password = ""
-                            resetTestFeedback()
-                        },
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Checkbox(
-                        checked = usePassword,
-                        enabled = !isTesting,
-                        onCheckedChange = { checked ->
+                for (id in rows.drop(3)) when (RelayRow.entries[id]) {
+                    RelayRow.Endpoint -> {
+                        val endpoint: @Composable RustStackScope.() -> Unit = {
+                            RustField(
+                                value = host,
+                                onValueChange = {
+                                    host = it
+                                    resetTestFeedback()
+                                },
+                                enabled = !isTesting,
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Uri,
+                                    autoCorrectEnabled = false,
+                                ),
+                                label = { RustText(stringResource(R.string.pairing_field_host)) },
+                                modifier = if (stacked) Modifier.fillMaxWidth() else Modifier.weight(1f),
+                            )
+                            RustField(
+                                value = portText,
+                                onValueChange = {
+                                    portText = it.filter(Char::isDigit)
+                                    resetTestFeedback()
+                                },
+                                enabled = !isTesting,
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                label = { RustText(stringResource(R.string.pairing_field_port)) },
+                                modifier = if (stacked) Modifier.fillMaxWidth() else Modifier.width(96.dp),
+                            )
+                        }
+                        if (stacked) RustColumn(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), content = endpoint)
+                        else RustRow(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), content = endpoint)
+                    }
+                    RelayRow.PasswordOption -> RustRow(
+                        modifier = Modifier.fillMaxWidth().toggleable(
+                            value = usePassword, enabled = !isTesting, role = Role.Checkbox,
+                        ) { checked ->
                             usePassword = checked
                             if (!checked) password = ""
                             resetTestFeedback()
                         },
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = stringResource(R.string.device_settings_relay_use_password),
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                }
-
-                if (usePassword) {
-                    OutlinedTextField(
-                        value = password,
-                        onValueChange = {
-                            password = it
-                            resetTestFeedback()
-                        },
-                        enabled = !isTesting,
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Password,
-                            autoCorrectEnabled = false,
-                        ),
-                        label = { Text(stringResource(R.string.device_settings_relay_password_label)) },
-                        visualTransformation = if (obscurePassword) {
-                            PasswordVisualTransformation()
-                        } else {
-                            VisualTransformation.None
-                        },
-                        trailingIcon = {
-                            IconButton(onClick = { obscurePassword = !obscurePassword }) {
-                                Icon(
-                                    painter = painterResource(
-                                        if (obscurePassword) R.drawable.ic_visibility else R.drawable.ic_visibility_off,
-                                    ),
-                                    contentDescription = stringResource(
-                                        if (obscurePassword) {
-                                            R.string.pairing_toggle_secret_show
-                                        } else {
-                                            R.string.pairing_toggle_secret_hide
-                                        },
-                                    ),
-                                )
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-
-                TextButton(
-                    enabled = !isTesting,
-                    onClick = {
-                        val (endpoint, secret) = validateInputs() ?: return@TextButton
-                        val key = cacheKey(endpoint.host, endpoint.port, secret)
-                        val existingCache = testedKdfCache[key] ?: if (
-                            endpoint.authority == device.relayServerAddress &&
-                            secret == device.relaySecretKey
-                        ) {
-                            device.relayKdfCache
-                        } else {
-                            null
-                        }
-
-                        testStatus = RelayTestStatus.TESTING
-                        testMessage = resources.getString(R.string.device_settings_relay_testing)
-                        testFailedOpId = null
-                        val opId = nextDiagnosticOpId()
-                        scope.launch(DiagnosticOperationContext(opId)) {
-                            try {
-                                val result = onTestRelay(endpoint.host, endpoint.port, secret, existingCache)
-                                testedKdfCache[key] = result.kdfCache
-                                testStatus = RelayTestStatus.SUCCESS
-                                testMessage = resources.getString(R.string.device_settings_relay_test_ok)
-                            } catch (err: CancellationException) {
-                                throw err
-                            } catch (err: Throwable) {
-                                testStatus = RelayTestStatus.ERROR
-                                testFailedOpId = opId
-                                testMessage = UserErrorMessageMapper.formatThrowable(resources, err)
-                            }
-                        }
-                    },
-                ) {
-                    if (isTesting) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RustCheck(checked = usePassword, enabled = !isTesting, onCheckedChange = null)
+                        Spacer(modifier = Modifier.width(4.dp))
+                        RustText(
+                            text = stringResource(R.string.device_settings_relay_use_password),
+                            style = MaterialTheme.typography.bodyMedium,
                         )
-                        Spacer(modifier = Modifier.width(8.dp))
                     }
-                    Text(stringResource(R.string.device_settings_relay_test))
-                }
 
-                testMessage?.let { msg ->
-                    val (bg, fg) = when (testStatus) {
-                        RelayTestStatus.ERROR -> {
-                            MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
-                        }
-
-                        RelayTestStatus.SUCCESS -> {
-                            MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
-                        }
-
-                        else -> {
-                            MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.colorScheme.onSurfaceVariant
-                        }
+                    RelayRow.Password -> {
+                        RustField(
+                            value = password,
+                            onValueChange = {
+                                password = it
+                                resetTestFeedback()
+                            },
+                            enabled = !isTesting,
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Password,
+                                autoCorrectEnabled = false,
+                            ),
+                            label = { RustText(stringResource(R.string.device_settings_relay_password_label)) },
+                            visualTransformation = if (obscurePassword) {
+                                PasswordVisualTransformation()
+                            } else {
+                                VisualTransformation.None
+                            },
+                            trailingIcon = {
+                                RustIconButton(onClick = { obscurePassword = !obscurePassword }) {
+                                    RustIcon(
+                                        glyph = if (obscurePassword) "visibility" else "visibility_off",
+                                        contentDescription = stringResource(
+                                            if (obscurePassword) {
+                                                R.string.pairing_toggle_secret_show
+                                            } else {
+                                                R.string.pairing_toggle_secret_hide
+                                            },
+                                        ),
+                                    )
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     }
-                    val failedOpId = testFailedOpId
-                    StatusBanner(
-                        containerColor = bg,
-                        contentColor = fg,
-                        text = msg,
-                        action = if (testStatus == RelayTestStatus.ERROR &&
-                            !failedOpId.isNullOrBlank() &&
-                            onOpenDiagnostics != null
-                        ) {
-                            StatusBannerAction(
-                                label = stringResource(R.string.feedback_action_diagnostics),
-                                iconRes = R.drawable.ic_bug_report,
-                                onClick = { onOpenDiagnostics(failedOpId) },
-                            )
-                        } else {
-                            null
+
+                    RelayRow.Test -> RustTextButton(
+                        enabled = !isTesting,
+                        onClick = {
+                            val (endpoint, secret) = validateInputs() ?: return@RustTextButton
+                            val key = cacheKey(endpoint.host, endpoint.port, secret)
+                            val existingCache = testedKdfCache[key] ?: if (
+                                endpoint.authority == device.relayServerAddress &&
+                                secret == device.relaySecretKey
+                            ) {
+                                device.relayKdfCache
+                            } else {
+                                null
+                            }
+
+                            testStatus = RelayTestStatus.TESTING
+                            testMessage = resources.getString(R.string.device_settings_relay_testing)
+                            testFailedOpId = null
+                            val opId = nextDiagnosticOpId()
+                            scope.launch(DiagnosticOperationContext(opId)) {
+                                try {
+                                    val result = onTestRelay(endpoint.host, endpoint.port, secret, existingCache)
+                                    testedKdfCache[key] = result.kdfCache
+                                    testStatus = RelayTestStatus.SUCCESS
+                                    testMessage = resources.getString(R.string.device_settings_relay_test_ok)
+                                } catch (err: CancellationException) {
+                                    throw err
+                                } catch (err: Throwable) {
+                                    testStatus = RelayTestStatus.ERROR
+                                    testFailedOpId = opId
+                                    testMessage = UserErrorMessageMapper.formatThrowable(resources, err)
+                                }
+                            }
                         },
-                    )
+                    ) {
+                        if (isTesting) {
+                            RustRing(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                        }
+                        RustText(stringResource(R.string.device_settings_relay_test))
+                    }
+
+                    RelayRow.Result -> testMessage?.let { msg ->
+                        val (bg, fg) = when (testStatus) {
+                            RelayTestStatus.ERROR -> {
+                                MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
+                            }
+
+                            RelayTestStatus.SUCCESS -> {
+                                MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
+                            }
+
+                            else -> {
+                                MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        }
+                        StatusBanner(
+                            containerColor = bg,
+                            contentColor = fg,
+                            text = msg,
+                            action = if (rows[2] != 0 && failedOpId != null && onOpenDiagnostics != null) {
+                                StatusBannerAction(
+                                    label = stringResource(R.string.feedback_action_diagnostics),
+                                    glyph = "bug_report",
+                                    onClick = { onOpenDiagnostics(failedOpId) },
+                                )
+                            } else {
+                                null
+                            },
+                        )
+                    }
                 }
             }
         },
         dismissButton = {
-            TextButton(enabled = !isTesting, onClick = onDismiss) {
-                Text(stringResource(R.string.common_cancel))
-            }
+            RustLabelAction(stringResource(R.string.common_cancel), enabled = !isTesting, onClick = onDismiss)
         },
         confirmButton = {
-            Button(
+            RustButton(
                 enabled = !isTesting,
                 onClick = {
-                    val (endpoint, secret) = validateInputs() ?: return@Button
+                    val (endpoint, secret) = validateInputs() ?: return@RustButton
                     val cached = testedKdfCache[cacheKey(endpoint.host, endpoint.port, secret)]
                     onSave(endpoint.authority, secret, cached)
                 },
             ) {
-                Text(stringResource(R.string.common_save))
+                RustText(stringResource(R.string.common_save))
             }
         },
     )

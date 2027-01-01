@@ -1,32 +1,31 @@
 package com.doraemon.windsend.ui.home
 
+import com.doraemon.windsend.ui.rust.RustUi
+import com.doraemon.windsend.ui.rust.bit
+import com.doraemon.windsend.ui.rust.RustActions
+import com.doraemon.windsend.ui.rust.RustSurface
+import com.doraemon.windsend.ui.rust.RustColumn
+import com.doraemon.windsend.ui.rust.RustRow
+import com.doraemon.windsend.ui.rust.RustLabelAction
+import com.doraemon.windsend.ui.rust.UiAction
+import com.doraemon.windsend.ui.rust.CanvasSegments
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import com.doraemon.windsend.ui.rust.RustDialog
+import com.doraemon.windsend.ui.rust.RustButton
+import com.doraemon.windsend.ui.rust.RustRing
+import com.doraemon.windsend.ui.rust.RustIcon
+import com.doraemon.windsend.ui.rust.RustIconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.doraemon.windsend.ui.rust.RustField
+import com.doraemon.windsend.ui.rust.RustSwitch
+import com.doraemon.windsend.ui.rust.RustText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -38,7 +37,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalResources
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
@@ -54,6 +52,11 @@ import com.doraemon.windsend.protocol.device.DeviceProfile
  * Three-mode device pairing dialog faithful to Flutter WindSend's `AddNewDeviceDialog`:
  * Automatic LAN Quick Pair, Direct IP:Port Quick Pair, and complete Manual configuration.
  */
+private enum class PairRow {
+    Notice, Search, Host, Port, Fetch, ManualHint, Name, Secret, Certificate, AutoSelect,
+    Validation, Feedback, UpdateMatch, MatchedName,
+}
+
 @Composable
 internal fun AddDeviceDialog(
     session: PairingSession,
@@ -87,49 +90,42 @@ internal fun AddDeviceDialog(
     val isPairing = attempt is PairingAttempt.Running
     val readyOutcome = (attempt as? PairingAttempt.Ready)?.outcome
     val matchingExistingDevice = remember(readyOutcome, existingDevices) {
-        val rawName = readyOutcome?.deviceName?.trim() ?: return@remember null
-        existingDevices.firstOrNull { it.name.trim() == rawName }
+        val rawName = readyOutcome?.deviceName ?: return@remember null
+        existingDevices.getOrNull(nameMatch(rawName, existingDevices, trimExisting = true))
     }
-    val canSubmit = !isPairing && (mode == PairingMode.MANUAL || readyOutcome != null)
+    val tree = RustUi.page(24, intArrayOf(
+        mode.ordinal, isPairing.bit(), (readyOutcome != null).bit(), (matchingExistingDevice != null).bit(),
+        session.updateExistingOnMatch.bit(), (session.validationError != null).bit(),
+    ))
+    val updateMatch = tree[1] != 0
 
     fun startDiscovery() {
         session.start(null, nextDiagnosticOpId(), existingDevices.map { it.name }, onDiscover)
     }
 
     fun startDirectPair() {
-        val port = session.portText.trim().toIntOrNull()
-        if (session.host.trim().isEmpty()) {
-            session.validationError = resources.getString(R.string.pairing_err_host_empty)
+        val port = session.portText.trim().toIntOrNull() ?: 0
+        endpointError(session.host, port)?.let {
+            session.validationError = resources.getString(it)
             return
         }
-        if (port == null || port !in DeviceEndpoint.MIN_PORT..DeviceEndpoint.MAX_PORT) {
-            session.validationError = resources.getString(R.string.pairing_err_port_invalid)
-            return
-        }
-        val endpoint = DeviceEndpoint.parseOrNull(session.host, port)
-        if (endpoint == null) {
-            session.validationError = resources.getString(R.string.pairing_err_host_empty)
-            return
-        }
+        val endpoint = DeviceEndpoint.create(session.host, port)
         session.start(endpoint, nextDiagnosticOpId(), existingDevices.map { it.name }) { onPairAt(endpoint) }
     }
 
     fun submit() {
-        if (mode != PairingMode.MANUAL) {
+        if (tree[0] == 0) return
+        if (tree[0] != 3) {
             val outcome = readyOutcome ?: return
-            val existingTarget = if (session.updateExistingOnMatch) matchingExistingDevice else null
+            val existingTarget = matchingExistingDevice.takeIf { tree[0] == 2 }
             if (existingTarget != null) {
                 session.validationError = null
                 onSaveProfile(onCreateFromMatch(outcome, session.autoSelect, existingTarget.name, existingTarget))
                 return
             }
             val cleanName = session.pairedDeviceName.trim()
-            if (cleanName.isEmpty()) {
-                session.validationError = resources.getString(R.string.pairing_err_name_empty)
-                return
-            }
-            if (existingDevices.any { it.name.trim() == cleanName }) {
-                session.validationError = resources.getString(R.string.pairing_err_name_duplicate)
+            nameError(nameMatch(cleanName, existingDevices, trimExisting = true))?.let {
+                session.validationError = resources.getString(it)
                 return
             }
             session.validationError = null
@@ -154,251 +150,180 @@ internal fun AddDeviceDialog(
         }
     }
 
-    AlertDialog(
+    RustDialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.add_device_title)) },
+        title = { RustText(stringResource(R.string.add_device_title)) },
         text = {
-            Column(
+            RustColumn(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
+                    .fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 PairingModeSelector(
                     selected = mode,
                     enabled = !isPairing,
                     onSelect = { next ->
-                        focusDirectHost = next == PairingMode.DIRECT && next != mode
-                        session.selectMode(next)
+                        focusDirectHost = session.selectMode(next)
                     },
                 )
 
-                if (mode != PairingMode.MANUAL) {
-                    QuickPairNoticeCard()
-                }
-
-                when (mode) {
-                    PairingMode.AUTO -> {
-                        Button(
-                            onClick = ::startDiscovery,
-                            enabled = !isPairing,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Icon(painterResource(R.drawable.ic_radar), contentDescription = null)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(stringResource(R.string.pairing_start_discovery))
-                        }
-                    }
-
-                    PairingMode.DIRECT -> {
-                        OutlinedTextField(
-                            value = session.host,
-                            onValueChange = session::changeHost,
-                            enabled = !isPairing,
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(
-                                keyboardType = KeyboardType.Uri,
-                                autoCorrectEnabled = false,
-                            ),
-                            label = { Text(stringResource(R.string.pairing_field_host)) },
-                            placeholder = { Text(stringResource(R.string.pairing_field_host_hint)) },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .focusRequester(directHostFocusRequester),
-                        )
-                        OutlinedTextField(
-                            value = session.portText,
-                            onValueChange = session::changePort,
-                            enabled = !isPairing,
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            label = { Text(stringResource(R.string.pairing_field_port)) },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Button(
-                            onClick = ::startDirectPair,
-                            enabled = !isPairing,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Icon(painterResource(R.drawable.ic_link), contentDescription = null)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(stringResource(R.string.pairing_connect_fetch))
-                        }
-                    }
-
-                    PairingMode.MANUAL -> {
-                        Text(
-                            text = stringResource(R.string.pairing_manual_hint),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        OutlinedTextField(
-                            value = session.deviceName,
-                            onValueChange = { session.deviceName = it; session.validationError = null },
-                            singleLine = true,
-                            label = { Text(stringResource(R.string.pairing_field_name)) },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        OutlinedTextField(
-                            value = session.host,
-                            onValueChange = session::changeHost,
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(
-                                keyboardType = KeyboardType.Uri,
-                                autoCorrectEnabled = false,
-                            ),
-                            label = { Text(stringResource(R.string.pairing_field_host)) },
-                            placeholder = { Text(stringResource(R.string.pairing_field_host_hint)) },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        OutlinedTextField(
-                            value = session.portText,
-                            onValueChange = session::changePort,
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            label = { Text(stringResource(R.string.pairing_field_port)) },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        OutlinedTextField(
-                            value = session.secretKey,
-                            onValueChange = { session.secretKey = it; session.validationError = null },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(
-                                keyboardType = KeyboardType.Password,
-                                autoCorrectEnabled = false,
-                            ),
-                            label = { Text(stringResource(R.string.pairing_field_secret)) },
-                            visualTransformation = if (obscureSecret) {
-                                PasswordVisualTransformation()
-                            } else {
-                                VisualTransformation.None
-                            },
-                            trailingIcon = {
-                                IconButton(onClick = { obscureSecret = !obscureSecret }) {
-                                    Icon(
-                                        painter = painterResource(
-                                            if (obscureSecret) R.drawable.ic_visibility else R.drawable.ic_visibility_off,
-                                        ),
-                                        contentDescription = stringResource(
-                                            if (obscureSecret) {
-                                                R.string.pairing_toggle_secret_show
-                                            } else {
-                                                R.string.pairing_toggle_secret_hide
-                                            },
-                                        ),
-                                    )
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        OutlinedTextField(
-                            value = session.certPem,
-                            onValueChange = { session.certPem = it; session.validationError = null },
-                            minLines = 3,
-                            maxLines = 5,
-                            label = { Text(stringResource(R.string.pairing_field_cert)) },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        AutoSelectSwitchRow(
-                            checked = session.autoSelect,
-                            enabled = true,
-                            onCheckedChange = { session.autoSelect = it },
-                        )
-                    }
-                }
-
-                session.validationError?.let { msg ->
-                    StatusBanner(
-                        containerColor = MaterialTheme.colorScheme.errorContainer,
-                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                        text = msg,
+                for (row in tree.drop(2)) when (PairRow.entries[row]) {
+                    PairRow.Notice -> QuickPairNoticeCard()
+                    PairRow.Search -> RustActions(listOf(UiAction("filled",
+                        stringResource(R.string.pairing_start_discovery), enabled = !isPairing, tap = ::startDiscovery)))
+                    PairRow.Fetch -> RustActions(listOf(UiAction("filled",
+                        stringResource(R.string.pairing_connect_fetch), enabled = !isPairing, tap = ::startDirectPair)))
+                    PairRow.ManualHint -> RustText(
+                        text = stringResource(R.string.pairing_manual_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                }
-
-                if (mode != PairingMode.MANUAL) {
-                    PairingFeedbackCard(
-                        attempt = attempt,
-                        onOpenDiagnostics = onOpenDiagnostics,
+                    PairRow.Host -> RustField(
+                        value = session.host,
+                        onValueChange = session::changeHost,
+                        enabled = !isPairing,
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Uri,
+                            autoCorrectEnabled = false,
+                        ),
+                        label = { RustText(stringResource(R.string.pairing_field_host)) },
+                        placeholder = { RustText(stringResource(R.string.pairing_field_host_hint)) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(directHostFocusRequester),
                     )
-                    if (readyOutcome != null) {
-                        if (matchingExistingDevice != null) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .toggleable(
-                                        value = session.updateExistingOnMatch,
-                                        enabled = !isPairing,
-                                        role = Role.Switch,
-                                        onValueChange = { checked ->
-                                            session.updateExistingOnMatch = checked
-                                            session.validationError = null
+                    PairRow.Port -> RustField(
+                        value = session.portText,
+                        onValueChange = session::changePort,
+                        enabled = !isPairing,
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        label = { RustText(stringResource(R.string.pairing_field_port)) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    PairRow.Name -> RustField(
+                        value = session.deviceName,
+                        onValueChange = { session.deviceName = it; session.validationError = null },
+                        singleLine = true,
+                        label = { RustText(stringResource(R.string.pairing_field_name)) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    PairRow.Secret -> RustField(
+                        value = session.secretKey,
+                        onValueChange = { session.secretKey = it; session.validationError = null },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            autoCorrectEnabled = false,
+                        ),
+                        label = { RustText(stringResource(R.string.pairing_field_secret)) },
+                        visualTransformation = if (obscureSecret) {
+                            PasswordVisualTransformation()
+                        } else {
+                            VisualTransformation.None
+                        },
+                        trailingIcon = {
+                            RustIconButton(onClick = { obscureSecret = !obscureSecret }) {
+                                RustIcon(
+                                    glyph = if (obscureSecret) "visibility" else "visibility_off",
+                                    contentDescription = stringResource(
+                                        if (obscureSecret) {
+                                            R.string.pairing_toggle_secret_show
+                                        } else {
+                                            R.string.pairing_toggle_secret_hide
                                         },
-                                    )
-                                    .padding(vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = stringResource(
-                                            R.string.pairing_update_existing_title,
-                                            matchingExistingDevice.name,
-                                        ),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                    )
-                                    Text(
-                                        text = stringResource(R.string.pairing_update_existing_subtitle),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                                Switch(
-                                    checked = session.updateExistingOnMatch,
-                                    enabled = !isPairing,
-                                    onCheckedChange = null,
+                                    ),
                                 )
                             }
-                        }
-                        if (!session.updateExistingOnMatch || matchingExistingDevice == null) {
-                            OutlinedTextField(
-                                value = session.pairedDeviceName,
-                                onValueChange = {
-                                    session.pairedDeviceName = it
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    PairRow.Certificate -> RustField(
+                        value = session.certPem,
+                        onValueChange = { session.certPem = it; session.validationError = null },
+                        minLines = 3,
+                        maxLines = 5,
+                        label = { RustText(stringResource(R.string.pairing_field_cert)) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    PairRow.MatchedName -> RustField(
+                        value = session.pairedDeviceName,
+                        onValueChange = {
+                            session.pairedDeviceName = it
+                            session.validationError = null
+                        },
+                        enabled = !isPairing,
+                        singleLine = true,
+                        label = { RustText(stringResource(R.string.pairing_field_name)) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    PairRow.UpdateMatch -> RustRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .toggleable(
+                                value = session.updateExistingOnMatch,
+                                enabled = !isPairing,
+                                role = Role.Switch,
+                                onValueChange = { checked ->
+                                    session.updateExistingOnMatch = checked
                                     session.validationError = null
                                 },
-                                enabled = !isPairing,
-                                singleLine = true,
-                                label = { Text(stringResource(R.string.pairing_field_name)) },
-                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        RustColumn(modifier = Modifier.weight(1f)) {
+                            RustText(
+                                text = stringResource(
+                                    R.string.pairing_update_existing_title,
+                                    checkNotNull(matchingExistingDevice).name,
+                                ),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            RustText(
+                                text = stringResource(R.string.pairing_update_existing_subtitle),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        AutoSelectSwitchRow(
-                            checked = session.autoSelect,
+                        RustSwitch(
+                            checked = session.updateExistingOnMatch,
                             enabled = !isPairing,
-                            onCheckedChange = { session.autoSelect = it },
+                            onCheckedChange = null,
                         )
                     }
+                    PairRow.AutoSelect -> AutoSelectSwitchRow(
+                        checked = session.autoSelect,
+                        enabled = !isPairing,
+                        onCheckedChange = { session.autoSelect = it },
+                    )
+                    PairRow.Validation -> session.validationError?.let { msg ->
+                        StatusBanner(
+                            containerColor = MaterialTheme.colorScheme.errorContainer,
+                            contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                            text = msg,
+                        )
+                    }
+                    PairRow.Feedback -> PairingFeedbackCard(attempt, onOpenDiagnostics)
                 }
             }
         },
         dismissButton = {
-            TextButton(
-                onClick = onDismiss,
-            ) {
-                Text(stringResource(R.string.common_cancel))
-            }
+            RustLabelAction(stringResource(R.string.common_cancel), onClick = onDismiss)
         },
         confirmButton = {
-            Button(
+            RustButton(
                 onClick = ::submit,
-                enabled = canSubmit,
+                enabled = tree[0] != 0,
             ) {
-                val submitRes = if (mode != PairingMode.MANUAL && session.updateExistingOnMatch && matchingExistingDevice != null) {
+                val submitRes = if (updateMatch) {
                     R.string.add_device_update_submit
                 } else {
                     R.string.add_device_submit
                 }
-                Text(stringResource(submitRes))
+                RustText(stringResource(submitRes))
             }
         },
     )
@@ -415,37 +340,27 @@ private fun PairingModeSelector(
         PairingMode.DIRECT to R.string.pairing_mode_direct,
         PairingMode.MANUAL to R.string.pairing_mode_manual,
     )
-    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-        modes.forEachIndexed { index, (candidate, labelRes) ->
-            SegmentedButton(
-                selected = selected == candidate,
-                onClick = { if (enabled) onSelect(candidate) },
-                shape = SegmentedButtonDefaults.itemShape(index = index, count = modes.size),
-                enabled = enabled,
-                icon = {},
-                label = { Text(stringResource(labelRes), maxLines = 1) },
-            )
-        }
-    }
+    CanvasSegments(modes.map { (mode, label) -> mode to stringResource(label) },
+        selected, enabled = enabled, onSelect = onSelect)
 }
 
 @Composable
 private fun QuickPairNoticeCard() {
-    Surface(
+    RustSurface(
         color = MaterialTheme.colorScheme.secondaryContainer,
-        shape = MaterialTheme.shapes.medium,
+        radius = 14.dp,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(
+        RustColumn(
             modifier = Modifier.padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Text(
+            RustText(
                 text = stringResource(R.string.pairing_notice_title),
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.onSecondaryContainer,
             )
-            Text(
+            RustText(
                 text = stringResource(R.string.pairing_notice_hint),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -463,18 +378,18 @@ private fun PairingFeedbackCard(
         PairingAttempt.Idle -> Unit
 
         is PairingAttempt.Running -> {
-            Surface(
+            RustSurface(
                 color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                shape = MaterialTheme.shapes.medium,
+                radius = 14.dp,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Row(
+                RustRow(
                     modifier = Modifier.padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                    Text(
+                    RustRing(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                    RustText(
                         text = attempt.targetAuthority?.let {
                             stringResource(R.string.pairing_connecting_to, it)
                         } ?: stringResource(R.string.pairing_scanning),
@@ -485,27 +400,27 @@ private fun PairingFeedbackCard(
         }
 
         is PairingAttempt.Ready -> {
-            Surface(
+            RustSurface(
                 color = MaterialTheme.colorScheme.primaryContainer,
-                shape = MaterialTheme.shapes.medium,
+                radius = 14.dp,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Column(
+                RustColumn(
                     modifier = Modifier.padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    Text(
+                    RustText(
                         text = attempt.outcome.deviceName,
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
                     )
-                    Text(
+                    RustText(
                         text = attempt.outcome.endpoint.authority,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
                     )
                     Spacer(modifier = Modifier.height(2.dp))
-                    Text(
+                    RustText(
                         text = stringResource(R.string.pairing_ready_hint),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -523,7 +438,7 @@ private fun PairingFeedbackCard(
                 action = onOpenDiagnostics?.let { openDiagnostics ->
                     StatusBannerAction(
                         label = stringResource(R.string.feedback_action_diagnostics),
-                        iconRes = R.drawable.ic_bug_report,
+                        glyph = "bug_report",
                         onClick = { openDiagnostics(opId) },
                     )
                 },

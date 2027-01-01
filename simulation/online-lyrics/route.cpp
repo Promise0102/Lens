@@ -75,8 +75,27 @@ void Test(){
     Check(RequestCover(selected.artwork,cancel,thumbnail).empty()&&calls==2,"no redirects");
     image.status=200;
     Check(RequestCover(selected.artwork,cancel,thumbnail).empty()&&calls==3,"unexpected Location rejected");
-    image.location.clear();image.contentType="image/jpeg";
-    Check(RequestCover(selected.artwork,cancel,thumbnail).empty(),"MIME and image mismatch");
+    image.location.clear();
+    // The provider sometimes mislabels thumbnails. Only permitted image MIME
+    // types reach the pinned decoder, and bytes determine the exported type.
+    const auto original=image.body;
+    for(const auto* mime:{"image/jpeg","image/jpg","IMAGE/JPEG; charset=binary"}){
+        image.contentType=mime;
+        Check(RequestCover(selected.artwork,cancel,thumbnail)=="data:image/png;base64,"+png,
+              "mislabeled PNG preserves the exact decoded format and full payload");
+    }
+    for(const auto* mime:{"text/html","application/octet-stream","image/gif","image/png+zip",""}){
+        image.contentType=mime;
+        Check(RequestCover(selected.artwork,cancel,thumbnail).empty(),"non-permitted MIME rejected even with valid bytes");
+    }
+    image.contentType="image/jpeg";
+    image.body="not an image";
+    Check(RequestCover(selected.artwork,cancel,thumbnail).empty(),"image MIME alone cannot qualify arbitrary bytes");
+    image.body=original.substr(0,24);
+    Check(RequestCover(selected.artwork,cancel,thumbnail).empty(),"truncated PNG with JPEG label rejected");
+    image.body=std::string("\xff\xd8\xff",3)+std::string(40,'x');
+    Check(RequestCover(selected.artwork,cancel,thumbnail).empty(),"JPEG prefix alone is insufficient");
+    image.body=original;
     image.contentType="image/png";image.body[16]=1;
     Check(RequestCover(selected.artwork,cancel,thumbnail).empty(),"bad dimensions");
     image.body=std::string(128*1024+1,'x');

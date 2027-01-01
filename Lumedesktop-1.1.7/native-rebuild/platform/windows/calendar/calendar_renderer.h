@@ -13,24 +13,22 @@ struct CalendarWeather {
     int temperature=0,low=0,high=0,code=0;
     std::wstring condition;
 };
-struct CalendarRenderState {
-    CalendarWeather weather;
-    int focus=-1; bool keyboardFocus=false,pickerVisible=false; unsigned alignedEdges=0; int hover=-1;
-    bool agendaOpen=false,todoAvailable=false,materialReady=false;
-    // Whose corner radius the panel takes (glass_scope.h); 3 is the calendar's own.
-    uint32_t glassScope=3;
-    int pressedNavigation=-1;
-    float agendaScroll=0;
-    // Day/week views of the todo theme: scrolled DIPs, or negative to start near the first event.
-    float boardScroll=-1;
-    // 全 view: the day's schedule and the upcoming list scroll on their own.
-    float boardDayScroll=0,boardUpcomingScroll=0;
-    // 日/周: Ctrl+wheel zoom of the hour height.
-    float boardZoom=1;
-    // 月: each day cell scrolls its own items; reset when the month changes.
+// Plain input state shared with lens-core. The frame renderer borrows a copy.
+struct CalendarNavigation {
+    int mode=0,focus=-1,agendaFocus=-1,count=0;
+    bool todoAvailable=false;
+    float agendaScroll=0,boardScroll=-1,boardDayScroll=0,boardUpcomingScroll=0,boardZoom=1;
     std::array<float,42> cellScroll{};
-    calendar::Date cellScrollMonth{};
-    int agendaFocus=-1;
+    int hover=-1,pressedNavigation=-1;
+    unsigned alignedEdges=0;
+    bool keyboardFocus=false,agendaOpen=false;
+};
+static_assert(sizeof(CalendarNavigation)==224);
+struct CalendarRenderState : CalendarNavigation {
+    CalendarWeather weather;
+    bool pickerVisible=false,materialReady=false;
+    uint32_t glassScope=3;
+
     const CalendarTodoView* todos=nullptr;
     const todo::ILocalTimePort* time=nullptr;
     todo::Millis now=0;

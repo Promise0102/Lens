@@ -12,6 +12,16 @@ inline constexpr float OrganizerLabelSize=10.5f;
 inline constexpr float OrganizerLabelLineHeight=14.f;
 struct OrganizerCaption {std::wstring first,second;};
 OrganizerCaption OrganizerLabel(WidgetCanvas&,std::wstring,float width);
+enum class OrganizerGhostKind:unsigned {Tab,Export,Remove};
+struct OrganizerGhost {
+    float width,height;
+    int dx,dy;
+    WidgetRect icon;
+    OrganizerGhostKind kind;
+};
+extern "C" OrganizerGhost lens_organizer_ghost_frame(OrganizerGhostKind,int,unsigned) noexcept;
+bool RenderOrganizerGhost(WidgetBitmap&,const OrganizerGhost&,unsigned dpi,
+    const std::shared_ptr<const WidgetBitmap>& icon,const std::wstring& title={},int hint=0,std::size_t count=0);
 struct OrganizerMotionFrame;
 struct OrganizerHit {
     // Header: empty title-bar space (or a collapsed body) that only drags.

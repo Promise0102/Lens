@@ -1,17 +1,21 @@
 package com.doraemon.windsend.ui.history
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
+import com.doraemon.windsend.ui.rust.RustFlowRow
+import com.doraemon.windsend.ui.rust.RustStackScope
+import com.doraemon.windsend.ui.rust.RustUi
+import com.doraemon.windsend.ui.rust.bit
+import com.doraemon.windsend.ui.rust.previewLayer
+import com.doraemon.windsend.ui.rust.RustVisibility
+import com.doraemon.windsend.ui.rust.RustSurface
+import com.doraemon.windsend.ui.rust.RustBox
+import com.doraemon.windsend.ui.rust.RustColumn
+import com.doraemon.windsend.ui.rust.RustRow
+import com.doraemon.windsend.ui.rust.RustLabelAction
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
+import com.doraemon.windsend.ui.rust.Chrome
+import com.doraemon.windsend.ui.rust.rustChrome
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,43 +23,36 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Share
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
+import com.doraemon.windsend.ui.rust.RustDialog
+import com.doraemon.windsend.ui.rust.RustCheck
+import com.doraemon.windsend.ui.rust.RustRing
+import com.doraemon.windsend.ui.rust.RustIcon
+import com.doraemon.windsend.ui.rust.RustIconButton
+import com.doraemon.windsend.ui.rust.RustListItem
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.doraemon.windsend.ui.rust.RustText
+import com.doraemon.windsend.ui.rust.RustTextButton
 import kotlinx.coroutines.delay
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalAccessibilityManager
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -74,19 +71,23 @@ internal fun InlineModalFeedbackBanner(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    LaunchedEffect(feedback?.id) {
+    val base = remember { RustUi.page(28, intArrayOf(-1))[0].toLong() }
+    val timeout = LocalAccessibilityManager.current?.calculateRecommendedTimeoutMillis(
+        base, containsText = true, containsControls = true,
+    ) ?: base
+    LaunchedEffect(feedback?.id, timeout) {
         if (feedback != null) {
-            delay(MODAL_FEEDBACK_DURATION_MS)
+            delay(timeout)
             onDismiss()
         }
     }
-    AnimatedVisibility(
+    val retained = remember { mutableStateOf(feedback) }
+    if (feedback != null) retained.value = feedback
+    RustVisibility(
         visible = feedback != null,
-        enter = fadeIn(),
-        exit = fadeOut(),
         modifier = modifier,
     ) {
-        feedback?.let { current ->
+        retained.value?.let { current ->
             val containerColor = if (current.isError) {
                 MaterialTheme.colorScheme.errorContainer
             } else {
@@ -97,14 +98,14 @@ internal fun InlineModalFeedbackBanner(
             } else {
                 MaterialTheme.colorScheme.inverseOnSurface
             }
-            Surface(
-                shape = RoundedCornerShape(14.dp),
+            RustSurface(
+                radius = 14.dp,
                 color = containerColor,
                 contentColor = contentColor,
                 tonalElevation = 4.dp,
                 shadowElevation = 4.dp,
             ) {
-                Text(
+                RustText(
                     text = current.message,
                     style = MaterialTheme.typography.bodySmall,
                     maxLines = 2,
@@ -130,8 +131,6 @@ internal fun HistoryImagePreviewDialog(
     val uriString = file.locationUri
     var bitmap by remember(uriString) { mutableStateOf<ImageBitmap?>(null) }
     var loading by remember(uriString) { mutableStateOf(true) }
-    var scale by remember(uriString) { mutableFloatStateOf(1f) }
-    var offset by remember(uriString) { mutableStateOf(Offset.Zero) }
 
     LaunchedEffect(uriString) {
         loading = true
@@ -143,141 +142,98 @@ internal fun HistoryImagePreviewDialog(
         loading = false
     }
 
+    ImagePreviewDialog(
+        identity = uriString, bitmap = bitmap, loading = loading,
+        title = file.name, description = file.name, unavailable = R.string.history_file_unavailable,
+        inlineFeedback = inlineFeedback, onDismissInlineFeedback = onDismissInlineFeedback,
+        onCopy = onCopyImage, onExport = onShare, onOpen = onOpenExternally, onDismiss = onDismiss,
+    )
+}
+
+private enum class PreviewItem(val glyph: String = "", val label: Int = 0) {
+    Close("close", R.string.common_close),
+    Title,
+    Copy("content_copy", R.string.history_action_copy),
+    CopySync("content_copy", R.string.sync_action_copy_to_clipboard),
+    Share("share", R.string.history_action_share),
+    Open("open_in_new", R.string.history_action_open),
+    Save("download", R.string.sync_action_save_image),
+}
+
+@Composable
+internal fun ImagePreviewDialog(
+    identity: Any?, bitmap: ImageBitmap?, loading: Boolean,
+    title: String, description: String, unavailable: Int,
+    inlineFeedback: InlineModalFeedback?, onDismissInlineFeedback: () -> Unit,
+    onCopy: () -> Unit, onExport: () -> Unit, onOpen: (() -> Unit)?, onDismiss: () -> Unit,
+) {
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false,
-        ),
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black),
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .pointerInput(uriString) {
-                        detectTransformGestures { _, pan, zoom, _ ->
-                            val nextScale = (scale * zoom).coerceIn(1f, 5f)
-                            scale = nextScale
-                            offset = if (nextScale > 1f) {
-                                offset + pan
-                            } else {
-                                Offset.Zero
-                            }
-                        }
+        val layout = RustUi.page(34, intArrayOf(
+            (onOpen != null).bit(), loading.bit(), (bitmap != null).bit(),
+            LocalWindowInfo.current.containerDpSize.width.value.toInt(), (LocalDensity.current.fontScale * 1000).toInt(),
+        ))
+        @Composable
+        fun Title(modifier: Modifier) {
+            RustText(title, modifier = modifier, style = MaterialTheme.typography.titleSmall,
+                maxLines = 1, overflow = TextOverflow.Ellipsis, color = Color.White)
+        }
+        val toolbar: @Composable RustStackScope.() -> Unit = {
+            for (id in layout.drop(2)) {
+                val item = PreviewItem.entries[id]
+                if (item == PreviewItem.Title) Title(Modifier.weight(1f))
+                else {
+                    val enabled = item == PreviewItem.Close || layout[0] == 1
+                    val action = when (item) {
+                        PreviewItem.Close -> onDismiss
+                        PreviewItem.Share, PreviewItem.Save -> onExport
+                        PreviewItem.Open -> checkNotNull(onOpen)
+                        PreviewItem.Copy, PreviewItem.CopySync -> onCopy
+                        PreviewItem.Title -> error("Title cannot receive clicks")
                     }
-                    .pointerInput(uriString) {
-                        detectTapGestures(
-                            onDoubleTap = {
-                                if (scale > 1.2f) {
-                                    scale = 1f
-                                    offset = Offset.Zero
-                                } else {
-                                    scale = 2.5f
-                                }
-                            },
-                        )
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                when {
-                    loading -> CircularProgressIndicator(color = Color.White)
-
-                    bitmap != null -> Image(
-                        bitmap = bitmap!!,
-                        contentDescription = file.name,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer {
-                                scaleX = scale
-                                scaleY = scale
-                                translationX = offset.x
-                                translationY = offset.y
-                            },
+                    RustIconButton(onClick = action, enabled = enabled) {
+                        RustIcon(item.glyph, stringResource(item.label),
+                            tint = Color.White.copy(alpha = if (enabled) 1f else 0.35f))
+                    }
+                }
+            }
+        }
+        RustBox(Modifier.fillMaxSize().rustChrome(Chrome.Page, fill = Color.Black)) {
+            RustBox(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                when (layout[0]) {
+                    0 -> RustRing(color = Color.White)
+                    1 -> Image(
+                        bitmap = checkNotNull(bitmap), contentDescription = description,
+                        contentScale = ContentScale.Fit, modifier = previewLayer(identity, bitmap),
                     )
-
-                    else -> Column(
+                    else -> RustColumn(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.padding(24.dp),
                     ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_image),
-                            contentDescription = null,
-                            tint = Color.White.copy(alpha = 0.7f),
-                            modifier = Modifier.size(48.dp),
-                        )
-                        Text(
-                            text = stringResource(R.string.history_file_unavailable),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = Color.White.copy(alpha = 0.85f),
-                        )
+                        RustIcon("image", null, Modifier.size(48.dp), tint = Color.White.copy(alpha = 0.7f))
+                        RustText(stringResource(unavailable), style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White.copy(alpha = 0.85f))
                     }
                 }
             }
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .background(Color.Black.copy(alpha = 0.55f))
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(onClick = onDismiss) {
-                    Icon(
-                        imageVector = Icons.Outlined.Close,
-                        contentDescription = stringResource(R.string.common_close),
-                        tint = Color.White,
-                    )
-                }
-                Text(
-                    text = file.name,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = Color.White,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
+            // The banner follows the measured toolbar, even if it wraps.
+            RustColumn(Modifier.fillMaxWidth().statusBarsPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
+                val bar = Modifier.fillMaxWidth().rustChrome(Chrome.Page, fill = Color.Black.copy(alpha = 0.55f))
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                if (layout[1] != 0) RustColumn(bar) {
+                    Title(Modifier.padding(horizontal = 8.dp))
+                    RustFlowRow(Modifier.fillMaxWidth(), Arrangement.spacedBy(0.dp),
+                        Arrangement.spacedBy(0.dp), content = toolbar)
+                } else RustRow(bar, verticalAlignment = Alignment.CenterVertically, content = toolbar)
+                InlineModalFeedbackBanner(
+                    feedback = inlineFeedback, onDismiss = onDismissInlineFeedback,
+                    modifier = Modifier.padding(top = 8.dp, start = 16.dp, end = 16.dp),
                 )
-                val actionsAvailable = !loading && bitmap != null
-                val actionTint = Color.White.copy(alpha = if (actionsAvailable) 1f else 0.35f)
-                IconButton(onClick = onCopyImage, enabled = actionsAvailable) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_content_copy),
-                        contentDescription = stringResource(R.string.history_action_copy),
-                        tint = actionTint,
-                    )
-                }
-                IconButton(onClick = onShare, enabled = actionsAvailable) {
-                    Icon(
-                        imageVector = Icons.Outlined.Share,
-                        contentDescription = stringResource(R.string.history_action_share),
-                        tint = actionTint,
-                    )
-                }
-                IconButton(onClick = onOpenExternally, enabled = actionsAvailable) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_open_in_new),
-                        contentDescription = stringResource(R.string.history_action_open),
-                        tint = actionTint,
-                    )
-                }
             }
-
-            // Render below the top bar inside the dialog window so fullscreen preview never hides
-            // confirmations behind its overlay or collides with Android 13+ bottom clipboard popups.
-            InlineModalFeedbackBanner(
-                feedback = inlineFeedback,
-                onDismiss = onDismissInlineFeedback,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .statusBarsPadding()
-                    .padding(top = 68.dp, start = 16.dp, end = 16.dp),
-            )
         }
     }
 }
@@ -289,42 +245,38 @@ internal fun HistoryResendDeviceDialog(
     onSelectDevice: (DeviceProfile) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    if (devices.size == 1) {
+    val dialog = RustUi.page(34, intArrayOf(0, devices.size, 0))
+    if (dialog[0] != 0) {
         val target = devices.first()
-        AlertDialog(
+        RustDialog(
             onDismissRequest = onDismiss,
-            title = { Text(stringResource(R.string.history_resend_confirm_title, target.name)) },
+            title = { RustText(stringResource(R.string.history_resend_confirm_title, target.name)) },
             text = {
-                Text(
+                RustText(
                     text = contentSummary,
-                    maxLines = 3,
+                    maxLines = dialog[1],
                     overflow = TextOverflow.Ellipsis,
                 )
             },
             dismissButton = {
-                TextButton(onClick = onDismiss) {
-                    Text(stringResource(R.string.common_cancel))
-                }
+                RustLabelAction(stringResource(R.string.common_cancel), onClick = onDismiss)
             },
             confirmButton = {
-                Button(onClick = { onSelectDevice(target) }) {
-                    Text(stringResource(R.string.common_send))
-                }
+                RustLabelAction(stringResource(R.string.common_send), style = "filled", onClick = { onSelectDevice(target) })
             },
         )
         return
     }
 
-    AlertDialog(
+    RustDialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.history_resend_select_device)) },
+        title = { RustText(stringResource(R.string.history_resend_select_device)) },
         text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
+            RustColumn(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 devices.forEach { device ->
-                    ListItem(
+                    RustListItem(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
@@ -337,37 +289,15 @@ internal fun HistoryResendDeviceDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.common_cancel))
-            }
+            RustLabelAction(stringResource(R.string.common_cancel), onClick = onDismiss)
         },
     )
 }
 
 @Composable
-internal fun HistoryDeleteConfirmDialog(
-    onConfirm: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.history_delete_title)) },
-        text = { Text(stringResource(R.string.history_delete_message)) },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.common_cancel))
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onConfirm) {
-                Text(
-                    text = stringResource(R.string.common_delete),
-                    color = MaterialTheme.colorScheme.error,
-                )
-            }
-        },
-    )
-}
+internal fun HistoryDeleteConfirmDialog(onConfirm: () -> Unit, onDismiss: () -> Unit) =
+    HistoryConfirmation(1, R.string.history_delete_title, stringResource(R.string.history_delete_message),
+        R.string.common_delete, onDismiss) { onConfirm() }
 
 @Composable
 internal fun HistoryCleanupConfirmDialog(
@@ -377,71 +307,51 @@ internal fun HistoryCleanupConfirmDialog(
     onDismiss: () -> Unit,
 ) {
     val resources = LocalResources.current
-    val daysLabel = formatRetentionDays(resources, maxDays)
-    val countLabel = formatRetentionCount(resources, maxCount)
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.history_cleanup_title)) },
-        text = { Text(stringResource(R.string.history_cleanup_message, daysLabel, countLabel)) },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.common_cancel))
-            }
-        },
-        confirmButton = {
-            Button(onClick = onConfirm) {
-                Text(stringResource(R.string.history_cleanup_confirm))
-            }
-        },
-    )
+    val message = stringResource(R.string.history_cleanup_message,
+        formatRetentionDays(resources, maxDays), formatRetentionCount(resources, maxCount))
+    HistoryConfirmation(2, R.string.history_cleanup_title, message,
+        R.string.history_cleanup_confirm, onDismiss) { onConfirm() }
 }
 
 @Composable
 internal fun HistoryClearConfirmDialog(
     onConfirm: (includePinned: Boolean) -> Unit,
     onDismiss: () -> Unit,
+) = HistoryConfirmation(3, R.string.history_clear_title, stringResource(R.string.history_clear_message),
+    R.string.common_clear, onDismiss, onConfirm)
+
+@Composable
+private fun HistoryConfirmation(
+    kind: Int, title: Int, message: String, action: Int, onDismiss: () -> Unit, onConfirm: (Boolean) -> Unit,
 ) {
-    var includePinned by remember { mutableStateOf(false) }
-    AlertDialog(
+    var includePinned by remember(kind) { mutableStateOf(false) }
+    val controls = RustUi.page(34, intArrayOf(kind, 0, includePinned.bit()))
+    RustDialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.history_clear_title)) },
+        title = { RustText(stringResource(title)) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(stringResource(R.string.history_clear_message))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { includePinned = !includePinned }
+            RustColumn(
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                RustText(message)
+                if (controls[0] != 0) RustRow(
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                        .toggleable(includePinned, role = Role.Checkbox) { includePinned = it }
                         .padding(vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Checkbox(
-                        checked = includePinned,
-                        onCheckedChange = { includePinned = it },
-                    )
+                    RustCheck(checked = includePinned, onCheckedChange = null)
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = stringResource(R.string.history_clear_include_pinned),
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
+                    RustText(stringResource(R.string.history_clear_include_pinned), style = MaterialTheme.typography.bodyMedium)
                 }
             }
         },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.common_cancel))
-            }
-        },
+        dismissButton = { RustLabelAction(stringResource(R.string.common_cancel), onClick = onDismiss) },
         confirmButton = {
-            TextButton(onClick = { onConfirm(includePinned) }) {
-                Text(
-                    text = stringResource(R.string.common_clear),
-                    color = MaterialTheme.colorScheme.error,
-                )
-            }
+            val confirm = { onConfirm(controls[2] != 0) }
+            if (controls[1] != 0) RustTextButton(onClick = confirm) {
+                RustText(stringResource(action), color = MaterialTheme.colorScheme.error)
+            } else RustLabelAction(stringResource(action), style = "filled", onClick = confirm)
         },
     )
 }
-
-private const val MODAL_FEEDBACK_DURATION_MS: Long = 2_400L

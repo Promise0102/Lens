@@ -59,7 +59,9 @@ int main() {
     Expect(persisted.schemaVersion == 3 && persisted.widgets.size() == 1 && persisted.widgets.front().x == 42,
         "clock save merges into the latest application settings and preserves other modules");
     Expect(controller.Handle({ActionType::Position,-300,100}), "menu updates coordinates");
-    Expect(controller.Handle({ActionType::Scale,170}), "menu updates size");
+    Expect(runtime.appearance.legacySize && controller.Handle({ActionType::Scale,170}) &&
+        !runtime.appearance.legacySize && CurrentScalePercent(runtime.appearance, Style::Mond) == 170,
+        "explicit menu scaling replaces the legacy size basis");
     Expect(controller.Handle({ActionType::Color,0x123456,128}), "menu updates RGB and alpha");
     Expect(controller.Handle({ActionType::Lock,1}), "menu locks position");
     Expect(controller.Handle({ActionType::SelectStyle,0}), "switch to independent style");
@@ -70,7 +72,7 @@ int main() {
         "third style follows the latest position instead of its saved default");
     Expect(controller.Handle({ActionType::SelectStyle,1}), "return style");
     Expect(runtime.appearance.x == 420 && runtime.appearance.y == 260 && runtime.appearance.scale == 170 &&
-           runtime.appearance.alpha == 128 && runtime.appearance.locked && runtime.appearance.legacySize,
+           runtime.appearance.alpha == 128 && runtime.appearance.locked && !runtime.appearance.legacySize,
            "returning style keeps latest position and restores independent appearance and size basis");
     const int priorSaves = saves;
     Expect(!controller.Handle({ActionType::Scale,55}) && !controller.Handle({ActionType::Position,32768,0}) &&

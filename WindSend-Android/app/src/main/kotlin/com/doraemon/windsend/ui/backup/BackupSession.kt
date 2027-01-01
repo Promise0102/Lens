@@ -19,6 +19,9 @@ import com.doraemon.windsend.data.DevicesChanged
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
+import com.doraemon.windsend.runtime.RustRuntime
+import com.doraemon.windsend.ui.rust.RustUi
+import com.doraemon.windsend.ui.rust.bit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -29,6 +32,34 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
+import java.util.UUID
+
+// The wire indices match workflow::backup_failure. Exception objects, operation IDs,
+// localized strings, document buffers and passphrases stay on Android.
+private enum class BackupOperation(val label: String, @param:StringRes val progress: Int) {
+    PREPARE("export.prepare", R.string.backup_preparing),
+    WRITE("export.write", R.string.backup_writing),
+    READ("restore.read", R.string.backup_reading),
+    UNLOCK("restore.unlock", R.string.backup_reading),
+    RESTORE("restore.commit", R.string.backup_restoring),
+}
+
+private enum class BackupFailure { OTHER, TOO_LARGE, UNSUPPORTED, READ, UNLOCK, CHANGED }
+
+private fun Exception.backupFailure() = when (this) {
+    is BackupTooLarge -> BackupFailure.TOO_LARGE
+    is UnsupportedBackup -> BackupFailure.UNSUPPORTED
+    is IOException, is SecurityException -> BackupFailure.READ
+    is UnlockFailed -> BackupFailure.UNLOCK
+    is DevicesChanged -> BackupFailure.CHANGED
+    else -> BackupFailure.OTHER
+}
+
+private val failureMessages = intArrayOf(
+    R.string.backup_export_too_large, R.string.backup_prepare_error, R.string.backup_write_error,
+    R.string.backup_version_error, R.string.backup_too_large, R.string.backup_read_error,
+    R.string.backup_invalid, R.string.backup_unlock_error, R.string.backup_changed, R.string.backup_restore_error,
+)
 
 internal data class BackupError(
     @param:StringRes val messageRes: Int,
@@ -39,7 +70,10 @@ internal data class BackupError(
 // ID into a subsequent picker launch or unrelated operation.
 internal sealed interface BackupStep {
     data object Start : BackupStep
-    class Save(val bytes: ByteArray, val opId: String) : BackupStep
+    class Save(val bytes: ByteArray, val opId: String) : BackupStep {
+        // A random handle can survive rotation without persisting the document or its data.
+        val pickerKey = UUID.randomUUID().toString()
+    }
     class Unlock(val archive: BackupArchive.Locked, val opId: String) : BackupStep
     class Review(
         val contents: BackupContents,
@@ -65,8 +99,17 @@ internal sealed interface BackupNotice {
         val added = plan.added
         val updated = plan.updated.size
         val skipped = plan.skipped
-        val settingsRestored = plan.settings != null && warning != RestoreWarning.PARTIAL_COMMIT
-        val isWarning: Boolean get() = warning != null
+        private val banner = RustUi.page(46, intArrayOf(
+            warning?.ordinal ?: -1, added, updated, skipped, (plan.settings != null).bit(),
+        ))
+        val headline = when (banner[0]) {
+            1 -> R.string.backup_refresh_error
+            2 -> R.string.backup_partial_commit_error
+            else -> R.string.backup_restored
+        }
+        val showCounts = banner[1] != 0
+        val settingsRestored = banner[2] != 0
+        val isWarning = banner[3] != 0
     }
 }
 
@@ -84,9 +127,18 @@ internal class BackupSession(
     private val cryptoDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + mainDispatcher)
-    private var savePickerLaunchedFor: BackupStep.Save? = null
-    private var routeForeground: Boolean = true
-    private var discardedLaunchedSavePickers: Int = 0
+    // Only picker metadata survives here. The buffer belongs to the Save step.
+    private val picker = longArrayOf(1, 0, 0)
+    private enum class Event {
+        AWAITING, BUSY, LAUNCH, VISIBILITY, CANCEL, RESULT, COMPLETED, WRITE_FAILED, PICKER_FAILED, RESET, CLOSE, START,
+        OTHER_RESULT,
+    }
+    private enum class Command { IGNORE, ALLOW, DISCARD, LATE, INTERRUPTED, WRITE, UNOWNED }
+
+    private fun transition(event: Event, flag: Boolean = false) = Command.entries[
+        RustRuntime.backupTransition(picker, event.ordinal, scope.isActive, progress != null, step is BackupStep.Save, flag)
+    ]
+
     var step by mutableStateOf<BackupStep>(BackupStep.Start)
         private set
     var notice by mutableStateOf<BackupNotice?>(null)
@@ -111,7 +163,7 @@ internal class BackupSession(
         private set
 
     fun isIncludeDevicesSelected(hasExportableDevices: Boolean): Boolean =
-        hasExportableDevices && (explicitIncludeDevices ?: true)
+        RustUi.page(44, intArrayOf(hasExportableDevices.bit(), explicitIncludeDevices?.bit() ?: -1))[0] != 0
 
     fun updateIncludeDevices(checked: Boolean) {
         if (!scope.isActive) return
@@ -151,44 +203,28 @@ internal class BackupSession(
     }
 
     // Reattaching to an open system picker after rotation must not create a second document.
-    fun consumeSavePickerLaunch(saveStep: BackupStep.Save): Boolean {
-        if (!scope.isActive || !routeForeground || progress != null || step !== saveStep || savePickerLaunchedFor === saveStep) {
-            return false
-        }
-        savePickerLaunchedFor = saveStep
-        return true
-    }
+    fun consumeSavePickerLaunch(saveStep: BackupStep.Save): Boolean =
+        transition(Event.LAUNCH, step === saveStep) == Command.ALLOW
 
     val isWorking: Boolean
         get() = progress != null
 
     val isAwaitingSavePicker: Boolean
-        get() = progress == null && step is BackupStep.Save
+        get() = transition(Event.AWAITING) == Command.ALLOW
 
     private val isBusy: Boolean
-        get() = isWorking || step is BackupStep.Save
+        get() = transition(Event.BUSY) == Command.ALLOW
 
-    // MainAppContent retains this session across covering History/Diagnostics routes even after
-    // BackupScreen leaves composition, so route visibility must be synced at the host boundary.
     fun setRouteForeground(foreground: Boolean) {
-        if (!scope.isActive || routeForeground == foreground) return
-        routeForeground = foreground
-        if (!foreground && isAwaitingSavePicker) {
-            discardPendingSave(
-                pending = step as BackupStep.Save,
-                reason = SAVE_CANCEL_REASON_ROUTE_COVERED,
-                pickerReturned = false,
-            )
+        if (transition(Event.VISIBILITY, foreground) == Command.DISCARD) {
+            discardPendingSave(step as BackupStep.Save, SAVE_CANCEL_REASON_ROUTE_COVERED)
         }
     }
 
     fun cancelSave() {
-        if (!scope.isActive || !isAwaitingSavePicker) return
-        discardPendingSave(
-            pending = step as BackupStep.Save,
-            reason = SAVE_CANCEL_REASON_USER,
-            pickerReturned = false,
-        )
+        if (transition(Event.CANCEL) == Command.DISCARD) {
+            discardPendingSave(step as BackupStep.Save, SAVE_CANCEL_REASON_USER)
+        }
     }
 
     fun prepare(hasExportableDevices: Boolean) {
@@ -198,17 +234,10 @@ internal class BackupSession(
         val password = if (encrypt) exportPassword.toCharArray() else null
         val opId = diagnostics.nextOperationId()
         runStep(
-            event = "export.prepare",
+            operation = BackupOperation.PREPARE,
             opId = opId,
-            progressLabel = R.string.backup_preparing,
             workDispatcher = ioDispatcher,
             fields = mapOf("devices" to "$devices", "settings" to "$settings", "encrypted" to "${password != null}"),
-            mapError = { failure ->
-                when (failure) {
-                    is BackupTooLarge -> R.string.backup_export_too_large
-                    else -> R.string.backup_prepare_error
-                }
-            },
         ) {
             try {
                 StepTransition(BackupStep.Save(service.prepare(devices, settings, password), opId))
@@ -218,52 +247,38 @@ internal class BackupSession(
         }
     }
 
-    fun save(uri: String?) {
-        if (!scope.isActive) return
-        val pending = step as? BackupStep.Save
-        if (pending == null) {
-            if (discardedLaunchedSavePickers > 0) {
-                discardedLaunchedSavePickers--
-                if (uri != null) {
-                    record("export.write.late_result_discarded", opId = null)
-                    scope.launch(ioDispatcher) { service.deleteDocumentBestEffort(uri) }
-                }
+    fun save(uri: String?, pickerKey: String? = null) {
+        val owner = (step as? BackupStep.Save)?.pickerKey
+        val event = if (pickerKey == null || pickerKey == owner) Event.RESULT else Event.OTHER_RESULT
+        when (val command = transition(event, uri != null)) {
+            Command.DISCARD -> return discardPendingSave(step as BackupStep.Save, SAVE_CANCEL_REASON_PICKER)
+            Command.LATE -> {
+                checkNotNull(uri)
+                record("export.write.late_result_discarded", opId = null)
+                scope.launch(ioDispatcher) { service.deleteDocumentBestEffort(uri) }
                 return
             }
-            // The OS may have killed the process while CreateDocument was open and returned a
-            // fresh empty document URI to a new session. Clean it up and tell the user clearly.
-            if (uri != null) {
+            Command.INTERRUPTED, Command.UNOWNED -> {
+                // A keyed result after process death cannot establish exclusive ownership.
+                checkNotNull(uri)
                 val opId = diagnostics.nextOperationId()
                 notice = null
                 record("export.write.interrupted", opId = opId)
-                scope.launch(ioDispatcher) { service.deleteDocumentBestEffort(uri) }
-                error = BackupError(R.string.backup_export_interrupted, opId)
-            }
-            return
-        }
-        if (progress != null) return
-        if (uri == null) {
-            // Cancelling the destination picker discards only the prepared buffer, never the form.
-            discardPendingSave(
-                pending = pending,
-                reason = SAVE_CANCEL_REASON_PICKER,
-                pickerReturned = true,
-            )
-            return
-        }
-        runStep(
-            event = "export.write",
-            opId = pending.opId,
-            progressLabel = R.string.backup_writing,
-            workDispatcher = ioDispatcher,
-            mapError = { R.string.backup_write_error },
-            onFailure = {
-                if (step === pending) {
-                    pending.bytes.fill(0)
-                    savePickerLaunchedFor = null
-                    step = BackupStep.Start
+                if (command == Command.INTERRUPTED) {
+                    scope.launch(ioDispatcher) { service.deleteDocumentBestEffort(uri) }
                 }
-            },
+                error = BackupError(R.string.backup_export_interrupted, opId)
+                return
+            }
+            Command.WRITE -> Unit
+            else -> return
+        }
+        checkNotNull(uri)
+        val pending = step as BackupStep.Save
+        runStep(
+            operation = BackupOperation.WRITE,
+            opId = pending.opId,
+            workDispatcher = ioDispatcher,
         ) {
             try {
                 service.write(uri, pending.bytes)
@@ -282,18 +297,9 @@ internal class BackupSession(
         val opId = diagnostics.nextOperationId()
         unlockPassword = ""
         runStep(
-            event = "restore.read",
+            operation = BackupOperation.READ,
             opId = opId,
-            progressLabel = R.string.backup_reading,
             workDispatcher = ioDispatcher,
-            mapError = { failure ->
-                when (failure) {
-                    is UnsupportedBackup -> R.string.backup_version_error
-                    is BackupTooLarge -> R.string.backup_too_large
-                    is IOException, is SecurityException -> R.string.backup_read_error
-                    else -> R.string.backup_invalid
-                }
-            },
         ) {
             val next = when (val archive = service.read(uri)) {
                 is BackupArchive.Locked -> BackupStep.Unlock(archive, opId)
@@ -304,30 +310,13 @@ internal class BackupSession(
     }
 
     fun unlock() {
-        if (!scope.isActive || progress != null) return
+        if (transition(Event.START) != Command.ALLOW) return
         val locked = step as? BackupStep.Unlock ?: return
         val password = unlockPassword.toCharArray()
         runStep(
-            event = "restore.unlock",
+            operation = BackupOperation.UNLOCK,
             opId = locked.opId,
-            progressLabel = R.string.backup_reading,
             workDispatcher = cryptoDispatcher,
-            mapError = { failure ->
-                when (failure) {
-                    is UnlockFailed -> R.string.backup_unlock_error
-                    is BackupTooLarge -> R.string.backup_too_large
-                    else -> R.string.backup_invalid
-                }
-            },
-            onFailure = { failure ->
-                // Only UnlockFailed (wrong password or tampered ciphertext) can be retried by
-                // editing the password; post-GCM failures (InvalidBackup, BackupTooLarge, etc.)
-                // prove the archive itself is unusable, so return to Start and drop the password.
-                if (failure !is UnlockFailed && step === locked) {
-                    unlockPassword = ""
-                    step = BackupStep.Start
-                }
-            },
         ) {
             try {
                 StepTransition(BackupStep.Review(locked.archive.unlock(password), encrypted = true, locked.opId))
@@ -338,12 +327,11 @@ internal class BackupSession(
     }
 
     fun confirm(plan: RestorePlan) {
-        if (!scope.isActive || progress != null) return
+        if (transition(Event.START) != Command.ALLOW) return
         val opId = (step as? BackupStep.Review)?.opId ?: diagnostics.nextOperationId()
         runStep(
-            event = "restore.commit",
+            operation = BackupOperation.RESTORE,
             opId = opId,
-            progressLabel = R.string.backup_restoring,
             workDispatcher = ioDispatcher,
             fields = mapOf(
                 "added" to plan.added.toString(),
@@ -351,12 +339,6 @@ internal class BackupSession(
                 "skipped" to plan.skipped.toString(),
                 "settings" to (plan.settings != null).toString(),
             ),
-            mapError = { failure ->
-                when (failure) {
-                    is DevicesChanged -> R.string.backup_changed
-                    else -> R.string.backup_restore_error
-                }
-            },
         ) {
             val restoredNotice = when (val result = service.restore(plan)) {
                 RestoreResult.Applied -> BackupNotice.Restored(plan)
@@ -388,46 +370,38 @@ internal class BackupSession(
     }
 
     private fun runStep(
-        event: String,
+        operation: BackupOperation,
         opId: String,
-        progressLabel: Int,
         workDispatcher: CoroutineDispatcher,
         fields: Map<String, String> = emptyMap(),
-        mapError: (Exception) -> Int,
-        onFailure: (Exception) -> Unit = {},
         action: suspend () -> StepTransition,
     ) {
         // Outgoing route animations keep a retired session attached briefly; never mutate
         // state or emit an orphaned *.started diagnostic event onto a cancelled scope.
-        if (!scope.isActive || progress != null) return
-        progress = progressLabel
+        if (transition(Event.START) != Command.ALLOW) return
+        val event = operation.label
+        val owner = step
+        progress = operation.progress
         notice = null
         error = null
         record("$event.started", opId = opId, fields = fields)
         scope.launch {
             try {
-                val transition = withContext(workDispatcher) { action() }
-                val pendingSave = transition.step as? BackupStep.Save
-                if (pendingSave != null && !routeForeground) {
+                val completed = withContext(workDispatcher) { action() }
+                val pendingSave = completed.step as? BackupStep.Save
+                if (transition(Event.COMPLETED, pendingSave != null) == Command.DISCARD) {
                     record("$event.completed", opId = opId)
                     // Another route covered Backup while preparation was running; scrub the buffer
                     // immediately so returning never springs an unexpected system save picker.
-                    discardPendingSave(
-                        pending = pendingSave,
-                        reason = SAVE_CANCEL_REASON_ROUTE_COVERED,
-                        pickerReturned = false,
-                    )
+                    discardPendingSave(checkNotNull(pendingSave), SAVE_CANCEL_REASON_ROUTE_COVERED)
                     return@launch
                 }
-                if (step is BackupStep.Save && transition.step !== step) {
-                    savePickerLaunchedFor = null
-                }
-                step = transition.step
-                notice = transition.notice
-                if (transition.notice == BackupNotice.Exported) {
+                step = completed.step
+                notice = completed.notice
+                if (completed.notice == BackupNotice.Exported) {
                     exportPassword = ""
                     exportConfirmation = ""
-                } else if (transition.step is BackupStep.Review) {
+                } else if (completed.step is BackupStep.Review) {
                     unlockPassword = ""
                 }
                 record("$event.completed", opId = opId)
@@ -436,8 +410,20 @@ internal class BackupSession(
                 throw cancelled
             } catch (failure: Exception) {
                 record("$event.failed", opId = opId, failure = failure)
-                onFailure(failure)
-                error = BackupError(mapError(failure), opId)
+                val plan = RustUi.page(45, intArrayOf(
+                    operation.ordinal, failure.backupFailure().ordinal, (step === owner).bit(),
+                ))
+                when (plan[1]) {
+                    1 -> if (transition(Event.WRITE_FAILED, step === owner) == Command.DISCARD) {
+                        (owner as BackupStep.Save).bytes.fill(0)
+                        step = BackupStep.Start
+                    }
+                    2 -> {
+                        unlockPassword = ""
+                        step = BackupStep.Start
+                    }
+                }
+                error = BackupError(failureMessages[plan[0]], opId)
             } finally {
                 progress = null
             }
@@ -459,13 +445,13 @@ internal class BackupSession(
     }
 
     fun pickerFailed(failure: Throwable) {
-        if (!scope.isActive) return
+        val action = transition(Event.PICKER_FAILED)
+        if (action == Command.IGNORE) return
         val pendingSave = step as? BackupStep.Save
         val opId = pendingSave?.opId ?: diagnostics.nextOperationId()
         record("picker.failed", opId = opId, failure = failure)
-        if (pendingSave != null) {
-            pendingSave.bytes.fill(0)
-            savePickerLaunchedFor = null
+        if (action == Command.DISCARD) {
+            checkNotNull(pendingSave).bytes.fill(0)
             step = BackupStep.Start
         }
         notice = null
@@ -478,9 +464,8 @@ internal class BackupSession(
     }
 
     fun reset() {
-        if (!scope.isActive) return
+        if (transition(Event.RESET) == Command.IGNORE) return
         (step as? BackupStep.Save)?.bytes?.fill(0)
-        savePickerLaunchedFor = null
         unlockPassword = ""
         step = BackupStep.Start
         notice = null
@@ -490,29 +475,20 @@ internal class BackupSession(
     fun close() {
         scope.cancel()
         (step as? BackupStep.Save)?.bytes?.fill(0)
-        savePickerLaunchedFor = null
-        discardedLaunchedSavePickers = 0
+        val action = transition(Event.CLOSE, step !is BackupStep.Start)
         exportPassword = ""
         exportConfirmation = ""
         unlockPassword = ""
         // Drop retained archive data on leave without clearing a non-secret completion banner
         // mid-way through the outgoing route transition.
-        if (progress == null && step !is BackupStep.Start) {
+        if (action == Command.DISCARD) {
             step = BackupStep.Start
             error = null
         }
     }
 
-    private fun discardPendingSave(
-        pending: BackupStep.Save,
-        reason: String,
-        pickerReturned: Boolean,
-    ) {
-        if (!pickerReturned && savePickerLaunchedFor === pending) {
-            discardedLaunchedSavePickers++
-        }
+    private fun discardPendingSave(pending: BackupStep.Save, reason: String) {
         pending.bytes.fill(0)
-        savePickerLaunchedFor = null
         step = BackupStep.Start
         record("export.write.cancelled", opId = pending.opId, fields = mapOf("reason" to reason))
     }

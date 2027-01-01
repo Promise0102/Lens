@@ -1,82 +1,63 @@
 package com.doraemon.windsend.ui.sync
 
-import androidx.compose.foundation.background
+import androidx.compose.runtime.key
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.ui.viewinterop.AndroidView
+import com.doraemon.windsend.runtime.AppUiSettings
+import com.doraemon.windsend.ui.rust.NativeFeed
+import com.doraemon.windsend.ui.rust.bit
+import com.doraemon.windsend.ui.rust.RustBox
+import com.doraemon.windsend.ui.rust.RustColumn
+import com.doraemon.windsend.ui.rust.RustRow
+import com.doraemon.windsend.ui.rust.RustPanel
+import com.doraemon.windsend.ui.rust.UiAction
+import com.doraemon.windsend.ui.rust.CanvasTool
+import com.doraemon.windsend.ui.rust.Chrome
+import com.doraemon.windsend.ui.rust.rustChrome
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import com.doraemon.windsend.ui.rust.RustIcon
+import com.doraemon.windsend.ui.rust.RustIconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
+import com.doraemon.windsend.ui.rust.RustScaffold
+import com.doraemon.windsend.ui.rust.RustText
+import com.doraemon.windsend.ui.rust.RustTopBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalResources
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.doraemon.windsend.R
-import com.doraemon.windsend.platform.ProvideAppClipboard
 import com.doraemon.windsend.sync.ClipboardSyncController
 import com.doraemon.windsend.sync.ClipboardSyncTimelineItem
 import com.doraemon.windsend.sync.ClipboardSyncUiPhase
-import com.doraemon.windsend.sync.ClipboardSyncUiState
 import com.doraemon.windsend.sync.ManualTextSendOutcome
 import com.doraemon.windsend.ui.feedback.ActionFeedback
 import com.doraemon.windsend.ui.history.InlineModalFeedback
@@ -94,6 +75,8 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun ClipboardSyncScreen(
     controller: ClipboardSyncController?,
+    settings: AppUiSettings,
+    isCurrentRoute: Boolean,
     onBack: () -> Unit,
     onOpenDiagnostics: (query: String) -> Unit,
     onPostFeedback: (ActionFeedback) -> Unit,
@@ -107,13 +90,31 @@ internal fun ClipboardSyncScreen(
     val resources = LocalResources.current
     val layoutDirection = LocalLayoutDirection.current
     val scope = rememberCoroutineScope()
-    val listState = rememberLazyListState()
+    val viewport = rememberSaveable(state.deviceId, saver = syncPosition) { SyncViewport() }
 
     var draftText by rememberSaveable(state.deviceId) { mutableStateOf("") }
-    var isSendingManualText by remember(state.deviceId) { mutableStateOf(false) }
-    var previewImageItem by remember { mutableStateOf<ClipboardSyncTimelineItem.EventItem?>(null) }
+    var revision by remember(state.deviceId) { mutableLongStateOf(0L) }
+    var isSendingManualText by remember(controller, state.sessionId) { mutableStateOf(false) }
+    val active by rememberUpdatedState(if (isCurrentRoute) controller else null)
+    var preview by remember(controller) { mutableStateOf<SyncTarget?>(null) }
     var modalFeedbackSeq by remember { mutableLongStateOf(0L) }
     var modalFeedback by remember { mutableStateOf<InlineModalFeedback?>(null) }
+
+    val diagnostic = state.lastDiagnosticOpId ?: state.sessionId
+    // Resolve all slots against one immutable snapshot. Long-lived actions
+    // are checked again against the controller at the point of use.
+    val items = state.timeline
+    val metadata = remember(items, state.sessionId) { timelineMetadata(items, state.sessionId) }
+    val scene = remember(metadata, state.phase, state.pendingOutboundCount, state.outboundAckUpTo, diagnostic.isNotBlank()) {
+        TimelineScene(state, diagnostic.isNotBlank(), metadata)
+    }
+
+    LaunchedEffect(preview, items, state.sessionId, isCurrentRoute) {
+        if (preview?.available(state, isCurrentRoute) == false) {
+            preview = null
+            modalFeedback = null
+        }
+    }
 
     fun showModalFeedback(message: String, isError: Boolean = false) {
         modalFeedbackSeq += 1L
@@ -124,19 +125,45 @@ internal fun ClipboardSyncScreen(
         )
     }
 
+    fun transfer(item: ClipboardSyncTimelineItem.EventItem, save: Boolean, sheet: SyncTarget? = null) {
+        val target = sheet ?: SyncTarget(state, item)
+        scope.launch {
+            if (!target.available(controller.uiState.value, isCurrentRoute)) return@launch
+            val (message, failed) = if (save) {
+                val saved = controller.saveImageItem(item)
+                if (saved == null) resources.getString(R.string.sync_image_save_failed) to true
+                else resources.getString(R.string.sync_image_saved, saved.displayName) to false
+            } else {
+                val ok = controller.copyTimelineItem(item)
+                resources.getString(when {
+                    item.isImage && ok -> R.string.history_copied_image
+                    item.isImage -> R.string.history_copy_image_failed
+                    ok -> R.string.history_copied_text
+                    else -> R.string.sync_clipboard_write_failed
+                }) to !ok
+            }
+            if (sheet == null) onPostFeedback(ActionFeedback(id = 0L, message = message, isError = failed))
+            else if (preview === sheet) showModalFeedback(message, failed)
+        }
+    }
+
     val statusDotColor = resolveStatusDotColor(state.phase)
     val phaseLabel = ClipboardSyncFormatting.formatPhaseLabel(resources, state.phase, state.transportMode)
 
     fun submitManualText() {
         val rawDraft = draftText
         val text = rawDraft.trim()
-        if (text.isEmpty() || !state.isRunning || isSendingManualText) return
+        if (text.isEmpty() || !state.isRunning || isSendingManualText || active !== controller) return
+        val request = DraftRequest(state, revision)
         isSendingManualText = true
         scope.launch {
             try {
-                when (val outcome = controller.sendManualText(text)) {
+                if (!request.current(controller.uiState.value, active === controller)) return@launch
+                val outcome = controller.sendManualText(text)
+                if (!request.current(controller.uiState.value, active === controller)) return@launch
+                when (outcome) {
                     is ManualTextSendOutcome.Sent -> {
-                        if (draftText == rawDraft) {
+                        if (request.canClear(controller.uiState.value, active === controller, revision)) {
                             draftText = ""
                         }
                         if (!outcome.mirroredToLocalClipboard) {
@@ -179,44 +206,42 @@ internal fun ClipboardSyncScreen(
     }
 
     fun triggerCurrentClipboardPush() {
+        val request = DraftRequest(state, revision)
         scope.launch {
+            if (!request.current(controller.uiState.value, active === controller)) return@launch
             val outcome = controller.sendCurrentClipboard()
+            if (!request.current(controller.uiState.value, active === controller)) return@launch
             val (msg, isError) = ClipboardSyncFormatting.formatManualPushFeedback(resources, outcome)
             onPostFeedback(ActionFeedback(id = 0L, message = msg, isError = isError))
         }
     }
 
-    Scaffold(
+    RustScaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
-            TopAppBar(
+            RustTopBar(
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                            contentDescription = stringResource(R.string.common_back),
-                        )
-                    }
+                    CanvasTool("back", stringResource(R.string.common_back), onClick = onBack)
                 },
                 title = {
-                    Column {
-                        Text(
+                    RustColumn {
+                        RustText(
                             text = stringResource(R.string.sync_title),
                             style = MaterialTheme.typography.titleMedium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        Row(
+                        RustRow(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Box(
+                            RustBox(
                                 modifier = Modifier
                                     .size(8.dp)
                                     .clip(CircleShape)
-                                    .background(statusDotColor),
+                                    .rustChrome(Chrome.Page, fill = statusDotColor),
                             )
-                            Text(
+                            RustText(
                                 text = "${state.deviceName} · $phaseLabel",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = statusDotColor,
@@ -227,27 +252,27 @@ internal fun ClipboardSyncScreen(
                     }
                 },
                 actions = {
-                    IconButton(
+                    RustIconButton(
                         onClick = {
                             val query = state.sessionId.ifBlank { state.lastDiagnosticOpId.orEmpty() }
                             onOpenDiagnostics(query)
                         },
                     ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_bug_report),
+                        RustIcon(
+                            glyph = "bug_report",
                             contentDescription = stringResource(R.string.feedback_action_diagnostics),
                         )
                     }
-                    Switch(
-                        checked = state.isRunning,
-                        onCheckedChange = controller::toggleRunning,
-                        modifier = Modifier.padding(end = 12.dp),
-                    )
+                    RustPanel("switch", modifier = Modifier.padding(end = 12.dp).size(56.dp, 48.dp),
+                        open = state.isRunning,
+                        actions = listOf(UiAction("main", stringResource(R.string.sync_title)) {
+                            controller.toggleRunning(!state.isRunning)
+                        }))
                 },
             )
         },
     ) { innerPadding ->
-        Column(
+        RustColumn(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding.withoutBottom(layoutDirection))
@@ -255,307 +280,68 @@ internal fun ClipboardSyncScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             LumaLinkToggle(controller, state.deviceId, state.isRunning)
-            Box(
+            RustBox(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surfaceContainerLowest),
+                    .rustChrome(Chrome.Page, fill = MaterialTheme.colorScheme.surfaceContainerLowest),
                 contentAlignment = Alignment.TopCenter,
             ) {
-                val eventCount = remember(state.timeline) {
-                    state.timeline.count { it is ClipboardSyncTimelineItem.EventItem }
-                }
-                if (eventCount == 0 && state.timeline.size <= 2) {
-                    EmptySyncTimeline(
-                        state = state,
-                        onReconnect = controller::reconnectNow,
-                        onSendCurrentClipboard = ::triggerCurrentClipboardPush,
-                        onOpenDiagnostics = onOpenDiagnostics,
-                        modifier = Modifier.centeredMaxContentWidth().fillMaxSize(),
+                val palette = MaterialTheme.colorScheme
+                key(controller, resources, palette.surface, palette.primary, palette.onSurface) {
+                    AndroidView(
+                        modifier = Modifier.centeredMaxContentWidth(scene.width).fillMaxSize(),
+                        factory = { SyncList(NativeFeed(it, resources, palette), scope, viewport) },
+                        update = { list ->
+                            list.bind(state, scene, settings, isCurrentRoute, SyncActions(
+                                current = { controller.uiState.value },
+                                diagnostic = onOpenDiagnostics,
+                                reconnect = controller::reconnectNow,
+                                send = ::triggerCurrentClipboardPush,
+                                preview = { preview = it },
+                                copy = { transfer(it, save = false) },
+                                save = { transfer(it, save = true) },
+                                delete = { controller.removeTimelineItem(it.id) },
+                            ))
+                        },
                     )
-                } else {
-                    // Anchor the newest receipt at the bottom even when a thumbnail finishes loading
-                    // or the IME changes height. Leave someone reading older entries in place.
-                    LaunchedEffect(state.timeline.last().id) {
-                        if (listState.firstVisibleItemIndex <= FOLLOW_LATEST_THRESHOLD) {
-                            listState.animateScrollToItem(0)
-                        }
-                    }
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier.centeredMaxContentWidth().fillMaxSize(),
-                        contentPadding = PaddingValues(top = 8.dp, bottom = 12.dp),
-                        reverseLayout = true,
-                        verticalArrangement = Arrangement.Top,
-                    ) {
-                        items(items = state.timeline.asReversed(), key = { it.id }) { item ->
-                            when (item) {
-                                is ClipboardSyncTimelineItem.EventItem -> ClipboardSyncEventBubble(
-                                    item = item,
-                                    receipt = state.catchUpReceipt(item),
-                                    onCopy = {
-                                        scope.launch {
-                                            val ok = controller.copyTimelineItem(item)
-                                            val messageRes = when {
-                                                item.isImage && ok -> R.string.history_copied_image
-                                                item.isImage -> R.string.history_copy_image_failed
-                                                ok -> R.string.history_copied_text
-                                                else -> R.string.sync_clipboard_write_failed
-                                            }
-                                            onPostFeedback(
-                                                ActionFeedback(
-                                                    id = 0L,
-                                                    message = resources.getString(messageRes),
-                                                    isError = !ok,
-                                                ),
-                                            )
-                                        }
-                                    },
-                                    onSaveImage = {
-                                        scope.launch {
-                                            val saved = controller.saveImageItem(item)
-                                            onPostFeedback(
-                                                ActionFeedback(
-                                                    id = 0L,
-                                                    message = if (saved != null) {
-                                                        resources.getString(R.string.sync_image_saved, saved.displayName)
-                                                    } else {
-                                                        resources.getString(R.string.sync_image_save_failed)
-                                                    },
-                                                    isError = saved == null,
-                                                ),
-                                            )
-                                        }
-                                    },
-                                    onPreviewImage = { previewImageItem = item },
-                                    onDelete = { controller.removeTimelineItem(item.id) },
-                                )
-
-                                is ClipboardSyncTimelineItem.StatusItem -> ClipboardSyncStatusPill(
-                                    item = item,
-                                    deviceName = state.deviceName,
-                                    onOpenDiagnostics = onOpenDiagnostics,
-                                )
-                            }
-                        }
-                        item(key = "session_header") {
-                            SessionStatusBanner(
-                                state = state,
-                                onReconnect = controller::reconnectNow,
-                                onOpenDiagnostics = onOpenDiagnostics,
-                            )
-                        }
-                    }
                 }
             }
 
-            SyncComposerBar(
-                draftText = draftText,
-                isRunning = state.isRunning,
-                onDraftChanged = { draftText = it },
-                onSendCurrentClipboard = ::triggerCurrentClipboardPush,
-                onSendManualText = ::submitManualText,
-            )
+            key(state.deviceId) {
+                SyncComposerBar(
+                    draftText = draftText,
+                    sending = isSendingManualText,
+                    isRunning = isCurrentRoute && state.isRunning,
+                    onDraftChanged = { revision++; draftText = it },
+                    onSendCurrentClipboard = ::triggerCurrentClipboardPush,
+                    onSendManualText = ::submitManualText,
+                )
+            }
         }
     }
 
-    previewImageItem?.let { currentImage ->
+    preview?.takeIf { it.available(state, isCurrentRoute) }?.let { target ->
         ClipboardSyncImagePreviewDialog(
-            item = currentImage,
+            item = target.item,
             inlineFeedback = modalFeedback,
             onDismissInlineFeedback = { modalFeedback = null },
-            onCopyImage = {
-                scope.launch {
-                    val ok = controller.copyTimelineItem(currentImage)
-                    showModalFeedback(
-                        message = resources.getString(
-                            if (ok) R.string.history_copied_image else R.string.history_copy_image_failed,
-                        ),
-                        isError = !ok,
-                    )
-                }
-            },
-            onSaveImage = {
-                scope.launch {
-                    val saved = controller.saveImageItem(currentImage)
-                    showModalFeedback(
-                        message = if (saved != null) {
-                            resources.getString(R.string.sync_image_saved, saved.displayName)
-                        } else {
-                            resources.getString(R.string.sync_image_save_failed)
-                        },
-                        isError = saved == null,
-                    )
-                }
-            },
+            onCopyImage = { if (preview === target) transfer(target.item, false, target) },
+            onSaveImage = { if (preview === target) transfer(target.item, true, target) },
             onDismiss = {
-                previewImageItem = null
-                modalFeedback = null
+                if (preview === target) {
+                    preview = null
+                    modalFeedback = null
+                }
             },
         )
     }
 }
 
-@Composable
-private fun SessionStatusBanner(
-    state: ClipboardSyncUiState,
-    onReconnect: () -> Unit,
-    onOpenDiagnostics: (String) -> Unit,
-) {
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 6.dp),
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Info,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                )
-                Text(
-                    text = stringResource(
-                        if (state.isPausedByUser) R.string.sync_notice_paused else R.string.sync_mode_foreground_title,
-                    ),
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                    modifier = Modifier.weight(1f),
-                )
-                if (state.outboundAckUpTo > 0L) {
-                    Text(
-                        text = stringResource(R.string.sync_ack_badge, state.outboundAckUpTo),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f),
-                    )
-                }
-                if (state.pendingOutboundCount > 0) {
-                    Text(
-                        text = pluralStringResource(
-                            R.plurals.sync_pending_badge,
-                            state.pendingOutboundCount,
-                            state.pendingOutboundCount,
-                        ),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                }
-            }
-            Text(
-                text = stringResource(
-                    if (state.isPausedByUser) R.string.sync_paused_body else R.string.sync_mode_foreground_body,
-                ),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f),
-            )
-            if (state.canReconnectNow) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    val diagQuery = state.lastDiagnosticOpId ?: state.sessionId
-                    if (diagQuery.isNotBlank()) {
-                        TextButton(onClick = { onOpenDiagnostics(diagQuery) }) {
-                            Text(stringResource(R.string.feedback_action_diagnostics))
-                        }
-                    }
-                    TextButton(onClick = onReconnect) {
-                        Icon(
-                            imageVector = Icons.Outlined.Refresh,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(stringResource(R.string.sync_action_reconnect))
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun EmptySyncTimeline(
-    state: ClipboardSyncUiState,
-    onReconnect: () -> Unit,
-    onSendCurrentClipboard: () -> Unit,
-    onOpenDiagnostics: (String) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Column(
-        modifier = modifier
-            .verticalScroll(rememberScrollState())
-            .padding(bottom = 24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        SessionStatusBanner(
-            state = state,
-            onReconnect = onReconnect,
-            onOpenDiagnostics = onOpenDiagnostics,
-        )
-        if (state.isPausedByUser) return@Column
-        state.timeline.filterIsInstance<ClipboardSyncTimelineItem.StatusItem>().takeLast(2).forEach { status ->
-            ClipboardSyncStatusPill(
-                item = status,
-                deviceName = state.deviceName,
-                onOpenDiagnostics = onOpenDiagnostics,
-            )
-        }
-        Spacer(modifier = Modifier.height(36.dp))
-        Box(
-            modifier = Modifier
-                .size(72.dp)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                painter = painterResource(R.drawable.ic_sync_alt),
-                contentDescription = null,
-                modifier = Modifier.size(36.dp),
-                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-            )
-        }
-        Spacer(modifier = Modifier.height(16.dp))
-        Text(
-            text = stringResource(R.string.sync_empty_title),
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold,
-        )
-        Spacer(modifier = Modifier.height(6.dp))
-        Text(
-            text = stringResource(R.string.sync_empty_body),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.padding(horizontal = 32.dp),
-        )
-        Spacer(modifier = Modifier.height(18.dp))
-        FilledTonalButton(
-            onClick = onSendCurrentClipboard,
-            enabled = state.isRunning,
-        ) {
-            Icon(
-                painter = painterResource(R.drawable.ic_content_paste),
-                contentDescription = null,
-                modifier = Modifier.size(18.dp),
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(stringResource(R.string.sync_action_send_current_clipboard))
-        }
-    }
-}
+private val syncPosition = listSaver<SyncViewport, Int>(
+    save = { listOf(it.first, it.top, it.distance, it.idle.bit()) },
+    restore = { SyncViewport(it[0], it[1], it[2], it[3] != 0) },
+)
 
 @Composable
 internal fun SyncComposerBar(
@@ -564,135 +350,48 @@ internal fun SyncComposerBar(
     onDraftChanged: (String) -> Unit,
     onSendCurrentClipboard: () -> Unit,
     onSendManualText: () -> Unit,
-) = ProvideAppClipboard {
-    val focusManager = LocalFocusManager.current
-    var draftFocused by remember { mutableStateOf(false) }
-    // A return from another app is a clipboard catch-up. End editing before Android restores the IME.
-    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
-        if (draftFocused) focusManager.clearFocus()
-    }
-
-    // The foreground watcher is live while editing. Only a send action should publish draft text.
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 2.dp,
-        shadowElevation = 4.dp,
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding(),
-            contentAlignment = Alignment.Center,
-        ) {
-            Row(
-                modifier = Modifier
-                    .centeredMaxContentWidth()
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                IconButton(
-                    onClick = onSendCurrentClipboard,
-                    enabled = isRunning,
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_content_paste),
-                        contentDescription = stringResource(R.string.sync_action_send_current_clipboard),
-                        tint = if (isRunning) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
-                        },
-                    )
-                }
-
-                OutlinedTextField(
-                    value = draftText,
-                    onValueChange = onDraftChanged,
-                    enabled = isRunning,
-                    modifier = Modifier
-                        .weight(1f)
-                        .onFocusChanged { draftFocused = it.isFocused },
-                    placeholder = {
-                        Text(
-                            text = stringResource(R.string.sync_input_placeholder),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    },
-                    minLines = 1,
-                    maxLines = 4,
-                    shape = RoundedCornerShape(24.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = Color.Transparent,
-                        unfocusedBorderColor = Color.Transparent,
-                        disabledBorderColor = Color.Transparent,
-                        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.6f),
-                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.6f),
-                        disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.35f),
-                    ),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(onSend = { onSendManualText() }),
-                )
-
-                val canSend = isRunning && draftText.isNotBlank()
-                Surface(
-                    shape = CircleShape,
-                    color = if (canSend) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainerHighest
-                    },
-                    modifier = Modifier.padding(bottom = 2.dp),
-                ) {
-                    IconButton(
-                        onClick = onSendManualText,
-                        enabled = canSend,
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_send),
-                            contentDescription = stringResource(R.string.common_send),
-                            tint = if (canSend) {
-                                MaterialTheme.colorScheme.onPrimary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                }
-            }
-        }
+    sending: Boolean = false,
+) {
+    val resources = LocalResources.current
+    val palette = MaterialTheme.colorScheme
+    val selection = rememberSaveable { intArrayOf(-1, -1) }
+    val native = remember { arrayOfNulls<SyncComposer>(1) }
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { native[0]?.blur() }
+    key(resources, palette.surface, palette.primary, palette.onSurface) {
+        AndroidView(
+            modifier = Modifier.navigationBarsPadding().centeredMaxContentWidth(),
+            factory = { SyncComposer(NativeFeed(it, resources, palette), selection).also { bar -> native[0] = bar } },
+            onRelease = {
+                if (native[0] === it) native[0] = null
+                it.release()
+            },
+            update = {
+                it.bind(draftText, isRunning, sending, onDraftChanged, onSendCurrentClipboard, onSendManualText)
+            },
+        )
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun MissingSyncDeviceScaffold(onBack: () -> Unit) {
-    Scaffold(
+    RustScaffold(
         topBar = {
-            TopAppBar(
+            RustTopBar(
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                            contentDescription = stringResource(R.string.common_back),
-                        )
-                    }
+                    CanvasTool("back", stringResource(R.string.common_back), onClick = onBack)
                 },
-                title = { Text(stringResource(R.string.sync_title)) },
+                title = { RustText(stringResource(R.string.sync_title)) },
             )
         },
     ) { innerPadding ->
-        Box(
+        RustBox(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
             contentAlignment = Alignment.Center,
         ) {
-            Text(
+            RustText(
                 text = stringResource(R.string.device_settings_missing),
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -717,8 +416,6 @@ private fun resolveStatusDotColor(phase: ClipboardSyncUiPhase): Color {
         -> MaterialTheme.colorScheme.error
     }
 }
-
-private const val FOLLOW_LATEST_THRESHOLD = 1
 
 private val STATUS_ACTIVE_GREEN_LIGHT = Color(0xFF2E7D32)
 private val STATUS_ACTIVE_GREEN_DARK = Color(0xFF66BB6A)

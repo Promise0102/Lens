@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.doraemon.windsend.data.DeviceStoreState
+import com.doraemon.windsend.ui.rust.RustUi
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticOperationContext
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
@@ -34,6 +35,13 @@ import org.junit.Test
 import java.io.IOException
 
 class ShareSessionTest {
+    @Test
+    fun dragAndFlingThresholdsIncludeTheExactBoundary() {
+        assertFalse(shouldDismissSheetDrag(95f, 559f, 96f, 560f))
+        assertTrue(shouldDismissSheetDrag(96f, 0f, 96f, 560f))
+        assertTrue(shouldDismissSheetDrag(0f, 560f, 96f, 560f))
+    }
+
     private val a = DeviceProfile("a", "Office", "127.0.0.1", secretKeyHex = "11".repeat(32), trustedCertificatePem = "test")
     private val b = a.copy(id = "b", name = "Office")
     private val text = SharedPayload.TextOnly("test message")
@@ -50,6 +58,65 @@ class ShareSessionTest {
     ) = ShareSession(this, devices, start, payload, transport, diagnostics, retryDeviceLoad)
 
     private fun ShareSession.saved() = ShareCheckpoint.restore(checkpoint().encode()) { error("Invalid checkpoint") }
+
+    @Test
+    fun displayChangesKeepTheSameUploadAndDoNotConsumeTheGrantOrReplayTheCaption() = runBlocking {
+        val share = session(ShareTarget.Direct(b.id), files)
+        yield()
+        val display = ShareWindow(share.state)
+        val upload = share.state.value as ShareSheetState.Sending
+        val original = (upload.phase as ShareSendPhase.Uploading).handle
+        repeat(12) {
+            val old = display.generation.value
+            assertTrue(display.accepts(old, upload))
+            display.configurationChanged()
+            assertFalse(display.accepts(old, upload))
+            assertSame(upload, share.state.value)
+            assertEquals(0, transport.cancelCount)
+        }
+        assertEquals(listOf(b.id), transport.uploaded)
+        assertFalse(share.handoff { _, handle, payload ->
+            assertSame(original, handle)
+            assertSame(files, payload)
+            false
+        })
+        display.configurationChanged()
+        assertTrue(display.accepts(display.generation.value, upload))
+        transport.outcome.complete(success(b))
+        share.state.first { it is ShareSessionState.Completed }
+        val terminal = display.generation.value
+        display.configurationChanged()
+        assertSame(terminal, display.generation.value)
+        assertFalse(display.accepts(terminal, upload))
+        assertEquals(listOf(b.id), transport.uploaded)
+        assertEquals(listOf(b.id to "caption"), transport.sent)
+        assertEquals(0, transport.cancelCount)
+    }
+
+    @Test
+    fun staleWindowActionsCannotSelectADeviceOrDismissTheReplacement() = runBlocking {
+        val share = session(payload = files)
+        val display = ShareWindow(share.state)
+        val first = display.generation.value
+        val chooser = share.state.value
+        display.configurationChanged()
+        val current = display.generation.value
+        if (display.accepts(first, chooser)) share.select(a)
+        if (display.accepts(current, chooser)) share.select(b)
+        yield()
+        assertEquals(listOf(b.id), transport.uploaded)
+        assertFalse(display.accepts(current, chooser))
+        val running = share.state.value
+        display.configurationChanged()
+        if (display.accepts(current, running)) share.close(ShareCloseReason.DISMISS)
+        assertEquals(0, transport.cancelCount)
+        assertTrue(share.close(ShareCloseReason.DISMISS))
+        val closed = display.generation.value
+        display.configurationChanged()
+        assertSame(closed, display.generation.value)
+        assertFalse(display.accepts(closed, running))
+        assertEquals(1, transport.cancelCount)
+    }
 
     @Test
     fun failedReadEndsLoadingAndRetryPreservesTheExplicitTarget() = runBlocking {
@@ -505,4 +572,13 @@ class ShareSessionTest {
             return TransferHandle(TransferId("upload-id"), { cancelCount++ }, outcome)
         }
     }
+}
+
+internal fun shouldDismissSheetDrag(
+    offsetPx: Float,
+    velocityPxPerSec: Float,
+    dismissDistancePx: Float,
+    dismissVelocityPxPerSec: Float,
+): Boolean {
+    return RustUi.dismiss(offsetPx, velocityPxPerSec, dismissDistancePx, dismissVelocityPxPerSec)
 }

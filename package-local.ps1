@@ -1,8 +1,8 @@
-param([string]$ExistingLume='D:\Lume',[string]$OutputRoot=$PSScriptRoot)
+param([string]$ExistingLume='D:\Lume',[string]$OutputRoot=$PSScriptRoot,[string]$BuildDir)
 $ErrorActionPreference='Stop'
 $base=$PSScriptRoot
 $source=Join-Path $base 'Lumedesktop-1.1.7'
-$compiled=Join-Path $source 'build-artifacts\native-rebuild\release'
+$compiled=if($BuildDir){(Resolve-Path -LiteralPath $BuildDir).Path}else{Join-Path $source 'build-artifacts\native-rebuild\release'}
 $dest=Join-Path $OutputRoot 'Lens'
 $client=Join-Path $base 'MiFi-client'
 if((Test-Path -LiteralPath "$dest\Plugins") -or (Test-Path -LiteralPath "$dest\licenses\LICENSE-LyricsIslandBNCM.txt") -or
@@ -12,13 +12,33 @@ if((Test-Path -LiteralPath "$dest\Plugins") -or (Test-Path -LiteralPath "$dest\l
 foreach ($leaf in 'ui','ui-recovery') {
     if (Test-Path -LiteralPath (Join-Path $dest $leaf)) { throw 'Use a clean staging directory without previous UI assets.' }
 }
-New-Item -ItemType Directory -Force -Path $dest,"$dest\WiFi","$dest\licenses" | Out-Null
-foreach ($leaf in @('Lens.exe','LumeIconHost.exe','LumeGlass.dll','LumeGlass.NOTICE',
+if (Get-ChildItem -LiteralPath "$dest\Brim" -Filter 'Lens.Brim.*' -Force -ErrorAction SilentlyContinue) {
+    throw 'Retired managed Brim files found. Use a clean staging directory.'
+}
+# Reject incomplete or mismatched builds before populating the staging tree.
+$desktopFiles=@('Lens.exe','LumeIconHost.exe','LumeGlass.dll','LumeGlass.NOTICE',
   'LumeMinimizeHost32.exe','LumeMinimizeHook32.dll','LumeMinimizeHost64.exe','LumeMinimizeHook64.dll',
-  'LumeMinimize.NOTICE.md','LumeMinimize.SOURCES.md','WebView2Loader.dll','WebView2-LICENSE.txt','WebView2-NOTICE.txt')) {
+  'LumeMinimize.NOTICE.md','LumeMinimize.SOURCES.md','WebView2Loader.dll','WebView2-LICENSE.txt','WebView2-NOTICE.txt')
+$brimFile='Brim\lens_brim.dll'
+$wifiFiles=@('WiFi.exe','LICENSE.txt','OpenSource.txt','WebView2-LICENSE.txt','WebView2-NOTICE.txt')
+$drop=Join-Path $base 'LumaDrop\dist\LumaDrop.exe'
+$apk=Join-Path $base 'WindSend-Android\dist\LumaLink-1.8.1-Android.apk'
+$inputs=@($desktopFiles + $brimFile | ForEach-Object { Join-Path $compiled $_ })
+$inputs+=@($wifiFiles | ForEach-Object { Join-Path "$client\dist" $_ })
+foreach($file in $inputs + @($drop,$apk)){
+    if(!(Test-Path -LiteralPath $file -PathType Leaf) -or !(Get-Item -LiteralPath $file).Length){
+        throw "Missing or empty release input: $file"
+    }
+}
+$compiledPin=Get-Content -LiteralPath "$source\native-rebuild\apps\shell\drop_hash.h" -Raw
+if($compiledPin -notmatch (Get-FileHash -LiteralPath $drop).Hash){throw 'File transfer component has not been pinned'}
+New-Item -ItemType Directory -Force -Path $dest,"$dest\WiFi","$dest\licenses","$dest\Brim" | Out-Null
+foreach ($leaf in $desktopFiles) {
     Copy-Item -LiteralPath (Join-Path $compiled $leaf) -Destination $dest -Force
 }
-foreach ($leaf in 'ui','ui-recovery','taskbar-runtime','Brim') {
+# Incremental build trees can still contain retired managed Brim assemblies.
+Copy-Item -LiteralPath (Join-Path $compiled $brimFile) -Destination "$dest\Brim" -Force
+foreach ($leaf in 'ui','ui-recovery','taskbar-runtime') {
     $name=if($leaf -eq 'ui-recovery'){'ui'}else{$leaf}
     $target=Join-Path $dest $leaf
     New-Item -ItemType Directory -Path $target -Force | Out-Null
@@ -37,24 +57,20 @@ foreach ($leaf in 'WidgetUI-LICENSE.txt','WidgetUI-SOURCES.md') {
     $file=Join-Path $ExistingLume $leaf
     if(Test-Path -LiteralPath $file) {Copy-Item -LiteralPath $file -Destination $dest -Force}
 }
-foreach ($leaf in 'WiFi.exe','LICENSE.txt','OpenSource.txt','WebView2-LICENSE.txt','WebView2-NOTICE.txt') {
+foreach ($leaf in $wifiFiles) {
     Copy-Item -LiteralPath "$client\dist\$leaf" -Destination "$dest\WiFi" -Force
 }
 Copy-Item -LiteralPath "$client\README.md" -Destination "$dest\WiFi" -Force
 $link=Join-Path $dest 'Link'
 $upstream=Join-Path $base 'third-party\WindSend-1.8.1'
-$drop=Join-Path $base 'LumaDrop\dist\LumaDrop.exe'
-$apk=Join-Path $base 'WindSend-Android\dist\LumaLink-1.8.1-Android.apk'
 if((Get-FileHash -LiteralPath "$upstream\WindSend-S-Rust.exe").Hash -ne '264032B4F245808FFD9AF9197CA31C86B179C5BCD8C80A3DC589559745F42BB4'){throw 'Unexpected WindSend client'}
 if((Get-FileHash -LiteralPath "$upstream\icon-192.png").Hash -ne '270072B2E2D1F1949D6AE50763F277D90395A7DC3F48F7964266A76F99B73E9F'){throw 'Unexpected WindSend icon'}
-$compiledPin=Get-Content -LiteralPath "$source\native-rebuild\apps\shell\drop_hash.h" -Raw
-if($compiledPin -notmatch (Get-FileHash -LiteralPath $drop).Hash){throw 'File transfer component has not been pinned'}
 New-Item -ItemType Directory -Path "$link\Android" -Force |Out-Null
 Copy-Item -LiteralPath "$upstream\WindSend-S-Rust.exe","$upstream\icon-192.png",$drop -Destination $link -Force
 Copy-Item -LiteralPath $apk -Destination "$link\Android" -Force
 Copy-Item -LiteralPath "$upstream\LICENSE.txt" -Destination "$dest\licenses\WindSend-MIT.txt" -Force
 Copy-Item -LiteralPath "$upstream\SOURCES.md" -Destination "$dest\licenses\WindSend-SOURCES.md" -Force
-Copy-Item -LiteralPath "$base\LumaDrop\Go-LICENSE.txt" -Destination "$dest\licenses\Go-LICENSE.txt" -Force
+& "$base\rust\Collect-Licenses.ps1" -Package 'lens-shell','lens-icon-host','lumadrop','lens-installer','lumalink-android','lens-brim','lens-mifi' -OutputFile "$dest\licenses\Lens-Rust-LICENSES.txt"
 foreach($unsafe in 'config.yaml','tls','logs','phones.json'){
     if(Test-Path -LiteralPath "$link\$unsafe"){throw 'Use a clean output directory without pairing or session data.'}
 }

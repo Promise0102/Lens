@@ -27,18 +27,20 @@ inline std::size_t next = 0;
 inline std::wstring logPath;  // empty: no log
 inline void SetLogPath(std::wstring path) { logPath = std::move(path); }
 inline bool HasLogPath() { return !logPath.empty(); }
-// Dispatches one message, remembering it when it took more than 6 ms.
-inline void Run(const MSG& message) {
-    const double start = Now();
-    DispatchMessageW(&message);
-    const double ms = Now() - start;
-    if (ms <= 6) return;
+// The Rust message loop and isolated native probes share the same trace.
+inline void Record(const MSG& message, double start, double ms) noexcept {
     auto& slot = recent[next++ % recent.size()];
     slot = {};
     slot.at = start;
     slot.ms = ms;
     slot.message = message.message;
     if (message.hwnd) GetClassNameW(message.hwnd, slot.windowClass, static_cast<int>(std::size(slot.windowClass)));
+}
+inline void Run(const MSG& message) {
+    const double start = Now();
+    DispatchMessageW(&message);
+    const double ms = Now() - start;
+    if (ms > 6) Record(message, start, ms);
 }
 // Appends one line: what the animation was, its dropped-frame gaps (offset
 // and length in ms from `start`) and the slow dispatches since `start`.

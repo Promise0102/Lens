@@ -31,7 +31,7 @@ struct AlmanacSession::Impl {
         },lume::platform::windows::glass_scope::Almanac),L"新建黄历")){}
     ~Impl(){Shutdown();}
     std::wstring State(bool applied=false,bool saved=false)const {
-        return widget_session::StateJson({"almanac",prefs.enabled,Running(),prefs.locked,prefs.transparent?"none":prefs.acrylic?"acrylic":prefs.frosted?"frosted-glass":"liquid-glass",window.MaterialState(),loaded.state,error,prefs.width,prefs.height,applied,saved});
+        return widget_session::StateJson({"almanac",prefs.enabled,Running(),prefs.locked,widget_session::Material(prefs),window.MaterialState(),loaded.state,error,prefs.width,prefs.height,applied,saved});
     }
     bool Running()const{return window.Handle()!=nullptr&&timer;}
     // Re-evaluate local civil time at least hourly, including DST changes. No
@@ -40,8 +40,7 @@ struct AlmanacSession::Impl {
         const auto time=now();
         const auto revision=view.Revision();
         view.SetDate({time.wYear,time.wMonth,time.wDay});
-        const unsigned elapsed=((time.wHour*60u+time.wMinute)*60u+time.wSecond)*1000u+time.wMilliseconds;
-        const unsigned delay=std::clamp(86400000u-std::min(elapsed,86400000u),100u,3600000u);
+        const auto delay=widget_session::lens_widget_midnight(time.wHour,time.wMinute,time.wSecond,time.wMilliseconds);
         timer=SetTimer(window.Handle(),DateTimer,delay,nullptr)!=0;
         if(view.Revision()!=revision)window.Paint();
         return timer;
@@ -66,49 +65,22 @@ struct AlmanacSession::Impl {
     }
     bool Apply(widget::Preferences next){
         if(stopped||applying)return false;
-        applying=true;const auto previous=prefs;
-        if(!Runtime(next)){
-            const bool layer=window.PlacementFailed();
-            const bool rollback=Runtime(previous);error=layer?L"layer":rollback?L"runtime":L"rollback";applying=false;return false;
-        }
-        if(next.enabled){
-            const auto bounds=widget::Clamped(window.PreferredBounds(),Limits);next.x=bounds.x;next.y=bounds.y;next.placed=bounds.placed;
-            next.width=bounds.width;next.height=bounds.height;
-        }
-        if(!store.Save(path,next)){
-            const bool rollback=Runtime(previous);error=rollback?L"save":L"rollback";applying=false;return false;
-        }
-        prefs=next;loaded.state=widget::LoadState::Loaded;error.clear();applying=false;return true;
+        return widget_session::Apply(window,prefs,next,Limits,loaded.state,applying,error,true,
+            [this](const auto& p,bool){return Runtime(p);},[this](const auto& p){return store.Save(path,p);});
     }
     std::optional<std::wstring> HandlePage(ui::PageCommand command){
         if(stopped||applying)return {};
         if(command==ui::PageCommand::Ready)return State();
-        if(command>=ui::PageCommand::AlmanacScaleFirst&&command<=ui::PageCommand::AlmanacScaleLast){
-            const int percent=widget::MinScalePercent+static_cast<int>(command)-static_cast<int>(ui::PageCommand::AlmanacScaleFirst);
-            const auto next=widget::Scaled(prefs,percent,Limits.defaultWidth,Limits);
-            const bool saved=Apply(next);return State(true,saved);
-        }
         auto next=prefs;
-        switch(command){
-            case ui::PageCommand::AlmanacEnable:next.enabled=true;break;
-            case ui::PageCommand::AlmanacDisable:next.enabled=false;break;
-            case ui::PageCommand::AlmanacLiquidGlass:next.acrylic=false;next.frosted=false;next.transparent=false;break;
-            case ui::PageCommand::AlmanacFrostedGlass:next.acrylic=false;next.frosted=true;next.transparent=false;break;
-            case ui::PageCommand::AlmanacAcrylic:next.acrylic=true;next.frosted=false;next.transparent=false;break;
-            case ui::PageCommand::AlmanacMaterialNone:next.acrylic=false;next.frosted=false;next.transparent=true;break;
-            case ui::PageCommand::AlmanacReset:next=widget::Defaults(Limits);next.enabled=prefs.enabled;break;
-            default:return {};
-        }
+        if(!widget_session::Page("almanac",command,next,Limits))return {};
         const bool saved=Apply(next);return State(true,saved);
     }
     void Native(WidgetAction action,const widget::Preferences& bounds){
         if(stopped||applying)return;
         if(action==WidgetAction::Create){if(const auto another=create)another();return;}
         const auto request=materialSelection;
-        if(request&&(action==WidgetAction::Liquid||action==WidgetAction::Frosted||action==WidgetAction::Transparent||action==WidgetAction::Acrylic)){
-            request(action==WidgetAction::Transparent?ui::PageCommand::AlmanacMaterialNone:
-                action==WidgetAction::Liquid?ui::PageCommand::AlmanacLiquidGlass:action==WidgetAction::Acrylic?ui::PageCommand::AlmanacAcrylic:ui::PageCommand::AlmanacFrostedGlass,window.Handle());return;
-        }
+        const auto material=widget_session::Selection("almanac",action);
+        if(request&&material!=ui::PageCommand::Invalid){request(material,window.Handle());return;}
         if(action==WidgetAction::Settings){if(openSettings)openSettings();return;}
         const auto next=widget_session::ActionPreferences(action,prefs,bounds,Limits,false);
         if(!next)return;
@@ -133,21 +105,17 @@ struct AlmanacSession::Impl {
             if(message==WM_LBUTTONDOWN){
                 focused=row;view.Focus(row);SetFocus(hwnd);window.Paint();
             }else{
-                const float direction=message==WM_MOUSEHWHEEL?1.f:-1.f;
-                if(view.Scroll(row,GET_WHEEL_DELTA_WPARAM(w)*direction*40.f/WHEEL_DELTA))window.Paint();
+                float delta{};
+                widget_session::lens_widget_scroll_input(true,message,0,GET_WHEEL_DELTA_WPARAM(w),0,&delta);
+                if(view.Scroll(row,delta))window.Paint();
             }
             return 0;
         }
         if(message==WM_KEYDOWN&&focused>=0){
-            bool changed=false;
-            switch(w){
-                case VK_LEFT:case VK_UP:changed=view.Scroll(focused,-40);break;
-                case VK_RIGHT:case VK_DOWN:changed=view.Scroll(focused,40);break;
-                case VK_HOME:changed=view.Scroll(focused,0,true);break;
-                case VK_END:changed=view.Scroll(focused,std::numeric_limits<float>::max(),true);break;
-                default:return {};
-            }
-            if(changed)window.Paint();
+            float delta{};
+            const int mode=widget_session::lens_widget_scroll_input(true,message,static_cast<unsigned>(w),0,0,&delta);
+            if(!mode)return {};
+            if(view.Scroll(focused,delta,mode==2))window.Paint();
             return 0;
         }
         return {};

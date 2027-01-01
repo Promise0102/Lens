@@ -9,6 +9,7 @@
 #include <propkey.h>
 #include <uiautomation.h>
 #include <wrl/client.h>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -32,47 +33,37 @@ bool Same(View a,View b){
     return !a.empty()&&a.size()==b.size()&&a.size()<4096&&
         CompareStringOrdinal(a.data(),static_cast<int>(a.size()),b.data(),static_cast<int>(b.size()),TRUE)==CSTR_EQUAL;
 }
-View Trim(View s){
-    while(!s.empty()&&iswspace(s.front()))s.remove_prefix(1);
-    while(!s.empty()&&iswspace(s.back()))s.remove_suffix(1);
-    return s;
+struct Wide {
+    const wchar_t* data;
+    std::size_t size;
+    View Get()const{return size?View(data,size):View{};}
+};
+Wide Span(View value){return {value.data(),value.size()};}
+struct TextOps {
+    bool (*ordinal)(Wide,Wide);
+    bool (*space)(wchar_t);
+};
+constexpr TextOps TextRules{
+    [](Wide a,Wide b)noexcept{return Same(a.Get(),b.Get());},
+    [](wchar_t c)noexcept{return iswspace(c)!=0;}
+};
+struct Candidate {Wide app,image;};
+struct Identity {HWND window;DWORD pid;HWND bar;RECT bounds;Wide id;};
+static_assert(WS_EX_APPWINDOW==0x40000 && WS_EX_TOOLWINDOW==0x80 && WS_EX_NOACTIVATE==0x08000000);
+static_assert(sizeof(Identity)==56 && sizeof(Candidate)==32 && sizeof(TextOps)==16);
+extern "C" {
+UINT_PTR lens_middle_handle(TextOps,Wide);
+Wide lens_middle_label(TextOps,Wide);
+Wide lens_middle_app(TextOps,Wide);
+std::size_t lens_middle_select(TextOps,Wide,Wide,const Candidate*,std::size_t);
+bool lens_middle_class(TextOps,Wide,bool);
+bool lens_middle_style(ULONG_PTR,bool);
+bool lens_middle_click(POINT,POINT,RECT,DWORD,bool,int,int);
+bool lens_middle_confirm(const Identity*,const Identity*,ULONGLONG);
 }
 bool Prefix(View s,View prefix){return s.size()>=prefix.size()&&Same(s.substr(0,prefix.size()),prefix);}
-HWND HandleOf(View value){
-    if(!Prefix(value,L"Window:"))return nullptr;
-    const auto token=Trim(value.substr(7));
-    if(!Prefix(token,L"0x")||token.size()<3||token.size()>2+sizeof(UINT_PTR)*2)return nullptr;
-    UINT_PTR result=0;
-    for(auto c:token.substr(2)){
-        if(c>=L'0'&&c<=L'9')result=result*16+c-L'0';
-        else if(c>=L'a'&&c<=L'f')result=result*16+c-L'a'+10;
-        else if(c>=L'A'&&c<=L'F')result=result*16+c-L'A'+10;
-        else return nullptr;
-    }
-    return reinterpret_cast<HWND>(result);
-}
-// Never infer a running program from a pinned shortcut's name. Group labels
-// must explicitly describe one running window. Other locales fail open.
-View SingleLabel(View name) {
-    auto i=name.rfind(L" - ");
-    if(i==View::npos)return {};
-    auto suffix=Trim(name.substr(i+3));
-    if(suffix.empty()||suffix.front()!=L'1')return {};
-    std::wstring normalized;
-    for(auto c:suffix)if(!iswspace(c)&&c!=0xa0&&c!=0x202f&&c!=0x3000)normalized+=c;
-    for(View tail:{L"pinned",L"已固定",L"已釘選",L"已固定到任务栏",L"已釘選到工作列"}){
-        if(normalized.size()>tail.size()&&Same(View(normalized).substr(normalized.size()-tail.size()),tail)){
-            normalized.resize(normalized.size()-tail.size());
-            while(!normalized.empty()&&(normalized.back()==L','||normalized.back()==L'，'||normalized.back()==L'-'))normalized.pop_back();
-            break;
-        }
-    }
-    for(View kind:{L"1runningwindow",L"1个正在运行的窗口",L"1个运行的窗口",L"1个运行中窗口",L"1个运行中的窗口",
-         L"1个正在运行窗口",L"1个运行窗口",L"1个打开的窗口",L"1個執行中的視窗",L"1個正在執行的視窗",
-         L"1個執行中視窗",L"1個正在運行的視窗",L"1個開啟的視窗"})
-        if(Same(kind,normalized))return Trim(name.substr(0,i));
-    return {};
-}
+HWND HandleOf(View value){return reinterpret_cast<HWND>(lens_middle_handle(TextRules,Span(value)));}
+View SingleLabel(View name){return lens_middle_label(TextRules,Span(name)).Get();}
 struct Target {
     HWND window=nullptr;
     DWORD pid=0;
@@ -80,13 +71,14 @@ struct Target {
     RECT bounds{};
     std::wstring id;
     explicit operator bool()const{return window&&pid&&bar;}
-    bool SameAs(const Target& other)const{
-        return *this&&other&&window==other.window&&pid==other.pid&&bar==other.bar&&id==other.id&&EqualRect(&bounds,&other.bounds);
+    bool SameAs(const Target& other,ULONGLONG elapsed=0)const{
+        const Identity a{window,pid,bar,bounds,Span(id)};
+        const Identity b{other.window,other.pid,other.bar,other.bounds,Span(other.id)};
+        return lens_middle_confirm(&a,&b,elapsed);
     }
 };
 bool Click(POINT origin,POINT release,const RECT& bounds,DWORD elapsed,bool modified,int limitX,int limitY){
-    return !modified&&elapsed<650&&PtInRect(&bounds,origin)&&PtInRect(&bounds,release)&&
-        std::abs(release.x-origin.x)<=limitX&&std::abs(release.y-origin.y)<=limitY;
+    return lens_middle_click(origin,release,bounds,elapsed,modified,limitX,limitY);
 }
 DWORD Owner(HWND w){DWORD pid=0;if(w)GetWindowThreadProcessId(w,&pid);return pid;}
 HWND SystemBar(POINT point){
@@ -101,15 +93,12 @@ bool Eligible(HWND window,DWORD pid){
     if(!window||!pid||pid==GetCurrentProcessId()||Owner(window)!=pid||!IsWindowVisible(window)||
        !IsWindowEnabled(window)||GetAncestor(window,GA_ROOT)!=window||!GetWindowTextLengthW(window))return false;
     const auto ex=GetWindowLongPtrW(window,GWL_EXSTYLE);
-    if(!(ex&WS_EX_APPWINDOW)&&(GetWindow(window,GW_OWNER)||(ex&(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE))))return false;
+    if(!lens_middle_style(static_cast<ULONG_PTR>(ex),!(ex&WS_EX_APPWINDOW)&&GetWindow(window,GW_OWNER)!=nullptr))return false;
     DWORD cloaked=0;
     if(SUCCEEDED(DwmGetWindowAttribute(window,DWMWA_CLOAKED,&cloaked,sizeof(cloaked)))&&cloaked)return false;
     wchar_t cls[96]{};
     if(!GetClassNameW(window,cls,ARRAYSIZE(cls)))return false;
-    if(pid==Owner(GetShellWindow()))return Same(cls,L"CabinetWClass")||Same(cls,L"ExploreWClass");
-    for(View skip:{L"Shell_TrayWnd",L"Shell_SecondaryTrayWnd",L"Progman",L"WorkerW",L"Windows.UI.Core.CoreWindow"})
-        if(Same(cls,skip))return false;
-    return true;
+    return lens_middle_class(TextRules,Span(cls),pid==Owner(GetShellWindow()));
 }
 struct AppWindow {
     HWND window=nullptr;
@@ -140,32 +129,16 @@ AppWindow Identify(HWND window,DWORD pid){
     }
     return entry;
 }
-bool AppMatches(const AppWindow& app,View id,View label) {
-    if(!app.app.empty())return Same(app.app,id);
-    if(app.image.empty())return false;
-    if(Same(app.image,id))return true;
-    // A shell-generated ID can contain a known-folder GUID followed by
-    // the actual relative path. Require both a filename match and a
-    // matching executable stem; never use caption substrings.
-    const auto file=View(app.image).substr(app.image.find_last_of(L"\\/")+1);
-    const auto stem=file.substr(0,file.find_last_of(L'.'));
-    if(!Same(stem,label))return false;
-    if(Same(file,id)||Same(stem,id))return true;
-    if(id.size()>39&&id.front()==L'{'&&id[37]==L'}'&&id[38]==L'\\'){
-        const auto suffix=id.substr(38);
-        return suffix.size()<app.image.size()&&Same(View(app.image).substr(app.image.size()-suffix.size()),suffix);
-    }
-    return false;
+bool AppMatches(const AppWindow& app,View id,View label){
+    const Candidate item{Span(app.app),Span(app.image)};
+    return lens_middle_select(TextRules,Span(id),Span(label),&item,1)==0;
 }
 AppWindow SingleApp(const std::vector<AppWindow>& apps,View id,View label){
-    AppWindow only;
-    if(id.empty()||label.empty())return {};
-    for(const auto& item:apps){
-        if(!AppMatches(item,id,label))continue;
-        if(only.window)return {};
-        only=item;
-    }
-    return only;
+    std::array<Candidate,128> candidates;
+    if(apps.size()>candidates.size())return {};
+    for(std::size_t i=0;i<apps.size();++i)candidates[i]={Span(apps[i].app),Span(apps[i].image)};
+    const auto index=lens_middle_select(TextRules,Span(id),Span(label),candidates.data(),apps.size());
+    return index<apps.size()?apps[index]:AppWindow{};
 }
 AppWindow Resolve(View id,View name){
     if(auto window=HandleOf(id)){
@@ -173,10 +146,9 @@ AppWindow Resolve(View id,View name){
         if(Eligible(window,pid))return {window,pid,{},{}};
         return {};
     }
-    if(!Prefix(id,L"Appid:"))return {};
-    const auto app=Trim(id.substr(6));
+    const auto app=lens_middle_app(TextRules,Span(id)).Get();
     const auto label=SingleLabel(name);
-    if(app.empty()||app.size()>1024||label.empty())return {};
+    if(app.empty()||label.empty())return {};
     std::vector<AppWindow> windows;
     const auto collected=EnumWindows([](HWND w,LPARAM data)->BOOL{
         auto& items=*reinterpret_cast<std::vector<AppWindow>*>(data);
@@ -357,7 +329,7 @@ struct TaskbarMiddleClose::Worker {
                     const auto result=ui.Read(job->point,job->bar);
                     if(!job->expected){
                         job->answer.set_value(result);
-                    }else if(result.SameAs(job->expected)&&GetTickCount64()-job->started<=250&&
+                    }else if(result.SameAs(job->expected,GetTickCount64()-job->started)&&
                              Eligible(result.window,result.pid)&&!stopping){
                         PostMessageW(result.window,WM_CLOSE,0,0);
                     }

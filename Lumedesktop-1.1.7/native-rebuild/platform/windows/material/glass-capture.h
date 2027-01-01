@@ -78,6 +78,11 @@ public:
     std::shared_ptr<lume_glass::FrameNotifications> notifications = std::make_shared<lume_glass::FrameNotifications>();
     winrt::event_token frameArrived{};
 
+    void Fail() noexcept {
+      retryAfter = lume_glass::glass_capture_retry(GetTickCount64());
+      failed = true;
+    }
+
     HRESULT Close() noexcept {
       // Drop our view of the retained frame before closing it and its pool;
       // a pool closed while a view still references one of its buffers
@@ -241,8 +246,10 @@ public:
     std::unique_lock<std::mutex> lock(mutex_);
     auto found = captures_.find(hwnd);
     if (found != captures_.end()) {
-      if (!found->second->failed || found->second->retryAfter > GetTickCount64()) return found->second;
-      if (found->second.use_count() > 1) return found->second;
+      const auto& capture = found->second;
+      const bool failed = capture->failed.load();
+      if (!lume_glass::glass_capture_reopen(GetTickCount64(), capture->retryAfter.load(), failed,
+              capture.use_count() == 1)) return capture;
       captures_.erase(found);
     }
     auto& retirement=Retirement();
@@ -275,7 +282,8 @@ public:
       stage = "ItemSize";
       capture->size = capture->item.Size();
       if (capture->size.Width <= 0 || capture->size.Height <= 0) {
-        capture->retryAfter=GetTickCount64()+1000;capture->failed=true;return capture;
+        capture->Fail();
+        return capture;
       }
       stage = "FramePool";
       capture->pool = Pool::CreateFreeThreaded(graphics->winDevice,
@@ -294,12 +302,11 @@ public:
           [] { return static_cast<HRESULT>(winrt::to_hresult()); });
       return capture;
     } catch (const lume_glass::CaptureCompatibilityFailure& error) {
-      capture->retryAfter=GetTickCount64()+1000;capture->failed=true;
+      capture->Fail();
       LogNative("CaptureBorderConfiguration", error.error);
       throw;
     } catch (const winrt::hresult_error& error) {
-      capture->retryAfter = GetTickCount64() + 1000;
-      capture->failed = true;
+      capture->Fail();
       char detail[192]{};
       std::snprintf(detail, sizeof(detail), "stage=%s class=%s noRedirection=%u",
           stage, capture->targetClass,
@@ -308,7 +315,7 @@ public:
       lume_glass::StopOnPersistentCaptureFailure(error.code());
       return capture;
     } catch (...) {
-      capture->retryAfter=GetTickCount64()+1000;capture->failed=true;
+      capture->Fail();
       return capture;
     }
   }
@@ -335,8 +342,13 @@ public:
       D3D11_TEXTURE2D_DESC desc{}, previous{};
       captured->GetDesc(&desc);
       ComPtr<ID3D11ShaderResourceView> capturedView;
-      const bool resized = size.Width != capture->size.Width || size.Height != capture->size.Height;
-      if (!resized && (desc.BindFlags & D3D11_BIND_SHADER_RESOURCE) &&
+      // operationMutex serializes the capture's texture lifetime. Only immediate
+      // context work and publication to consumers need the shared context lock.
+      if (capture->texture) capture->texture->GetDesc(&previous);
+      const auto plan = lume_glass::glass_capture_plan(size.Width, size.Height, capture->size.Width,
+          capture->size.Height, desc.BindFlags & D3D11_BIND_SHADER_RESOURCE, desc.Width, desc.Height,
+          previous.Width, previous.Height);
+      if (plan.direct &&
           SUCCEEDED(graphics->device->CreateShaderResourceView(captured.Get(), nullptr, capturedView.GetAddressOf()))) {
         Frame previousFrame{nullptr};
         {
@@ -362,8 +374,7 @@ public:
         capture->view.Reset();
         previousFrame=std::move(capture->retainedFrame);
       }
-      if (capture->texture) capture->texture->GetDesc(&previous);
-      if (!capture->texture || desc.Width != previous.Width || desc.Height != previous.Height) {
+      if (plan.allocateCopy) {
         capture->view.Reset();
         capture->texture.Reset();
         desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
@@ -378,7 +389,7 @@ public:
       }
       if(previousFrame)previousFrame.Close();
       frame.Close();
-      if (resized) {
+      if (plan.resize) {
         capture->size = size;
         capture->pool.Recreate(graphics->winDevice,
             winrt::Windows::Graphics::DirectX::DirectXPixelFormat::B8G8R8A8UIntNormalized,
@@ -387,14 +398,12 @@ public:
       capture->notifications->Notify();  // As above: the revision is published now.
       return true;
     } catch (const winrt::hresult_error& error) {
-      capture->retryAfter=GetTickCount64()+1000;
-      capture->failed = true;
+      capture->Fail();
       lume_glass::StopOnPersistentCaptureFailure(error.code());
       LogNative("WindowCaptureUpdate", error.code());
       return false;
     } catch (...) {
-      capture->retryAfter=GetTickCount64()+1000;
-      capture->failed = true;
+      capture->Fail();
       return false;
     }
   }
@@ -407,31 +416,31 @@ public:
   // Windows 11 26300: ~5.6 MB per session for a 1600x900 window, unbounded).
   // Reopening a stream for the same window after every popup or drag would
   // therefore leak on each use, so idle streams are kept for reuse: up to
-  // kIdleKeepMs and kIdleKeepMax streams, oldest closed first. An idle stream
+  // the Rust age and count limits, oldest closed first. An idle stream
   // costs its two pool buffers until closed; that cost is bounded.
   bool Prune() {
-    constexpr ULONGLONG kIdleKeepMs = 60000;
-    constexpr size_t kIdleKeepMax = 4;
     std::lock_guard<std::mutex> lock(mutex_);
     const auto now = GetTickCount64();
     bool closed = false;
     std::vector<std::pair<ULONGLONG, HWND>> idle;
     for (auto it = captures_.begin(); it != captures_.end();) {
       const auto& capture = it->second;
-      if(capture->failed&&capture->retryAfter>now&&IsWindow(it->first)){++it;continue;}
-      const bool unused = capture.use_count() == 1 && now - capture->lastUsed > 500;
-      if (capture.use_count() == 1 &&
-          (!IsWindow(it->first) || (unused && (capture->failed || now - capture->lastUsed > kIdleKeepMs)))) {
+      const bool alone=capture.use_count()==1;
+      const auto failed=capture->failed.load();
+      const auto last=capture->lastUsed.load();
+      const auto lease=lume_glass::glass_lease(now,last,capture->retryAfter.load(),failed,
+          alone,!alone || IsWindow(it->first));
+      if (lease==lume_glass::Lease::Retire) {
         it = captures_.erase(it);
         closed = true;
         continue;
       }
-      if (unused) idle.emplace_back(capture->lastUsed.load(), it->first);
+      if (lease==lume_glass::Lease::Idle) idle.emplace_back(last, it->first);
       ++it;
     }
-    if (idle.size() > kIdleKeepMax) {
+    if (const auto excess=lume_glass::glass_lease_excess(idle.size())) {
       std::sort(idle.begin(), idle.end());
-      for (size_t i = 0; i < idle.size() - kIdleKeepMax; ++i) captures_.erase(idle[i].second);
+      for (size_t i = 0; i < excess; ++i) captures_.erase(idle[i].second);
       closed = true;
     }
     return closed;

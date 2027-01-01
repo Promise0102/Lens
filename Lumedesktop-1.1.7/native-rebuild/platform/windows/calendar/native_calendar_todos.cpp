@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <utility>
 namespace lume::platform::windows {
-namespace {constexpr UINT_PTR kAgendaTimer=4;}
 void NativeCalendarWindow::BindTodos(CalendarTodoPort port){
     CancelTodoEditor();todoPort_=std::move(port);RefreshTodos();
 }
@@ -53,17 +52,6 @@ void NativeCalendarWindow::ReadTodos(){
     view_.todoAvailable=todoPort_.time&&todoPort_.dispatch&&todoPort_.read&&todoPort_.now;
     view_.todoStatus=!todos_.Snapshot().writable&&view_.todoAvailable?L"日程读取失败，数据暂不可写":TodoResultText(todo::Error::None,todos_.Snapshot().warning);
     if(window_)Paint();
-}
-void NativeCalendarWindow::ArmAgendaTimer(){
-    if(!window_)return;
-    KillTimer(window_,kAgendaTimer);
-    if(SchedulesShown()&&IsWindowVisible(window_)){RefreshTodoClock();SetTimer(window_,kAgendaTimer,15000,nullptr);}
-}
-void NativeCalendarWindow::ToggleAgenda(){
-    if(!view_.todoAvailable||!AgendaPane())return;
-    if(!RefreshTodoClock())return;
-    picker_.Close();view_.agendaOpen=!view_.agendaOpen;view_.agendaScroll=0;view_.agendaFocus=-1;
-    Paint();ArmAgendaTimer();
 }
 void NativeCalendarWindow::OpenTodo(std::optional<std::size_t> index){
     if(!window_||!view_.todoAvailable||todoBusy_||todoEditor_.IsOpen())return;
@@ -121,49 +109,5 @@ void NativeCalendarWindow::AgendaAction(int item){
     command.scope=todos_.Snapshot().scope;command.id=task.id;
     command.type=item%3==2?todo::CommandType::Delete:task.completed?todo::CommandType::Restore:todo::CommandType::Complete;
     SubmitTodo(command);
-}
-bool NativeCalendarWindow::AgendaClick(float x,float y){
-    // The todo theme's rows sit among the month and blank areas, which keep
-    // their own clicks and dragging; the agenda pane takes every click inside it.
-    const bool board=preferences_.theme==calendar::Theme::Todo;
-    if(!(view_.agendaOpen||board)||!agenda_.area.Contains(x,y))return false;
-    if(!agenda_.list.Contains(x,y))return !board;
-    for(std::size_t i=0;i<agenda_.rows.size();++i){const auto& r=agenda_.rows[i];
-        int action=r.check.Contains(x,y)?0:r.edit.Contains(x,y)?1:r.remove.Contains(x,y)?2:-1;
-        if(action>=0){SetFocus(window_);view_.keyboardFocus=false;view_.agendaFocus=static_cast<int>(i)*3+action;AgendaAction(view_.agendaFocus);return true;}
-    }
-    if(!board){SetFocus(window_);view_.keyboardFocus=false;}
-    return !board;
-}
-void NativeCalendarWindow::AgendaScroll(float delta){
-    if(!view_.agendaOpen)return;
-    view_.agendaScroll=std::clamp(view_.agendaScroll+delta,0.0f,agenda_.maxScroll);Paint();
-}
-bool NativeCalendarWindow::AgendaKey(UINT key){
-    if(preferences_.theme==calendar::Theme::Todo){
-        if(key!=VK_RETURN&&key!=VK_SPACE)return false;
-        const int focus=view_.agendaFocus;
-        if(focus<0||static_cast<std::size_t>(focus/3)>=agenda_.rows.size())return false;
-        const auto& row=agenda_.rows[static_cast<std::size_t>(focus/3)];
-        const auto& target=focus%3==0?row.check:focus%3==1?row.edit:row.remove;
-        if(target.width<=0||target.height<=0)return false;
-        AgendaAction(focus);
-        return true;
-    }
-    if(!view_.agendaOpen||!AgendaPane()||view_.agendaFocus<0||agenda_.rows.empty())return false;
-    if(key==VK_RETURN||key==VK_SPACE){AgendaAction(view_.agendaFocus);return true;}
-    const int delta=key==VK_UP?-3:key==VK_DOWN?3:key==VK_LEFT?-1:key==VK_RIGHT?1:0;
-    if(!delta)return false;
-    view_.agendaFocus=std::clamp(view_.agendaFocus+delta,0,std::max(0,static_cast<int>(agenda_.rows.size())*3-1));
-    RevealAgendaFocus();
-    Paint();return true;
-}
-void NativeCalendarWindow::RevealAgendaFocus(){
-    if(view_.agendaFocus<0||agenda_.rows.empty())return;
-    view_.agendaFocus=std::min(view_.agendaFocus,static_cast<int>(agenda_.rows.size())*3-1);
-    const auto& row=agenda_.rows[static_cast<std::size_t>(view_.agendaFocus/3)];
-    const auto r=view_.agendaFocus%3==0?row.check:view_.agendaFocus%3==1?row.edit:row.remove;
-    if(r.y<agenda_.list.y)view_.agendaScroll=std::max(0.0f,view_.agendaScroll+r.y-agenda_.list.y);
-    else if(r.Bottom()>agenda_.list.Bottom())view_.agendaScroll=std::min(agenda_.maxScroll,view_.agendaScroll+r.Bottom()-agenda_.list.Bottom());
 }
 }

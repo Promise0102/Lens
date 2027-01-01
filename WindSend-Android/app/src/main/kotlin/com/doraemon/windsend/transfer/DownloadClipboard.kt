@@ -6,6 +6,7 @@ import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.protocol.transfer.DownloadPlan
 import com.doraemon.windsend.protocol.transfer.DownloadResult
 import com.doraemon.windsend.protocol.transfer.SavedDownloadItem
+import com.doraemon.windsend.runtime.RustRuntime
 import kotlinx.coroutines.CancellationException
 
 // Only the original plan can rule out a clipboard action. An explicit copy always has a result.
@@ -43,8 +44,9 @@ fun interface DownloadClipboard {
 }
 
 // A folder containing one file is still a folder, even if no empty directories were created.
-internal val DownloadPlan.isStandaloneFile: Boolean
-    get() = directories.isEmpty() && files.singleOrNull()?.relativeParentDir?.isEmpty() == true
+internal fun DownloadPlan.standalone(committed: Int): Boolean = RustRuntime.standalone(
+    directories.size, files.size, files.firstOrNull()?.relativeParentDir?.isEmpty() == true, committed,
+)
 
 internal suspend fun DownloadClipboard.publishIfStandalone(
     plan: DownloadPlan,
@@ -54,7 +56,7 @@ internal suspend fun DownloadClipboard.publishIfStandalone(
     opId: String,
     deviceId: String,
 ): DownloadPublication {
-    if (!plan.isStandaloneFile || result.fileCount != 1) return DownloadPublication.NotApplicable
+    if (!plan.standalone(result.fileCount)) return DownloadPublication.NotApplicable
 
     val item = result.savedItems.singleOrNull()
     var failure: Exception? = null

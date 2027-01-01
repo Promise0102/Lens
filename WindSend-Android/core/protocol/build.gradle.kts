@@ -33,4 +33,6 @@ dependencies {
 
 tasks.test {
     useJUnitPlatform()
+    dependsOn(":app:buildHostLumaLinkProtocol")
+    systemProperty("java.library.path", rootProject.file("app/build/generated/lumalink/host/debug").absolutePath)
 }

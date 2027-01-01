@@ -1,7 +1,7 @@
 #include "apps/shell/application_settings_session.h"
 #include "platform/windows/application_settings/application_settings_ports.h"
 #include <condition_variable>
-#include <algorithm>
+#include "core/application_settings/bridge.h"
 #include <mutex>
 #include <shobjidl.h>
 #include <thread>
@@ -19,14 +19,9 @@ struct Job {
     bool restore = false;
     ui::ApplicationSettingsPageCommand command;
 };
-bool SavesPreferences(const Job& job) {
-    return !job.restore && (job.command.action == ApplicationSettingsAction::Language ||
-        job.command.action == ApplicationSettingsAction::UiTheme ||
-        job.command.action == ApplicationSettingsAction::PerformanceSettings ||
-        job.command.action == ApplicationSettingsAction::ChooseGame || job.command.action == ApplicationSettingsAction::RemoveGame ||
-        job.command.action == ApplicationSettingsAction::InterfaceScale ||
-        job.command.action == ApplicationSettingsAction::Autostart ||
-        job.command.action == ApplicationSettingsAction::ChooseDataDirectory);
+using application_settings::bridge::Route;
+Route RouteFor(ApplicationSettingsAction action) {
+    return application_settings::bridge::lens_settings_route(static_cast<int>(action));
 }
 // The settings page only reads these; the picker runs on the UI thread and the
 // chosen directory is applied by the worker like the other preference writes.
@@ -80,9 +75,8 @@ struct Completion {
     std::optional<DirectoryChoice> directory;
 };
 void SetSessionError(Snapshot& snapshot, const char* error) {
-    if (snapshot.error == "performance-rollback" || snapshot.error == "performance-runtime" ||
-        snapshot.error == "balanced-rollback" || snapshot.error == "balanced-runtime") return;
-    snapshot.error = error;
+    using namespace application_settings::bridge;
+    lens_settings_session_error(Text(snapshot.error),Text(error),To(snapshot.error));
 }
 }
 struct ApplicationSettingsSession::Impl {
@@ -101,14 +95,14 @@ struct ApplicationSettingsSession::Impl {
     std::optional<Completion> completed;
     std::thread worker;
     HWND window = nullptr;
-    bool workerRunning = false, active = false, activePreference = false, restoreRequested = false;
+    bool workerRunning = false;
+    application_settings::bridge::Queue queue;
     // Resolved once per preference change; the page reads them from every state.
     std::string dataRoot;
     DirectoryChoice dataChoice;
     std::function<std::string(const std::string&)> chooseDataDirectory;
     std::function<std::string(const std::string&, std::string&)> setDataDirectory;
     Snapshot WithPaths(Snapshot value) const {
-        value.preferences.updateReminders = false;
         value.dataDirectory = dataRoot;
         value.pendingDataDirectory = dataChoice.pending;
         value.dataDirectoryError = dataChoice.error;
@@ -192,10 +186,11 @@ struct ApplicationSettingsSession::Impl {
                 dataChoice.error = std::move(result.error);
             } else snapshot = std::move(completed->snapshot);
             completed.reset();
+            lens_settings_drained(&queue);
             KillTimer(window, CompletionTimer);
             snapshot.busy = false;
             snapshot.revision = revision;
-            json = application_settings::SerializeSnapshot(WithPaths(snapshot));
+            json = application_settings::SerializeSnapshot(WithPaths(snapshot),true);
             callback = notify;
         }
         if (callback) {
@@ -206,14 +201,15 @@ struct ApplicationSettingsSession::Impl {
         if (GetCurrentThreadId() != owner || cancellation.cancelled) return false;
         {
             std::lock_guard<std::mutex> lock(mutex);
-            if (job.restore && restoreRequested) return true;
-            if (active || pending || completed) {
-                if (job.restore) return false;
-                if (snapshot.error.empty()) {
-                    snapshot.error = "busy";
-                    ++snapshot.revision;
-                }
+            using application_settings::bridge::Decision;
+            switch (lens_settings_preflight(&queue,job.restore,widget::bridge::Text(snapshot.error))) {
+            case Decision::Reject: return false;
+            case Decision::Handled: return true;
+            case Decision::Busy:
+                snapshot.error = "busy";
+                ++snapshot.revision;
                 return true;
+            case Decision::Start: break;
             }
         }
         if (!EnsureWorker()) {
@@ -230,7 +226,7 @@ struct ApplicationSettingsSession::Impl {
                 ++snapshot.revision;
                 return false;
             }
-            if (job.restore) restoreRequested = true;
+            lens_settings_accepted(&queue,job.restore);
             snapshot.busy = true;
             ++snapshot.revision;
             pending = std::move(job);
@@ -241,49 +237,14 @@ struct ApplicationSettingsSession::Impl {
     Completion Execute(const Job& job) {
         Completion completedJob;
         if (job.restore) service->Restore();
-        else switch (job.command.action) {
-        case ApplicationSettingsAction::ChooseDataDirectory: {
+        else if (RouteFor(job.command.action)==Route::DataFolder) {
             auto& choice = completedJob.directory.emplace();
             try {
                 choice.error = setDataDirectory(job.command.directory, choice.pending);
             } catch (...) { choice.error = "data-directory-save"; }
             return completedJob;
         }
-        case ApplicationSettingsAction::ChooseWallpaperDirectory:
-        case ApplicationSettingsAction::SetWallpaperDirectory:
-        case ApplicationSettingsAction::PreviewInterfaceScale:
-            break;
-        case ApplicationSettingsAction::Language: service->SetLanguage(job.command.language); break;
-        case ApplicationSettingsAction::UiTheme: service->SetUiTheme(job.command.uiTheme); break;
-        case ApplicationSettingsAction::ChooseGame:
-        case ApplicationSettingsAction::RemoveGame: {
-            auto programs=service->State().preferences.gamePrograms;
-            if (job.command.action==ApplicationSettingsAction::ChooseGame) {
-                const auto selected=std::filesystem::u8path(job.command.directory);
-                if (_wcsicmp(selected.extension().c_str(),L".exe")!=0) break;
-                if (std::any_of(programs.begin(),programs.end(),[&](const auto& entry){
-                    return !_wcsicmp(std::filesystem::u8path(entry).c_str(),selected.c_str());
-                })) break;
-                programs.push_back(job.command.directory);
-            } else {
-                if (job.command.gameIndex>=programs.size()) break;
-                programs.erase(programs.begin()+job.command.gameIndex);
-            }
-            service->SetGamePrograms(std::move(programs));
-            break;
-        }
-        case ApplicationSettingsAction::PerformanceSettings:
-            service->SetPerformanceSettings(job.command.performanceSettings); break;
-        case ApplicationSettingsAction::Autostart: service->SetAutostart(job.command.flag); break;
-        case ApplicationSettingsAction::InterfaceScale:
-            service->SetInterfaceScale(job.command.scalePercent); break;
-        // There is no update transport, installer or scheduler in this build.
-        case ApplicationSettingsAction::UpdateReminders:
-        case ApplicationSettingsAction::CheckUpdate:
-        case ApplicationSettingsAction::DownloadUpdate:
-        case ApplicationSettingsAction::InstallUpdate:
-        case ApplicationSettingsAction::Snapshot: break;
-        }
+        else service->ExecutePage(job.command);
         completedJob.snapshot = service->State();
         return completedJob;
     }
@@ -293,11 +254,9 @@ struct ApplicationSettingsSession::Impl {
             {
                 std::unique_lock<std::mutex> lock(mutex);
                 condition.wait(lock, [&] { return cancellation.cancelled || pending.has_value(); });
-                if (cancellation.cancelled && (!pending || !SavesPreferences(*pending))) break;
+                if (!pending) break;
                 job = std::move(*pending);
                 pending.reset();
-                active = true;
-                activePreference = SavesPreferences(job);
             }
             Completion result;
             try { result = Execute(job); }
@@ -308,8 +267,7 @@ struct ApplicationSettingsSession::Impl {
             }
             {
                 std::lock_guard<std::mutex> lock(mutex);
-                active = false;
-                activePreference = false;
+                lens_settings_completed(&queue);
                 if (cancellation.cancelled) break;
                 completed = std::move(result);
                 // An active-job timer drains this same completion if posting fails.
@@ -318,7 +276,7 @@ struct ApplicationSettingsSession::Impl {
         }
         std::lock_guard<std::mutex> lock(mutex);
         pending.reset();
-        active = false;
+        lens_settings_drained(&queue);
         const auto revision = snapshot.revision + 1;
         snapshot = service->State();
         snapshot.revision = revision;
@@ -333,9 +291,9 @@ struct ApplicationSettingsSession::Impl {
             // Finish the accepted local settings transaction (including its
             // rollback), but cancel startup restoration.
             // Shutdown stays nonblocking; JoinShutdown owns the final join.
-            preferenceCancellation.cancelled = !(activePreference || (pending && SavesPreferences(*pending)));
+            preferenceCancellation.cancelled = !lens_settings_flush_on_exit(&queue);
             notify = {};
-            if (pending && !SavesPreferences(*pending)) pending.reset();
+            if (preferenceCancellation.cancelled) pending.reset();
             completed.reset();
             snapshot.busy = workerRunning;
             if (GetCurrentThreadId() == owner) {
@@ -381,12 +339,13 @@ ApplicationSettingsSession::~ApplicationSettingsSession() = default;
 bool ApplicationSettingsSession::Restore() { return impl_->Enqueue({true, {}}); }
 std::optional<std::wstring> ApplicationSettingsSession::HandlePage(const ui::ApplicationSettingsPageCommand& command, HWND owner) {
     if (GetCurrentThreadId() != impl_->owner || impl_->cancellation.cancelled) return {};
-    switch (command.action) {
-    case ApplicationSettingsAction::Snapshot: return State();
-    case ApplicationSettingsAction::ChooseWallpaperDirectory:
-    case ApplicationSettingsAction::SetWallpaperDirectory:
-        return {};
-    case ApplicationSettingsAction::ChooseDataDirectory: {
+    switch (RouteFor(command.action)) {
+    case Route::Ignore: return {};
+    case Route::Snapshot: return State();
+    case Route::Queue:
+        impl_->Enqueue({false, command});
+        return State();
+    case Route::DataFolder: {
         if (!impl_->setDataDirectory || HasWork()) return State();
         const auto initial = impl_->dataChoice.pending.empty() ? impl_->dataRoot : impl_->dataChoice.pending;
         ui::ApplicationSettingsPageCommand selection;
@@ -397,34 +356,18 @@ std::optional<std::wstring> ApplicationSettingsSession::HandlePage(const ui::App
         if (!selection.directory.empty()) impl_->Enqueue({false, std::move(selection)});
         return State();
     }
-    case ApplicationSettingsAction::ChooseGame: {
+    case Route::Game: {
         auto next=command;
         next.directory=ChooseSettingsPath(owner,Preferences().language=="en" ? L"Select game executable" : L"选择游戏主程序",{},true);
         if (!next.directory.empty()) impl_->Enqueue({false,std::move(next)});
         return State();
     }
-    case ApplicationSettingsAction::PreviewInterfaceScale:
-    case ApplicationSettingsAction::BalancedMode:
-        return {};
-    case ApplicationSettingsAction::RemoveGame:
-    case ApplicationSettingsAction::Language:
-    case ApplicationSettingsAction::UiTheme:
-    case ApplicationSettingsAction::InterfaceScale:
-    case ApplicationSettingsAction::PerformanceSettings:
-    case ApplicationSettingsAction::Autostart:
-        impl_->Enqueue({false, command});
-        return State();
-    case ApplicationSettingsAction::UpdateReminders:
-    case ApplicationSettingsAction::CheckUpdate:
-    case ApplicationSettingsAction::DownloadUpdate:
-    case ApplicationSettingsAction::InstallUpdate:
-        return {};
     }
     return {};
 }
 std::wstring ApplicationSettingsSession::State() const {
     std::lock_guard<std::mutex> lock(impl_->mutex);
-    return application_settings::SerializeSnapshot(impl_->WithPaths(impl_->snapshot));
+    return application_settings::SerializeSnapshot(impl_->WithPaths(impl_->snapshot),true);
 }
 application_settings::Preferences ApplicationSettingsSession::Preferences() const {
     std::lock_guard<std::mutex> lock(impl_->mutex);
@@ -439,7 +382,6 @@ void ApplicationSettingsSession::FlushPreferences() { impl_->FlushPreferences();
 void ApplicationSettingsSession::JoinShutdown() { impl_->JoinShutdown(); }
 bool ApplicationSettingsSession::HasWork() const {
     std::lock_guard<std::mutex> lock(impl_->mutex);
-    return impl_->cancellation.cancelled ? impl_->workerRunning
-        : impl_->active || impl_->pending.has_value() || impl_->completed.has_value();
+    return impl_->cancellation.cancelled ? impl_->workerRunning : impl_->snapshot.busy;
 }
 }

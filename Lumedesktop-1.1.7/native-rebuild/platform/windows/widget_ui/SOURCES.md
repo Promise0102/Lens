@@ -40,3 +40,12 @@
 `WidgetCanvas::ImageResource` 使用原 PNG，按实际绘制尺寸和 DPI 预滤波，
 避免直接线性大幅缩小导致锯齿。每画布最多缓存 16 个资源、每资源两个尺寸；
 解码器不常驻，窗口关闭随画布释放。图标收纳的 Shell 图像提取另由独立宿主管理。
+
+
+## Rust 共享控件
+
+菜单布局、键鼠判定、动画和颜色选择器绘制代码位于
+[widgets](../../../../../rust/lens-core/src/widgets/)，继续沿用本页所列原始来源和许可证。
+widget_draw.h 将 Rust 的同步绘制命令交给 GDI+ 和 DirectWrite。
+本目录负责窗口生命周期、系统输入法、原生编辑框、焦点及模态消息循环。
+吸附计算由 widgets/snap.rs 实现，core/widget/snap_geometry.h 为其提供坐标和边缘状态。

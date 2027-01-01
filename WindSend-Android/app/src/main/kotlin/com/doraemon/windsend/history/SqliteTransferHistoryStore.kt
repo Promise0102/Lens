@@ -11,6 +11,7 @@ import com.doraemon.windsend.diagnostics.DiagnosticErrorKind
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
+import com.doraemon.windsend.runtime.RustRuntime
 import java.io.File
 
 /**
@@ -119,63 +120,21 @@ class SqliteTransferHistoryStore(
     }
 
     override fun queryPage(query: HistoryQuery): HistoryPageResult = withReadableDatabase { db ->
-        val pageSize = query.limit.coerceAtLeast(1)
-        val safeOffset = query.offset.coerceAtLeast(0)
-        val whereClauses = ArrayList<String>(4)
-        val args = ArrayList<String>(6)
-
-        when (query.tab) {
-            HistoryTabFilter.ALL -> Unit
-            HistoryTabFilter.TEXT -> {
-                whereClauses.add("$COL_CONTENT_TYPE = ?")
-                args.add(HistoryContentType.TEXT.dbValue.toString())
-            }
-
-            HistoryTabFilter.FILES -> {
-                whereClauses.add("$COL_CONTENT_TYPE IN (?, ?, ?)")
-                args.add(HistoryContentType.FILE.dbValue.toString())
-                args.add(HistoryContentType.IMAGE.dbValue.toString())
-                args.add(HistoryContentType.BATCH.dbValue.toString())
-            }
-        }
-
-        query.direction.toDirectionOrNull()?.let { dir ->
-            whereClauses.add("$COL_DIRECTION = ?")
-            args.add(dir.dbValue.toString())
-        }
-
-        query.peerDeviceId?.takeIf { it.isNotBlank() }?.let { peerId ->
-            whereClauses.add("$COL_PEER_DEVICE_ID = ?")
-            args.add(peerId)
-        }
-
-        val trimmedSearch = query.searchQuery.trim()
-        if (trimmedSearch.isNotEmpty()) {
-            whereClauses.add("$COL_SEARCH_TEXT LIKE ? ESCAPE '\\'")
-            args.add("%${escapeLikePattern(trimmedSearch)}%")
-        }
-
-        val whereSql = if (whereClauses.isEmpty()) "" else "WHERE ${whereClauses.joinToString(" AND ")}"
-        val sql = """
-            SELECT $LIST_COLUMNS
-            FROM $TABLE_HISTORY
-            $whereSql
-            ORDER BY $COL_IS_PINNED DESC, $COL_PIN_ORDER DESC, $COL_CREATED_AT_MS DESC, $COL_ID DESC
-            LIMIT ? OFFSET ?
-        """.trimIndent()
-        args.add((pageSize + 1).toString())
-        args.add(safeOffset.toString())
-
-        val rows = ArrayList<TransferHistoryEntry>(pageSize + 1)
-        db.rawQuery(sql, args.toTypedArray()).use { cursor ->
+        val plan = RustRuntime.historyPage(
+            query.tab.ordinal, query.direction.toDirectionOrNull()?.dbValue ?: -1,
+            query.peerDeviceId.orEmpty(), query.searchQuery, query.limit, query.offset,
+        )
+        // The Rust query contains placeholders only. Never interpolate a peer or search term.
+        val sql = "SELECT $LIST_COLUMNS FROM $TABLE_HISTORY ${plan.first()}"
+        val pageSize = plan[plan.size - 2].toLong() - 1
+        val rows = HistoryPageWindow()
+        db.rawQuery(sql, plan.copyOfRange(1, plan.size)).use { cursor ->
             while (cursor.moveToNext()) {
-                rows.add(readEntry(cursor, includeInlineText = false))
+                if (rows.size.toLong() == pageSize) return@withReadableDatabase rows.finish(true)
+                rows.add(readEntry(cursor, includeInlineText = false), cursor.getString(12))
             }
         }
-
-        val hasMore = rows.size > pageSize
-        val pageItems = if (hasMore) rows.subList(0, pageSize).toList() else rows
-        HistoryPageResult(items = pageItems, hasMore = hasMore)
+        rows.finish(false)
     }
 
     override fun getById(id: Long): TransferHistoryEntry? = withReadableDatabase { db ->
@@ -224,123 +183,71 @@ class SqliteTransferHistoryStore(
         peers
     }
 
+    private inline fun <T> SQLiteDatabase.writeTransaction(action: () -> T): T {
+        beginTransaction()
+        try {
+            val result = action()
+            setTransactionSuccessful()
+            return result
+        } finally {
+            endTransaction()
+        }
+    }
+
     override fun setPinned(id: Long, pinned: Boolean): Boolean = withWritableDatabase { db ->
-        db.beginTransaction()
-        try {
-            val values = ContentValues()
-            var needsRebalance = false
-            if (pinned) {
-                val maxOrder = queryMaxPinOrder(db)
-                val nextOrder = maxOrder + 1.0
-                values.put(COL_IS_PINNED, 1)
-                values.put(COL_PIN_ORDER, nextOrder)
-                needsRebalance = nextOrder > PIN_ORDER_REBALANCE_THRESHOLD
-            } else {
-                values.put(COL_IS_PINNED, 0)
-                values.putNull(COL_PIN_ORDER)
+        val plan = RustRuntime.historyPin(pinned)
+        db.writeTransaction {
+            val updated = db.compileStatement(plan.first()).use {
+                it.bindLong(1, id)
+                it.executeUpdateDelete() > 0
             }
-            val updated = db.update(TABLE_HISTORY, values, "$COL_ID = ?", arrayOf(id.toString()))
-            if (updated > 0 && needsRebalance) {
-                rebalancePinOrdersLocked(db)
-            }
-            db.setTransactionSuccessful()
-            updated > 0
-        } finally {
-            db.endTransaction()
-        }
-    }
-
-    override fun deleteById(id: Long): HistoryDeletionBatch =
-        deleteRecords("$COL_ID = ?", arrayOf(id.toString()))
-
-    override fun deleteAll(includePinned: Boolean): HistoryDeletionBatch =
-        deleteRecords(if (includePinned) null else "$COL_IS_PINNED = 0", null)
-
-    // Read the identities and spill paths under the same write lock as the delete. A pin
-    // change or a concurrent insert must not invalidate a result that survived the operation.
-    private fun deleteRecords(where: String?, args: Array<String>?): HistoryDeletionBatch = withWritableDatabase { db ->
-        db.beginTransaction()
-        try {
-            val ids = HashSet<Long>()
-            val files = ArrayList<String>()
-            db.query(TABLE_HISTORY, arrayOf(COL_ID, COL_PAYLOAD_FILE_NAME), where, args, null, null, null).use { cursor ->
-                while (cursor.moveToNext()) {
-                    ids.add(cursor.getLong(0))
-                    cursor.getString(1)?.takeIf { it.isNotBlank() }?.let(files::add)
+            if (updated && plan.size > 1) {
+                // Materialize before updating. A CursorWindow may reload while ranks change.
+                val ids = db.rawQuery(plan[1], arrayOf(id.toString())).use { cursor ->
+                    buildList { while (cursor.moveToNext()) add(cursor.getLong(0)) }
                 }
-            }
-            val deleted = db.delete(TABLE_HISTORY, where, args)
-            db.setTransactionSuccessful()
-            HistoryDeletionBatch(deleted, files, ids)
-        } finally {
-            db.endTransaction()
-        }
-    }
-
-    override fun deleteExpired(cutoffEpochMs: Long): HistoryDeletionBatch = withWritableDatabase { db ->
-        // Probe indexed rows before opening a write transaction so no-op piggybacked auto-cleanups
-        // perform zero disk writes on high-frequency hot paths.
-        if (!hasExpiredUnpinnedRows(db, cutoffEpochMs)) {
-            return@withWritableDatabase HistoryDeletionBatch(0, emptyList())
-        }
-        db.beginTransaction()
-        try {
-            val where = "$COL_IS_PINNED = 0 AND $COL_CREATED_AT_MS < ?"
-            val args = arrayOf(cutoffEpochMs.toString())
-            val payloadFiles = collectPayloadFiles(db, where, args)
-            val deleted = db.delete(TABLE_HISTORY, where, args)
-            db.setTransactionSuccessful()
-            HistoryDeletionBatch(deletedRows = deleted, removedPayloadFiles = payloadFiles)
-        } finally {
-            db.endTransaction()
-        }
-    }
-
-    override fun deleteExcess(maxUnpinnedCount: Int): HistoryDeletionBatch = withWritableDatabase { db ->
-        val safeLimit = maxUnpinnedCount.coerceAtLeast(0)
-        // Skip write transaction entirely when unpinned count is already within retention limits.
-        if (queryUnpinnedCount(db) <= safeLimit) {
-            return@withWritableDatabase HistoryDeletionBatch(0, emptyList())
-        }
-        db.beginTransaction()
-        try {
-            val currentCount = queryUnpinnedCount(db)
-            val excess = currentCount - safeLimit
-            if (excess <= 0) {
-                db.setTransactionSuccessful()
-                return@withWritableDatabase HistoryDeletionBatch(0, emptyList())
-            }
-
-            val idsToDelete = ArrayList<Long>(excess)
-            val payloadFiles = ArrayList<String>()
-            val selectSql = """
-                SELECT $COL_ID, $COL_PAYLOAD_FILE_NAME
-                FROM $TABLE_HISTORY
-                WHERE $COL_IS_PINNED = 0
-                ORDER BY $COL_CREATED_AT_MS ASC, $COL_ID ASC
-                LIMIT ?
-            """.trimIndent()
-            db.rawQuery(selectSql, arrayOf(excess.toString())).use { cursor ->
-                while (cursor.moveToNext()) {
-                    idsToDelete.add(cursor.getLong(0))
-                    if (!cursor.isNull(1)) {
-                        cursor.getString(1)?.takeIf { it.isNotBlank() }?.let(payloadFiles::add)
+                if (ids.isNotEmpty()) db.compileStatement(plan[2]).use { statement ->
+                    ids.forEachIndexed { index, row ->
+                        statement.bindDouble(1, (index + 1).toDouble())
+                        statement.bindLong(2, row)
+                        statement.executeUpdateDelete()
                     }
                 }
             }
+            updated
+        }
+    }
 
-            var totalDeleted = 0
-            // Delete in chunks well under SQLite's 999 bind-parameter ceiling.
-            for (chunk in idsToDelete.chunked(DELETE_CHUNK_SIZE)) {
-                val placeholders = chunk.joinToString(",") { "?" }
-                val bindArgs = chunk.map(Long::toString).toTypedArray()
-                totalDeleted += db.delete(TABLE_HISTORY, "$COL_ID IN ($placeholders)", bindArgs)
+    private enum class Removal { ENTRY, UNPINNED, ALL, EXPIRED, EXCESS }
+
+    override fun deleteById(id: Long) = deleteRecords(Removal.ENTRY, id)
+
+    override fun deleteAll(includePinned: Boolean) =
+        deleteRecords(if (includePinned) Removal.ALL else Removal.UNPINNED)
+
+    override fun deleteExpired(cutoffEpochMs: Long) = deleteRecords(Removal.EXPIRED, cutoffEpochMs)
+
+    override fun deleteExcess(maxUnpinnedCount: Int) = deleteRecords(Removal.EXCESS, maxUnpinnedCount.toLong())
+
+    private fun deleteRecords(kind: Removal, value: Long = 0L) = withWritableDatabase { db ->
+        val plan = RustRuntime.historyDelete(kind.ordinal, value)
+        val (probe, collect, predicate) = plan
+        val args = plan.copyOfRange(3, plan.size)
+        // A no-op retention probe avoids starting a write transaction. The
+        // authoritative selection and deletion share the same lock and binds.
+        if (probe.isNotEmpty() && !db.rawQuery(probe, args).use { it.moveToFirst() }) {
+            return@withWritableDatabase HistoryDeletionBatch(0, emptyList())
+        }
+        db.writeTransaction {
+            val ids = HashSet<Long>()
+            val files = ArrayList<String>()
+            db.rawQuery(collect, args).use { cursor ->
+                while (cursor.moveToNext()) {
+                    if (!cursor.isNull(0)) ids.add(cursor.getLong(0))
+                    cursor.getString(1)?.takeIf { it.isNotBlank() }?.let(files::add)
+                }
             }
-
-            db.setTransactionSuccessful()
-            HistoryDeletionBatch(deletedRows = totalDeleted, removedPayloadFiles = payloadFiles)
-        } finally {
-            db.endTransaction()
+            HistoryDeletionBatch(db.delete(TABLE_HISTORY, predicate, args), files, ids)
         }
     }
 
@@ -353,65 +260,6 @@ class SqliteTransferHistoryStore(
             }
         }
         result
-    }
-
-    private fun queryMaxPinOrder(db: SQLiteDatabase): Double {
-        val sql = "SELECT MAX($COL_PIN_ORDER) FROM $TABLE_HISTORY WHERE $COL_IS_PINNED = 1"
-        return db.rawQuery(sql, null).use { cursor ->
-            if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getDouble(0) else 0.0
-        }
-    }
-
-    private fun rebalancePinOrdersLocked(db: SQLiteDatabase) {
-        val pinnedIds = ArrayList<Long>()
-        val sql = """
-            SELECT $COL_ID FROM $TABLE_HISTORY
-            WHERE $COL_IS_PINNED = 1
-            ORDER BY $COL_PIN_ORDER ASC, $COL_CREATED_AT_MS ASC, $COL_ID ASC
-        """.trimIndent()
-        db.rawQuery(sql, null).use { cursor ->
-            while (cursor.moveToNext()) {
-                pinnedIds.add(cursor.getLong(0))
-            }
-        }
-        pinnedIds.forEachIndexed { idx, rowId ->
-            val values = ContentValues().apply { put(COL_PIN_ORDER, (idx + 1).toDouble()) }
-            db.update(TABLE_HISTORY, values, "$COL_ID = ?", arrayOf(rowId.toString()))
-        }
-    }
-
-    private fun hasExpiredUnpinnedRows(db: SQLiteDatabase, cutoffEpochMs: Long): Boolean {
-        val sql = "SELECT 1 FROM $TABLE_HISTORY WHERE $COL_IS_PINNED = 0 AND $COL_CREATED_AT_MS < ? LIMIT 1"
-        return db.rawQuery(sql, arrayOf(cutoffEpochMs.toString())).use { cursor ->
-            cursor.moveToFirst()
-        }
-    }
-
-    private fun queryUnpinnedCount(db: SQLiteDatabase): Int {
-        val sql = "SELECT COUNT(*) FROM $TABLE_HISTORY WHERE $COL_IS_PINNED = 0"
-        return db.rawQuery(sql, null).use { cursor ->
-            if (cursor.moveToFirst()) cursor.getInt(0) else 0
-        }
-    }
-
-    private fun collectPayloadFiles(
-        db: SQLiteDatabase,
-        whereClause: String?,
-        whereArgs: Array<String>?,
-    ): List<String> {
-        val combinedWhere = if (whereClause.isNullOrBlank()) {
-            "$COL_PAYLOAD_FILE_NAME IS NOT NULL"
-        } else {
-            "($whereClause) AND $COL_PAYLOAD_FILE_NAME IS NOT NULL"
-        }
-        val sql = "SELECT $COL_PAYLOAD_FILE_NAME FROM $TABLE_HISTORY WHERE $combinedWhere"
-        val files = ArrayList<String>()
-        db.rawQuery(sql, whereArgs).use { cursor ->
-            while (cursor.moveToNext()) {
-                cursor.getString(0)?.takeIf { it.isNotBlank() }?.let(files::add)
-            }
-        }
-        return files
     }
 
     private fun readEntry(cursor: Cursor, includeInlineText: Boolean): TransferHistoryEntry {
@@ -427,7 +275,6 @@ class SqliteTransferHistoryStore(
         val textPreview = if (cursor.isNull(9)) null else cursor.getString(9)
         val textCharCount = if (cursor.isNull(10)) null else cursor.getInt(10)
         val payloadFileName = if (cursor.isNull(11)) null else cursor.getString(11)
-        val filesJson = if (cursor.isNull(12)) null else cursor.getString(12)
         val diagnosticOpId = if (cursor.isNull(13)) null else cursor.getString(13)
         val inlineText = if (includeInlineText && !cursor.isNull(14)) cursor.getString(14) else null
 
@@ -445,7 +292,8 @@ class SqliteTransferHistoryStore(
             inlineText = inlineText,
             textCharCount = textCharCount,
             payloadFileName = payloadFileName,
-            filesPayload = HistoryFilesCodec.decode(filesJson),
+            filesPayload = if (includeInlineText) HistoryFilesCodec.decode(cursor.getString(12))
+                else HistoryFilesPayload.EMPTY,
             diagnosticOpId = diagnosticOpId,
         )
     }
@@ -505,8 +353,6 @@ class SqliteTransferHistoryStore(
         const val DATABASE_NAME: String = "transfer_history.db"
         private const val SCHEMA_VERSION: Int = 1
         private const val TABLE_HISTORY: String = "transfer_history"
-        private const val PIN_ORDER_REBALANCE_THRESHOLD: Double = 10_000.0
-        private const val DELETE_CHUNK_SIZE: Int = 400
 
         private const val COL_ID = "id"
         private const val COL_CREATED_AT_MS = "created_at_ms"
@@ -544,19 +390,7 @@ class SqliteTransferHistoryStore(
 
         private val DETAIL_COLUMNS: String = "$LIST_COLUMNS, $COL_INLINE_TEXT"
 
-        internal fun escapeLikePattern(raw: String): String {
-            val sb = StringBuilder(raw.length + 8)
-            for (ch in raw) {
-                when (ch) {
-                    '\\', '%', '_' -> {
-                        sb.append('\\')
-                        sb.append(ch)
-                    }
-
-                    else -> sb.append(ch)
-                }
-            }
-            return sb.toString()
-        }
+        internal fun escapeLikePattern(raw: String): String =
+            RustRuntime.historyPage(-1, -1, "", raw, 1, 0).single()
     }
 }

@@ -1,6 +1,7 @@
 package com.doraemon.windsend.sync
 
 import com.doraemon.windsend.protocol.device.DeviceProfile
+import com.doraemon.windsend.runtime.RustRuntime
 
 internal enum class SyncPlacement { CURRENT, COVERED }
 
@@ -69,26 +70,30 @@ internal class ClipboardSyncStore(
     fun present(destination: SyncDestination?, restoredPausedDeviceId: String? = null) {
         destinationNow = destination
         val retained = owner?.controller
-        if (retained != null && retained.background.value &&
-            (destination == null || destination.deviceId == owner?.deviceId)) {
-            if (destination?.placement != SyncPlacement.CURRENT) retained.onScreenBackgrounded()
-            return
-        }
-        if (owner?.deviceId != destination?.deviceId) {
-            owner?.controller?.dispose()
-            owner = destination?.let {
-                Owner(it.deviceId, ClipboardSyncPage(initiallyPaused = it.deviceId == restoredPausedDeviceId))
+        val action = RustRuntime.present(
+            retained?.background?.value == true, destination != null,
+            owner?.deviceId == destination?.deviceId, destination?.placement == SyncPlacement.CURRENT,
+        )
+        when (action) {
+            0 -> return
+            1 -> {
+                retained?.onScreenBackgrounded()
+                return
+            }
+            2, 5, 6 -> {
+                owner?.controller?.dispose()
+                owner = destination?.let {
+                    Owner(it.deviceId, ClipboardSyncPage(initiallyPaused = it.deviceId == restoredPausedDeviceId))
+                }
             }
         }
-        if (destination != null) {
-            owner?.page?.show(destination.placement)
-            if (destination.placement == SyncPlacement.COVERED) owner?.controller?.onScreenBackgrounded()
-        }
+        if (destination != null) owner?.page?.show(destination.placement)
+        if (action == 4 || action == 6) owner?.controller?.onScreenBackgrounded()
     }
 
     @Synchronized
     fun acquire(deviceId: String): ClipboardSyncController? {
-        // AnimatedContent can still compose the outgoing page after the user exited.
+        // RustTransition can still compose the outgoing page after the user exited.
         val current = owner?.takeIf { it.deviceId == deviceId && it.page.clipboardAccess != null } ?: return null
         val profile = resolveDevice(deviceId) ?: return null
         current.controller?.let {

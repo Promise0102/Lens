@@ -2,17 +2,22 @@ package com.doraemon.windsend.ui.home
 
 import android.content.Intent
 import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.platform.LocalResources
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import com.doraemon.windsend.platform.AppLocaleManager
+import com.doraemon.windsend.platform.HomePickerRoute
+import com.doraemon.windsend.platform.PickerAction
+import com.doraemon.windsend.platform.PickerCall
+import com.doraemon.windsend.platform.PickerContract
+import com.doraemon.windsend.recordPickerDiagnostic
+import com.doraemon.windsend.runtime.AppGraph
 import com.doraemon.windsend.R
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticOperationContext
@@ -27,280 +32,171 @@ import com.doraemon.windsend.platform.OpenContentDocumentsContract
 import com.doraemon.windsend.platform.PickerDiagnosticEvent
 import com.doraemon.windsend.ui.feedback.ActionFeedback
 
-// Android may recreate the entire process before dispatching the result. No URI or file
-// content belongs in saved state, only the user's original choice and correlation data.
+// Save the original recipient and correlation data only, never a URI or payload.
 private data class PendingPicker(
-    val deviceId: String,
-    val opId: String,
-    val kind: String,
-    val startedNanos: Long,
-) : java.io.Serializable
+    val deviceId: String, val opId: String, val kind: String, val startedNanos: Long,
+)
 
-/**
- * Orchestrates Home file, photo/video, and folder pickers with saved target-device state,
- * stripped-ROM fallbacks, non-crashing error feedback, and structured diagnostics.
- */
+/** Registered at the Activity, independent of navigation, composition and
+ * animation. Rust owns attempt ids, fallback order and single-use delivery. */
 internal class HomeFilePickers(
-    private val launchFiles: (deviceId: String, preference: FilePickerPreference) -> Unit,
-    private val launchMedia: (deviceId: String) -> Unit,
-    private val launchFolder: (deviceId: String) -> Unit,
-) {
-    fun pickFiles(deviceId: String, preference: FilePickerPreference) = launchFiles(deviceId, preference)
+    private val activity: ComponentActivity,
+    private val graph: AppGraph,
+    private val onFeedback: (ActionFeedback) -> Unit,
+) : DefaultLifecycleObserver {
+    private val saved = activity.savedStateRegistry.consumeRestoredStateForKey(SAVED_KEY)
+    private val route = HomePickerRoute(saved?.getIntArray("route"))
+    private var owner = saved?.let {
+        PendingPicker(it.getString("device") ?: return@let null, it.getString("op") ?: return@let null,
+            it.getString("kind") ?: return@let null, it.getLong("start"))
+    }
+    private var launcher: ActivityResultLauncher<*>? = null
+    private var disposed = false
 
-    fun pickVisualMedia(deviceId: String) = launchMedia(deviceId)
-
-    fun pickFolder(deviceId: String) = launchFolder(deviceId)
-}
-
-@Composable
-internal fun rememberHomeFilePickers(
-    onUploadFilesToDevice: (String, List<Uri>, DiagnosticOperationContext) -> Unit,
-    onUploadFolderToDevice: (String, Uri, DiagnosticOperationContext) -> Unit,
-    onPostFeedback: (ActionFeedback) -> Unit,
-    nextDiagnosticOpId: () -> String,
-    onRecordPickerDiagnostic: (PickerDiagnosticEvent) -> Unit,
-): HomeFilePickers {
-    val resources = LocalResources.current
-    val latestUploadFiles by rememberUpdatedState(onUploadFilesToDevice)
-    val latestUploadFolder by rememberUpdatedState(onUploadFolderToDevice)
-    val latestPostFeedback by rememberUpdatedState(onPostFeedback)
-    val latestNextOpId by rememberUpdatedState(nextDiagnosticOpId)
-    val latestRecordDiagnostic by rememberUpdatedState(onRecordPickerDiagnostic)
-
-    var pending by rememberSaveable { mutableStateOf<PendingPicker?>(null) }
-
-    fun begin(deviceId: String, kind: String): String? {
-        if (pending != null) return null
-        val started = System.nanoTime()
-        val opId = latestNextOpId()
-        pending = PendingPicker(deviceId, opId, kind, started)
-        latestRecordDiagnostic(
-            PickerDiagnosticEvent(DiagnosticLevel.INFO, "ui.$kind.open", opId, deviceId),
-        )
-        return opId
+    init {
+        activity.lifecycle.addObserver(this)
+        activity.savedStateRegistry.registerSavedStateProvider(SAVED_KEY) {
+            Bundle().apply {
+                putIntArray("route", route.snapshot())
+                owner?.let {
+                    putString("device", it.deviceId)
+                    putString("op", it.opId)
+                    putString("kind", it.kind)
+                    putLong("start", it.startedNanos)
+                }
+            }
+        }
+        val restored = route.resume(owner != null)
+        if (restored != null) register(restored, launch = false) else owner = null
     }
 
-    fun consume(count: Int, upload: (String, DiagnosticOperationContext) -> Unit) {
-        val request = pending ?: return
-        pending = null
-        val returned = System.nanoTime()
-        val result = if (count == 0) "cancelled" else "selected"
-        latestRecordDiagnostic(
-            PickerDiagnosticEvent(
-                level = DiagnosticLevel.INFO,
-                event = "ui.${request.kind}.$result",
-                opId = request.opId,
-                deviceId = request.deviceId,
-                fields = mapOf("count" to count.toString()),
-            ),
-        )
-        if (count > 0) {
-            val timing = RequestTiming(request.kind, request.startedNanos, returned)
-            upload(request.deviceId, DiagnosticOperationContext(request.opId, timing))
+    override fun onDestroy(owner: LifecycleOwner) {
+        disposed = true
+        launcher?.unregister()
+        launcher = null
+        this.owner = null
+    }
+
+    private fun register(call: PickerCall, launch: Boolean = true, packageName: String? = null) {
+        fun <I, O> attach(contract: ActivityResultContract<I, O>, argument: I, values: (O) -> List<Uri>) {
+            val active = activity.activityResultRegistry.register(call.key, contract) { result ->
+                consume(call.id, values(result))
+            }
+            // Registering a restored key may dispatch synchronously.
+            if (owner == null || disposed) {
+                active.unregister()
+                return
+            }
+            launcher = active
+            if (launch) try {
+                active.launch(argument)
+            } catch (error: Exception) {
+                active.unregister()
+                launcher = null
+                throw error
+            }
+        }
+        when (call.contract) {
+            PickerContract.Document -> attach(ActivityResultContracts.OpenMultipleDocuments(), arrayOf("*/*")) { it }
+            PickerContract.Content -> attach(OpenContentDocumentsContract(), ContentPickerRequest()) { it }
+            PickerContract.Custom -> attach(OpenContentDocumentsContract(), ContentPickerRequest(packageName)) { it }
+            PickerContract.Photos -> attach(ActivityResultContracts.PickMultipleVisualMedia(),
+                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) { it }
+            PickerContract.MediaContent -> attach(OpenContentDocumentsContract(),
+                ContentPickerRequest(mimeTypes = FilePickerIntentFactory.VISUAL_MEDIA_MIME_TYPES)) { it }
+            PickerContract.Tree -> attach(ActivityResultContracts.OpenDocumentTree(), null) { listOfNotNull(it) }
         }
     }
 
-    fun deliverPickedFiles(uris: List<Uri>) {
-        consume(uris.size) { id, operation -> latestUploadFiles(id, uris, operation) }
-    }
-
-    val openDocumentsLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenMultipleDocuments(),
-    ) { uris ->
-        deliverPickedFiles(uris)
-    }
-
-    val getContentLauncher = rememberLauncherForActivityResult(
-        contract = OpenContentDocumentsContract(),
-    ) { uris ->
-        deliverPickedFiles(uris)
-    }
-
-    val visualMediaLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickMultipleVisualMedia(),
-    ) { uris ->
-        deliverPickedFiles(uris)
-    }
-
-    val folderPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocumentTree(),
-    ) { treeUri ->
-        consume(if (treeUri != null) 1 else 0) { id, operation ->
-            latestUploadFolder(id, checkNotNull(treeUri), operation)
+    private fun consume(id: Int, values: List<Uri>) {
+        if (disposed) return
+        val request = owner ?: return
+        val action = route.result(id, values.isNotEmpty())
+        if (action == PickerAction.Ignore) return
+        owner = null
+        val registered = launcher
+        launcher = null
+        // ActivityResultRegistry removes the launched key after the callback.
+        // Unregister that exact launcher only after dispatch has returned.
+        if (registered != null) activity.window.decorView.post { registered.unregister() }
+        val timing = RequestTiming(request.kind, request.startedNanos, System.nanoTime())
+        val operation = DiagnosticOperationContext(request.opId, timing)
+        val result = if (action == PickerAction.Cancel) "cancelled" else "selected"
+        report(request, result, mapOf("count" to values.size.toString()))
+        when (action) {
+            PickerAction.Files -> graph.startFileUpload(deviceId = request.deviceId, uris = values, operation = operation)
+            PickerAction.Folder -> graph.startFolderUpload(deviceId = request.deviceId, treeUri = values.single(), operation = operation)
+            else -> Unit
         }
     }
 
-    return remember(
-        resources,
-        openDocumentsLauncher,
-        getContentLauncher,
-        visualMediaLauncher,
-        folderPickerLauncher,
-    ) {
-        HomeFilePickers(
-            launchFiles = launch@{ deviceId, preference ->
-                val opId = begin(deviceId, "file_picker") ?: return@launch
-                val outcome = FilePickerLaunchCoordinator.launchFilePicker(
-                    preference = preference,
-                    launchSystemDocument = { openDocumentsLauncher.launch(arrayOf("*/*")) },
-                    launchSystemContent = { getContentLauncher.launch(ContentPickerRequest()) },
-                    launchCustomApp = { packageName ->
-                        getContentLauncher.launch(ContentPickerRequest(packageName = packageName))
-                    },
-                )
-                when (outcome) {
-                    is FilePickerAttemptOutcome.Launched -> {
-                        val fallbackFrom = outcome.fallbackFrom
-                        if (fallbackFrom != null) {
-                            val err = outcome.fallbackError
-                            latestRecordDiagnostic(
-                                PickerDiagnosticEvent(
-                                    level = DiagnosticLevel.WARN,
-                                    event = "ui.file_picker.fallback",
-                                    opId = opId,
-                                    deviceId = deviceId,
-                                    fields = mapOf(
-                                        "configuredMode" to fallbackFrom.wireMode,
-                                        "fallbackMode" to outcome.modeUsed.wireMode,
-                                        "errorType" to (err?.let { it::class.java.simpleName } ?: "unknown"),
-                                    ),
-                                ),
-                            )
-                        }
-                    }
+    private fun report(request: PendingPicker, suffix: String, fields: Map<String, String> = emptyMap(),
+        level: DiagnosticLevel = DiagnosticLevel.INFO, error: Throwable? = null) {
+        recordPickerDiagnostic(graph, PickerDiagnosticEvent(level, "ui." + request.kind + "." + suffix,
+            request.opId, request.deviceId, error?.let(FilePickerLaunchCoordinator::classifyLaunchError), fields))
+    }
 
-                    is FilePickerAttemptOutcome.Failed -> {
-                        pending = null
-                        val customPkg = (outcome.configuredPreference as? FilePickerPreference.CustomApp)?.packageName
-                        val fields = LinkedHashMap<String, String>(5).apply {
-                            put("configuredMode", outcome.configuredPreference.wireMode)
-                            put("fallbackAttempted", outcome.fallbackAttempted.toString())
-                            if (customPkg != null) {
-                                put("targetPackage", customPkg)
-                            }
-                            put("errorType", outcome.error::class.java.simpleName)
-                            put("errorMessage", outcome.error.message ?: "no message")
-                        }
-                        latestRecordDiagnostic(
-                            PickerDiagnosticEvent(
-                                level = DiagnosticLevel.ERROR,
-                                event = "ui.file_picker.launch_failed",
-                                opId = opId,
-                                deviceId = deviceId,
-                                errorKind = FilePickerLaunchCoordinator.classifyLaunchError(outcome.error),
-                                fields = fields,
-                            ),
-                        )
-                        val message = if (customPkg != null) {
-                            resources.getString(R.string.err_custom_file_picker_unavailable, customPkg)
-                        } else {
-                            resources.getString(R.string.err_file_picker_unavailable)
-                        }
-                        latestPostFeedback(
-                            ActionFeedback(
-                                id = 0L,
-                                message = message,
-                                isError = true,
-                                diagnosticOpId = opId,
-                            ),
-                        )
-                    }
-                }
-            },
-            launchMedia = launch@{ deviceId ->
-                val opId = begin(deviceId, "media_picker") ?: return@launch
-                val outcome = FilePickerLaunchCoordinator.launchGuarded(
-                    primary = {
-                        visualMediaLauncher.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
-                        )
-                    },
-                    fallback = {
-                        getContentLauncher.launch(
-                            ContentPickerRequest(mimeTypes = FilePickerIntentFactory.VISUAL_MEDIA_MIME_TYPES),
-                        )
-                    },
-                )
-                when (outcome) {
-                    is GuardedPickerAttemptOutcome.Launched -> {
-                        if (outcome.usedFallback) {
-                            val err = outcome.fallbackError
-                            latestRecordDiagnostic(
-                                PickerDiagnosticEvent(
-                                    level = DiagnosticLevel.WARN,
-                                    event = "ui.media_picker.fallback",
-                                    opId = opId,
-                                    deviceId = deviceId,
-                                    fields = mapOf(
-                                        "fallbackAction" to Intent.ACTION_GET_CONTENT,
-                                        "errorType" to (err?.let { it::class.java.simpleName } ?: "unknown"),
-                                    ),
-                                ),
-                            )
-                        }
-                    }
+    private fun begin(deviceId: String, kind: String): PendingPicker? {
+        if (disposed || owner != null) return null
+        val request = PendingPicker(deviceId, graph.diagnostics.nextOperationId(), kind, System.nanoTime())
+        owner = request
+        report(request, "open")
+        return request
+    }
 
-                    is GuardedPickerAttemptOutcome.Failed -> {
-                        pending = null
-                        latestRecordDiagnostic(
-                            PickerDiagnosticEvent(
-                                level = DiagnosticLevel.ERROR,
-                                event = "ui.media_picker.launch_failed",
-                                opId = opId,
-                                deviceId = deviceId,
-                                errorKind = FilePickerLaunchCoordinator.classifyLaunchError(outcome.error),
-                                fields = mapOf(
-                                    "fallbackAttempted" to outcome.fallbackAttempted.toString(),
-                                    "errorType" to outcome.error::class.java.simpleName,
-                                    "errorMessage" to (outcome.error.message ?: "no message"),
-                                ),
-                            ),
-                        )
-                        latestPostFeedback(
-                            ActionFeedback(
-                                id = 0L,
-                                message = resources.getString(R.string.err_media_picker_unavailable),
-                                isError = true,
-                                diagnosticOpId = opId,
-                            ),
-                        )
-                    }
-                }
-            },
-            launchFolder = launch@{ deviceId ->
-                val opId = begin(deviceId, "folder_picker") ?: return@launch
-                val outcome = FilePickerLaunchCoordinator.launchGuarded(
-                    primary = { folderPickerLauncher.launch(null) },
-                )
-                if (outcome is GuardedPickerAttemptOutcome.Failed) {
-                    pending = null
-                    latestRecordDiagnostic(
-                        PickerDiagnosticEvent(
-                            level = DiagnosticLevel.ERROR,
-                            event = "ui.folder_picker.launch_failed",
-                            opId = opId,
-                            deviceId = deviceId,
-                            errorKind = FilePickerLaunchCoordinator.classifyLaunchError(outcome.error),
-                            fields = mapOf(
-                                "purpose" to PURPOSE_UPLOAD_FOLDER,
-                                "action" to Intent.ACTION_OPEN_DOCUMENT_TREE,
-                                "errorType" to outcome.error::class.java.simpleName,
-                                "errorMessage" to (outcome.error.message ?: "no message"),
-                            ),
-                        ),
-                    )
-                    latestPostFeedback(
-                        ActionFeedback(
-                            id = 0L,
-                            message = resources.getString(R.string.err_folder_picker_unavailable),
-                            isError = true,
-                            diagnosticOpId = opId,
-                        ),
-                    )
-                }
-            },
-        )
+    private fun failed(request: PendingPicker, failure: Throwable, message: Int,
+        extra: Map<String, String>, packageName: String? = null) {
+        if (request !== owner) return
+        owner = null
+        report(request, "launch_failed", extra + mapOf(
+            "errorType" to failure::class.java.simpleName, "errorMessage" to (failure.message ?: "no message")
+        ), DiagnosticLevel.ERROR, failure)
+        val resources = if (Build.VERSION.SDK_INT >= 33) activity.resources else activity.createConfigurationContext(
+            AppLocaleManager.localizedConfiguration(activity.resources.configuration, graph.settings.value.appLanguage),
+        ).resources
+        val text = if (packageName == null) resources.getString(message) else resources.getString(message, packageName)
+        onFeedback(ActionFeedback(id = 0L, message = text, isError = true, diagnosticOpId = request.opId))
+    }
+
+    fun pickFiles(deviceId: String, preference: FilePickerPreference) {
+        val request = begin(deviceId, "file_picker") ?: return
+        val packageName = (preference as? FilePickerPreference.CustomApp)?.packageName
+        val outcome = FilePickerLaunchCoordinator.launchFilePicker(preference, route) { register(it, packageName = packageName) }
+        when (outcome) {
+            is FilePickerAttemptOutcome.Launched -> if (outcome.fallbackFrom != null) report(request, "fallback", mapOf(
+                "configuredMode" to preference.wireMode, "fallbackMode" to outcome.modeUsed.wireMode,
+                "errorType" to (outcome.fallbackError?.let { it::class.java.simpleName } ?: "unknown"),
+            ), DiagnosticLevel.WARN)
+            is FilePickerAttemptOutcome.Failed -> failed(request, outcome.error,
+                if (packageName == null) R.string.err_file_picker_unavailable else R.string.err_custom_file_picker_unavailable,
+                buildMap {
+                    put("configuredMode", preference.wireMode)
+                    put("fallbackAttempted", outcome.fallbackAttempted.toString())
+                    if (packageName != null) put("targetPackage", packageName)
+                }, packageName)
+        }
+    }
+
+    fun pickVisualMedia(deviceId: String) {
+        val request = begin(deviceId, "media_picker") ?: return
+        when (val result = route.launch(PickerContract.Photos) { register(it) }) {
+            is GuardedPickerAttemptOutcome.Launched -> if (result.usedFallback) report(request, "fallback", mapOf(
+                "fallbackAction" to Intent.ACTION_GET_CONTENT,
+                "errorType" to (result.fallbackError?.let { it::class.java.simpleName } ?: "unknown"),
+            ), DiagnosticLevel.WARN)
+            is GuardedPickerAttemptOutcome.Failed -> failed(request, result.error, R.string.err_media_picker_unavailable,
+                mapOf("fallbackAttempted" to result.fallbackAttempted.toString()))
+        }
+    }
+
+    fun pickFolder(deviceId: String) {
+        val request = begin(deviceId, "folder_picker") ?: return
+        val result = route.launch(PickerContract.Tree) { register(it) }
+        if (result is GuardedPickerAttemptOutcome.Failed) failed(request, result.error, R.string.err_folder_picker_unavailable,
+            mapOf("purpose" to "upload_folder", "action" to Intent.ACTION_OPEN_DOCUMENT_TREE))
+    }
+
+    private companion object {
+        const val SAVED_KEY = "windsend.home.picker"
     }
 }
-
-private const val PURPOSE_UPLOAD_FOLDER = "upload_folder"

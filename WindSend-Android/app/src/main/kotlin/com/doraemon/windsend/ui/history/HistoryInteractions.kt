@@ -9,9 +9,17 @@ import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.history.HistoryFileItem
 import com.doraemon.windsend.history.TransferHistoryEntry
+import com.doraemon.windsend.ui.rust.RustUi
+import com.doraemon.windsend.ui.rust.bit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+
+// Pass identity comparisons, never the history body, operation ID or selected device.
+private enum class Change { OPEN, DISMISS, CONFIRM, LOOKUP, REFRESH, UPDATED, MERGE, RESTORE }
+
+private fun Change.command(a: Boolean, b: Boolean = false, c: Boolean = false): Int =
+    RustUi.page(39, intArrayOf(ordinal, a.bit(), b.bit(), c.bit()))[0]
 
 internal sealed class HistoryMenuAnchor(val traceName: String) {
     data object Toolbar : HistoryMenuAnchor("toolbar_menu")
@@ -45,10 +53,13 @@ internal sealed class HistoryInteraction(val traceName: String) {
             require(row.id == entry.id)
             // Only pin metadata changes after insertion. An ID lookup can supply the inline
             // body, but the lighter list projection must never evict it from the sheet.
-            if (entry.inlineText == null && row.inlineText != null) {
-                entry = row
-            } else if (entry.isPinned != row.isPinned || entry.pinOrder != row.pinOrder) {
-                entry = entry.copy(isPinned = row.isPinned, pinOrder = row.pinOrder)
+            val update = Change.MERGE.command(
+                entry.inlineText != null, row.inlineText != null,
+                entry.isPinned != row.isPinned || entry.pinOrder != row.pinOrder,
+            )
+            when (update) {
+                1 -> entry = row
+                2 -> entry = entry.copy(isPinned = row.isPinned, pinOrder = row.pinOrder)
             }
         }
     }
@@ -87,7 +98,8 @@ internal class HistoryInteractions(
         }
 
     fun show(next: HistoryInteraction) {
-        if (next is HistoryInteraction.Overlay && next.parent != null && next.parent !== current) return
+        val parent = (next as? HistoryInteraction.Overlay)?.parent
+        if (Change.OPEN.command(parent != null, parent === current) == 0) return
         if (next is HistoryInteraction.Confirmation) traceConfirmation(next, "opened")
         if (next is HistoryInteraction.Lookup.Incoming) {
             diagnostics.record(
@@ -118,15 +130,19 @@ internal class HistoryInteractions(
 
     // A window can still deliver events after another opening of the very same record.
     fun dismiss(owner: HistoryInteraction): Boolean {
-        if (current !== owner) return false
-        current = (owner as? HistoryInteraction.Overlay)?.parent ?: HistoryInteraction.Browsing
+        val parent = (owner as? HistoryInteraction.Overlay)?.parent
+        current = when (Change.DISMISS.command(current === owner, parent != null)) {
+            1 -> HistoryInteraction.Browsing
+            2 -> checkNotNull(parent)
+            else -> return false
+        }
         if (owner is HistoryInteraction.Confirmation) traceConfirmation(owner, "dismissed")
         return true
     }
 
     // Committing retires the sheet as well, before any asynchronous delete or send can start.
     fun confirm(owner: HistoryInteraction.Confirmation, action: (TransferHistoryEntry) -> Unit) {
-        if (current !== owner) {
+        if (Change.CONFIRM.command(current === owner) == 0) {
             traceConfirmation(owner, "superseded")
             return
         }
@@ -172,11 +188,11 @@ internal class HistoryInteractions(
             return
         }
         currentCoroutineContext().ensureActive()
-        when {
-            current !== request -> traceLookup(request, "superseded", result)
-            result != null -> {
+        when (Change.LOOKUP.command(current === request, result != null)) {
+            0 -> traceLookup(request, "superseded", result)
+            1 -> {
                 traceLookup(request, "opened", result)
-                show(HistoryInteraction.Detail(result, HistoryInteraction.Detail.Origin.LOOKUP))
+                show(HistoryInteraction.Detail(checkNotNull(result), HistoryInteraction.Detail.Origin.LOOKUP))
             }
             else -> {
                 traceLookup(request, "missing")
@@ -213,7 +229,7 @@ internal class HistoryInteractions(
         currentCoroutineContext().ensureActive()
         // A list tap during reload uses the previous page. A notification or restoration
         // that opened meanwhile has its own database snapshot, possibly newer than this page.
-        if (open !== detailAtStart && open.origin == HistoryInteraction.Detail.Origin.LOOKUP) {
+        if (Change.REFRESH.command(open === detailAtStart, open.origin == HistoryInteraction.Detail.Origin.LOOKUP) == 0) {
             traceRefresh(open, "newer_lookup")
             return
         }
@@ -233,15 +249,15 @@ internal class HistoryInteractions(
             throw error
         }
         currentCoroutineContext().ensureActive()
-        when {
-            detail !== open -> traceRefresh(open, "superseded")
-            updated == null -> {
+        when (val result = Change.UPDATED.command(detail === open, updated != null, open === detailAtStart)) {
+            0 -> traceRefresh(open, "superseded")
+            1 -> {
                 traceRefresh(open, "deleted")
                 current = HistoryInteraction.Browsing
             }
             else -> {
-                open.refreshFrom(updated)
-                if (open !== detailAtStart) traceRefresh(open, "opened_during_reload")
+                open.refreshFrom(checkNotNull(updated))
+                if (result == 2) traceRefresh(open, "opened_during_reload")
             }
         }
     }
@@ -272,9 +288,9 @@ internal class HistoryInteractions(
                 }
             },
             restore = { saved ->
-                val target = when {
-                    OP_ID in saved -> HistoryInteraction.Lookup.Incoming(saved.getValue(OP_ID) as String)
-                    ENTRY_ID in saved -> HistoryInteraction.Lookup.Restore(saved.getValue(ENTRY_ID) as Long)
+                val target = when (Change.RESTORE.command(OP_ID in saved, ENTRY_ID in saved)) {
+                    1 -> HistoryInteraction.Lookup.Incoming(saved.getValue(OP_ID) as String)
+                    2 -> HistoryInteraction.Lookup.Restore(saved.getValue(ENTRY_ID) as Long)
                     else -> HistoryInteraction.Browsing
                 }
                 HistoryInteractions(diagnostics, target)

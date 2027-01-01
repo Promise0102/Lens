@@ -95,3 +95,18 @@ test('old snapshots default to zero and settings follow native confirmations and
   assert.equal(state.dynamicIsland.compactTimeFont,5);
   assert.equal(state.dynamicIsland.clockStyle,'flip');
 });
+
+test('the compact time panel keeps both selections while disabled or waiting for a save',()=>{
+  for(const compactTimeEnabled of [false,true])for(const status of ['idle','loading','saving','unavailable']){
+    const state=receive(initialState(),{compactTimeEnabled,compactFace:6,compactTimeFont:4});
+    state.dynamicIslandStatus=status;
+    const page=islandPage(state,'time');
+    const buttons=[...page.matchAll(/<button [^>]+data-island-time="[^"]+"[^>]*>/g)].map(m=>m[0]);
+    assert.equal(buttons.length,14);
+    assert.equal(buttons.filter(b=>b.includes('disabled')).length,!compactTimeEnabled||status!=='idle'?14:0);
+    assert.equal(buttons.filter(b=>b.includes('aria-pressed="true"')).length,2);
+    assert.match(page,/<span data-time-face><\/span>/);
+    assert.match(page,/<span data-time-clock><svg/);
+    assert.match(page,/class="island-time-content" data-style="6\/4"/);
+  }
+});

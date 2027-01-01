@@ -1,229 +1,103 @@
 #include "platform/windows/organizer/organizer_icons.h"
 #include "platform/windows/shell_location.h"
 #include "platform/windows/organizer/organizer_icon_client.h"
-#include <windows.h>
-#include <algorithm>
-#include <deque>
-#include <future>
-#include <map>
-#include <mutex>
-#include <set>
-#include <string_view>
-#include <thread>
+#include <utility>
 
 namespace lume::platform::windows {
 namespace {
-std::atomic_uint workers{0};
-bool Local(const std::wstring& path){
-    return path.size()>=3&&path.size()<=32767&&
-        ((path[0]>=L'A'&&path[0]<=L'Z')||(path[0]>=L'a'&&path[0]<=L'z'))&&
-        path[1]==L':'&&(path[2]==L'\\'||path[2]==L'/')&&path.find(L'\0')==std::wstring::npos;
-}
-}
-unsigned OrganizerIconPixelsForDpi(unsigned dpi){
-    // Grid icons are 44 DIP (list/collapsed icons are smaller). Keep the
-    // original 64px floor and request real pixels for higher-DPI displays.
-    return static_cast<unsigned>(std::clamp<std::uint64_t>(
-        (static_cast<std::uint64_t>(dpi)*44+95)/96,64,256));
-}
-struct OrganizerIconCache::Impl {
-    struct CachedIcon {
-        std::shared_ptr<const WidgetBitmap> pixels;
-        unsigned requestedSize=0;
-        ULONGLONG retryAfter=0;
-        std::uint64_t used=0;
-    };
-    Impl(Loader loader,bool keepRecent,std::size_t maxWanted)
-        : loader(std::move(loader)),keepRecent(keepRecent),maxWanted(maxWanted){}
-    ~Impl(){Stop();}
-    // Called under mutex. Active paths never lose their pixels to another tab.
-    void Trim(bool inactiveChanged){
-        const auto budget=std::max(MaxIconPaths,wanted.size());
-        // At 64 px the old 256-entry history is at most 4 MiB. For high DPI
-        // keep the same byte budget for history, never for requested icons.
-        constexpr std::size_t historyBytes=4u*1024u*1024u;
-        if(cache.size()>budget+1 || (keepRecent && inactiveChanged)){
-            const auto bytes=[](const CachedIcon& icon) {
-                return icon.pixels ? icon.pixels->pixels.capacity()*sizeof(std::uint32_t) : std::size_t{};
-            };
-            std::size_t total=0;
-            std::vector<decltype(cache)::iterator> inactive;
-            for(auto it=cache.begin();it!=cache.end();++it) {
-                if(wanted.count(it->first))continue;
-                total+=bytes(it->second);
-                inactive.push_back(it);
-            }
-            if(cache.size()<=budget&&total<=historyBytes)return;
-            std::sort(inactive.begin(),inactive.end(),[](auto a,auto b){return a->second.used<b->second.used;});
-            for(const auto it:inactive){
-                if(cache.size()<=budget&&total<=historyBytes)break;
-                total-=bytes(it->second);
-                attempts.erase(it->first);
-                cache.erase(it);
-            }
-            return;
-        }
-        while(cache.size()>budget){
-            auto oldest=cache.end();
-            for(auto it=cache.begin();it!=cache.end();++it)
-                if(!wanted.count(it->first)&&(oldest==cache.end()||it->second.used<oldest->second.used))oldest=it;
-            if(oldest==cache.end())break;
-            attempts.erase(oldest->first);cache.erase(oldest);
-        }
-    }
-    bool SetPaths(const std::vector<std::wstring>& paths,Notify nextNotify,unsigned pixelSize){
-        if(!pixelSize||pixelSize>256)return false;
-        std::set<std::wstring> nextWanted;
-        for(const auto& path:paths){
-            if(!Local(path)&&!IsDockShellTarget(path))return false;
-            nextWanted.insert(path);
-        }
-        // Count unique paths: the Dock often supplies the same executable via
-        // pinned, running and launchpad entries. Validate before touching the
-        // live cache so a rejected update keeps the previous icons.
-        if(nextWanted.size()>maxWanted)return false;
-        if(nextWanted.empty()&&!keepRecent){Stop();return true;}
-        bool launch=false,reap=false;
-        {
-            std::lock_guard<std::mutex> lock(mutex);
-            wanted=std::move(nextWanted);notify=std::move(nextNotify);
-            if(pixelSize!=requestedSize){requestedSize=pixelSize;attempts.clear();}
-            for(auto it=cache.begin();it!=cache.end();){
-                if(!keepRecent&&!wanted.count(it->first))it=cache.erase(it);
-                else{if(wanted.count(it->first))it->second.used=++useSerial;++it;}
-            }
-            Trim(true);
-            for(auto it=attempts.begin();it!=attempts.end();){
-                if(!wanted.count(it->first)&&(!keepRecent||!cache.count(it->first)))it=attempts.erase(it);else ++it;
-            }
-            queue.clear();
-            std::set<std::wstring_view> queued;
-            for(const auto& path:paths){
-                const auto found=cache.find(path);
-                if((found==cache.end()||found->second.requestedSize!=requestedSize)&&
-                   !(path==loading&&loadingSize==requestedSize)&&
-                   queued.insert(path).second)queue.push_back(path);
-            }
-            // The worker changes accepting under this same lock before ending
-            // an empty batch. No enqueue can fall between that check and exit.
-            reap=worker.joinable()&&!accepting;
-            launch=!queue.empty()&&!accepting;
-            if(launch)accepting=true;
-        }
-        if(reap)worker.join();
-        if(launch){
-            cancelled=false;
-            std::promise<bool> ready;auto initialized=ready.get_future();
-            try{
-                worker=std::thread([this,ready=std::move(ready)]()mutable{Run(std::move(ready));});
-            }catch(...){Stop();return false;}
-            if(!initialized.get()){Stop();return false;}
-        }
-        return true;
-    }
-    void Run(std::promise<bool> ready){
-        OrganizerIconExtractor extractor;
-        ++workers;ready.set_value(true);
-        for(;;){
-            std::wstring path;unsigned pixelSize=0;
-            {
-                std::lock_guard<std::mutex> lock(mutex);
-                if(cancelled||queue.empty()){accepting=false;break;}
-                path=std::move(queue.front());queue.pop_front();loading=path;
-                pixelSize=requestedSize;loadingSize=pixelSize;
-                ++attempts[path];
-            }
-            std::shared_ptr<const WidgetBitmap> pixels;
-            try{pixels=loader?loader(path,cancelled,pixelSize):extractor.Read(path,cancelled,pixelSize);}catch(...){}
-            // Keep the bound even for an injected or faulty decoder.
-            if(pixels&&(!pixels->width||!pixels->height||pixels->width>256||pixels->height>256||
-                pixels->pixels.size()!=static_cast<std::size_t>(pixels->width)*pixels->height))pixels.reset();
-            Notify callback;
-            {
-                std::lock_guard<std::mutex> lock(mutex);
-                loading.clear();loadingSize=0;
-                if(cancelled){accepting=false;break;}
-                const bool active=wanted.count(path)!=0;
-                if((active||keepRecent)&&pixelSize==requestedSize){
-                    // A cold Shell lookup may fail once. Retry only inside this
-                    // finite batch; a permanent miss must not retain a worker
-                    // or restart extraction on every repaint.
-                    if(!pixels&&active&&attempts[path]%2==1&&attempts[path]<6)queue.push_back(path);
-                    else{
-                        auto& entry=cache[path];
-                        if(pixels)entry.pixels=std::move(pixels);
-                        entry.used=++useSerial;
-                        entry.retryAfter=GetTickCount64()+(attempts[path]<=2?5000:30000);
-                        entry.requestedSize=pixelSize;if(active)callback=notify;
-                        Trim(!active);
-                    }
-                }
-            }
-            if(callback){try{callback();}catch(...){}}
-        }
-        extractor.Stop();--workers;
-    }
-    bool RetryMissing(){
-        std::vector<std::wstring> paths;Notify callback;unsigned size=0;bool retry=false;
-        {
-            std::lock_guard<std::mutex> lock(mutex);
-            for(auto& [path,entry]:cache)
-                if(wanted.count(path)&&!entry.pixels&&entry.requestedSize==requestedSize&&attempts[path]<6&&GetTickCount64()>=entry.retryAfter){
-                    entry.requestedSize=0;retry=true;
-                }
-            if(!retry)return true;
-            paths.assign(wanted.begin(),wanted.end());callback=notify;size=requestedSize;
-        }
-        return SetPaths(paths,std::move(callback),size);
-    }
-    void Suspend(){
-        cancelled=true;
-        if(worker.joinable())worker.join();
-        std::lock_guard<std::mutex> lock(mutex);
-        wanted.clear();queue.clear();loading.clear();loadingSize=0;notify={};accepting=false;
-    }
-    void SuspendExcept(const std::vector<std::wstring>& paths){
-        Suspend();
-        std::lock_guard<std::mutex> lock(mutex);
-        std::set<std::wstring_view> retain;
-        for(const auto& path:paths)retain.emplace(path);
-        for(auto it=cache.begin();it!=cache.end();){
-            if(!retain.count(it->first))it=cache.erase(it);
-            else ++it;
-        }
-        for(auto it=attempts.begin();it!=attempts.end();){
-            if(!cache.count(it->first))it=attempts.erase(it);
-            else ++it;
-        }
-    }
-    void Stop(){
-        Suspend();
-        std::lock_guard<std::mutex> lock(mutex);
-        cache.clear();attempts.clear();
-    }
-    std::shared_ptr<const WidgetBitmap> Find(const std::wstring& path)const{
-        std::lock_guard<std::mutex> lock(mutex);
-        const auto it=cache.find(path);return it==cache.end()?nullptr:it->second.pixels;
-    }
-    Loader loader;const bool keepRecent;const std::size_t maxWanted;Notify notify;std::thread worker;
-    mutable std::mutex mutex;bool accepting=false;
+using Pixels=std::shared_ptr<const WidgetBitmap>;
+using Notify=OrganizerIconCache::Notify;
+struct Host {
+    OrganizerIconCache::Loader loader;
     std::atomic_bool cancelled{false};
-    std::set<std::wstring> wanted;
-    std::map<std::wstring,CachedIcon> cache;
-    std::map<std::wstring,unsigned> attempts;
-    std::deque<std::wstring> queue;std::wstring loading;
-    unsigned requestedSize=64,loadingSize=0;
-    std::uint64_t useSerial=0;
+};
+struct Cache;
+struct Wide {const wchar_t* data;std::size_t length;};
+struct Paths {const Wide* data;std::size_t count;};
+struct Image {Pixels* handle;unsigned width,height;std::size_t length,capacity;};
+struct Api {
+    bool (*shell)(Wide) noexcept;
+    void (*cancel)(Host*,bool) noexcept;
+    OrganizerIconExtractor* (*open)(Host*) noexcept;
+    void (*close)(OrganizerIconExtractor*) noexcept;
+    Image (*load)(Host*,OrganizerIconExtractor*,Wide,unsigned) noexcept;
+    void (*release)(Pixels*) noexcept;
+    void (*copy)(const Pixels*,Pixels*) noexcept;
+    void (*post)(const Notify*) noexcept;
+    void (*forget)(Notify*) noexcept;
+};
+static_assert(sizeof(Api)==72 && sizeof(Image)==32 && sizeof(Wide)==16 && sizeof(Paths)==16);
+static_assert(MaxIconPaths==256);
+extern "C" {
+unsigned lens_organizer_icon_pixels(unsigned) noexcept;
+Cache* lens_organizer_cache_new(const Api*,Host*,bool,std::size_t) noexcept;
+void lens_organizer_cache_free(Cache*) noexcept;
+bool lens_organizer_cache_set(Cache*,Paths,Notify*,unsigned) noexcept;
+bool lens_organizer_cache_retry(Cache*) noexcept;
+void lens_organizer_cache_find(const Cache*,Wide,Pixels*) noexcept;
+std::size_t lens_organizer_cache_count(const Cache*) noexcept;
+void lens_organizer_cache_suspend(Cache*,Paths,bool) noexcept;
+unsigned lens_organizer_cache_workers() noexcept;
+}
+const Api api{
+    [](Wide path) noexcept {return IsDockShellTarget({path.data,path.length});},
+    [](Host* host,bool value) noexcept {host->cancelled=value;},
+    [](Host* host) noexcept -> OrganizerIconExtractor* {
+        try {return host->loader ? nullptr : new OrganizerIconExtractor();}
+        catch (...) {return nullptr;}
+    },
+    [](OrganizerIconExtractor* extractor) noexcept {delete extractor;},
+    [](Host* host,OrganizerIconExtractor* extractor,Wide path,unsigned size) noexcept -> Image {
+        try {
+            const std::wstring key(path.data,path.length);
+            Pixels pixels;
+            if (host->loader) pixels=host->loader(key,host->cancelled,size);
+            else if (extractor) pixels=extractor->Read(key,host->cancelled,size);
+            if (!pixels) return {};
+            return {new Pixels(pixels),pixels->width,pixels->height,pixels->pixels.size(),pixels->pixels.capacity()};
+        } catch (...) {return {};}
+    },
+    [](Pixels* p) noexcept {delete p;},
+    [](const Pixels* value,Pixels* out) noexcept {*out=*value;},
+    [](const Notify* notify) noexcept {try {(*notify)();} catch (...) {}},
+    [](Notify* p) noexcept {delete p;},
+};
+std::vector<Wide> Borrow(const std::vector<std::wstring>& paths) {
+    std::vector<Wide> result;
+    result.reserve(paths.size());
+    for (const auto& path:paths) result.push_back({path.data(),path.size()});
+    return result;
+}
+}
+
+unsigned OrganizerIconPixelsForDpi(unsigned dpi) {return lens_organizer_icon_pixels(dpi);}
+struct OrganizerIconCache::Impl {
+    // The cache joins its Rust worker before releasing the native loader.
+    Host host;
+    std::unique_ptr<Cache,decltype(&lens_organizer_cache_free)> cache;
+    Impl(Loader loader,bool keepRecent,std::size_t maxWanted)
+        :host{std::move(loader)},cache(lens_organizer_cache_new(&api,&host,keepRecent,maxWanted),lens_organizer_cache_free){}
 };
 OrganizerIconCache::OrganizerIconCache(Loader loader,bool keepRecent,std::size_t maxWanted)
     :impl_(std::make_unique<Impl>(std::move(loader),keepRecent,maxWanted)){}
 OrganizerIconCache::~OrganizerIconCache()=default;
-bool OrganizerIconCache::SetPaths(const std::vector<std::wstring>& paths,Notify notify,unsigned pixelSize){return impl_->SetPaths(paths,std::move(notify),pixelSize);}
-bool OrganizerIconCache::RetryMissing(){return impl_->RetryMissing();}
-std::shared_ptr<const WidgetBitmap> OrganizerIconCache::Find(const std::wstring& path)const{return impl_->Find(path);}
-std::size_t OrganizerIconCache::CachedPaths()const{std::lock_guard<std::mutex> lock(impl_->mutex);return impl_->cache.size();}
-void OrganizerIconCache::Suspend(){impl_->Suspend();}
-void OrganizerIconCache::SuspendExcept(const std::vector<std::wstring>& paths){impl_->SuspendExcept(paths);}
-void OrganizerIconCache::Stop(){impl_->Stop();}
-unsigned OrganizerIconCache::ActiveWorkers(){return workers.load();}
+bool OrganizerIconCache::SetPaths(const std::vector<std::wstring>& paths,Notify notify,unsigned pixelSize) {
+    const auto view=Borrow(paths);
+    return lens_organizer_cache_set(impl_->cache.get(),{view.data(),view.size()},
+        notify ? new Notify(std::move(notify)) : nullptr,pixelSize);
+}
+bool OrganizerIconCache::RetryMissing(){return lens_organizer_cache_retry(impl_->cache.get());}
+std::shared_ptr<const WidgetBitmap> OrganizerIconCache::Find(const std::wstring& path)const {
+    Pixels result;
+    lens_organizer_cache_find(impl_->cache.get(),{path.data(),path.size()},&result);
+    return result;
+}
+std::size_t OrganizerIconCache::CachedPaths()const{return lens_organizer_cache_count(impl_->cache.get());}
+void OrganizerIconCache::Suspend(){lens_organizer_cache_suspend(impl_->cache.get(),{},false);}
+void OrganizerIconCache::SuspendExcept(const std::vector<std::wstring>& paths) {
+    const auto view=Borrow(paths);
+    lens_organizer_cache_suspend(impl_->cache.get(),{view.data(),view.size()},true);
+}
+void OrganizerIconCache::Stop(){lens_organizer_cache_suspend(impl_->cache.get(),{},true);}
+unsigned OrganizerIconCache::ActiveWorkers(){return lens_organizer_cache_workers();}
 }

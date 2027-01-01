@@ -1,11 +1,11 @@
 package com.doraemon.windsend.ui.home
 
+import com.doraemon.windsend.ui.rust.RustSurface
+import com.doraemon.windsend.ui.rust.RustColumn
+import com.doraemon.windsend.ui.rust.RustRow
 import android.content.res.Resources
-import androidx.annotation.DrawableRes
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -13,22 +13,21 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Icon
+import com.doraemon.windsend.ui.rust.RustIcon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.doraemon.windsend.ui.rust.RustSwitch
+import com.doraemon.windsend.ui.rust.RustText
+import com.doraemon.windsend.ui.rust.RustTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.doraemon.windsend.ui.settings.DISABLED_CONTENT_ALPHA
 import com.doraemon.windsend.R
+import com.doraemon.windsend.runtime.RustRuntime
 import com.doraemon.windsend.platform.UserErrorMessageMapper
 import com.doraemon.windsend.protocol.crypto.AesGcmCipher
 import com.doraemon.windsend.protocol.device.DeviceEndpoint
@@ -42,7 +41,7 @@ internal fun AutoSelectSwitchRow(
     enabled: Boolean,
     onCheckedChange: (Boolean) -> Unit,
 ) {
-    Row(
+    RustRow(
         modifier = Modifier
             .fillMaxWidth()
             .toggleable(
@@ -55,7 +54,7 @@ internal fun AutoSelectSwitchRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Text(
+        RustText(
             text = stringResource(R.string.pairing_auto_select_ip),
             style = MaterialTheme.typography.bodyMedium,
             color = if (enabled) {
@@ -65,13 +64,13 @@ internal fun AutoSelectSwitchRow(
             },
             modifier = Modifier.weight(1f),
         )
-        Switch(checked = checked, enabled = enabled, onCheckedChange = null)
+        RustSwitch(checked = checked, enabled = enabled, onCheckedChange = null)
     }
 }
 
 internal data class StatusBannerAction(
     val label: String,
-    @param:DrawableRes val iconRes: Int? = null,
+    val glyph: String? = null,
     val onClick: () -> Unit,
 )
 
@@ -82,12 +81,12 @@ internal fun StatusBanner(
     text: String,
     action: StatusBannerAction? = null,
 ) {
-    Surface(
+    RustSurface(
         color = containerColor,
-        shape = MaterialTheme.shapes.medium,
+        radius = 14.dp,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(
+        RustColumn(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(
@@ -97,30 +96,30 @@ internal fun StatusBanner(
                     bottom = if (action != null) 4.dp else 10.dp,
                 ),
         ) {
-            Text(
+            RustText(
                 text = text,
                 style = MaterialTheme.typography.bodySmall,
                 color = contentColor,
             )
             if (action != null) {
-                Row(
+                RustRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.End,
                 ) {
-                    TextButton(
+                    RustTextButton(
                         onClick = action.onClick,
                         colors = ButtonDefaults.textButtonColors(contentColor = contentColor),
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                     ) {
-                        action.iconRes?.let { iconRes ->
-                            Icon(
-                                painter = painterResource(iconRes),
+                        action.glyph?.let { glyph ->
+                            RustIcon(
+                                glyph = glyph,
                                 contentDescription = null,
                                 modifier = Modifier.size(15.dp),
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                         }
-                        Text(
+                        RustText(
                             text = action.label,
                             style = MaterialTheme.typography.labelMedium,
                         )
@@ -135,6 +134,28 @@ internal fun mapDiscoveryFailureMessage(resources: Resources, err: Throwable): S
     return UserErrorMessageMapper.formatThrowable(resources, err)
 }
 
+internal fun nameMatch(
+    name: String,
+    devices: List<DeviceProfile>,
+    editingId: String? = null,
+    trimExisting: Boolean = false,
+): Int = RustRuntime.deviceName(
+    name, devices.mapNotNull { device -> device.name.takeUnless { device.id == editingId } }.toTypedArray(), trimExisting,
+)
+
+internal fun nameError(match: Int): Int? = when (match) {
+    -2 -> R.string.pairing_err_name_empty
+    -1 -> null
+    else -> R.string.pairing_err_name_duplicate
+}
+
+internal fun endpointError(host: String?, port: Int, optional: Boolean = false): Int? =
+    when (RustRuntime.formEndpoint(host, port, optional)) {
+        0 -> null
+        2 -> R.string.pairing_err_port_invalid
+        else -> R.string.pairing_err_host_empty
+    }
+
 internal fun validateManualDevice(
     resources: Resources,
     existingDevices: List<DeviceProfile>,
@@ -147,22 +168,14 @@ internal fun validateManualDevice(
     autoSelect: Boolean,
 ): Result<DeviceProfile> {
     val cleanName = name.trim()
-    if (cleanName.isEmpty()) {
-        return Result.failure(IllegalArgumentException(resources.getString(R.string.pairing_err_name_empty)))
+    nameError(nameMatch(cleanName, existingDevices, editingId))?.let {
+        return Result.failure(IllegalArgumentException(resources.getString(it)))
     }
-    if (existingDevices.any { it.id != editingId && it.name == cleanName }) {
-        return Result.failure(IllegalArgumentException(resources.getString(R.string.pairing_err_name_duplicate)))
+    val port = portText.trim().toIntOrNull() ?: 0
+    endpointError(host, port)?.let {
+        return Result.failure(IllegalArgumentException(resources.getString(it)))
     }
-    val cleanHost = host.trim()
-    if (cleanHost.isEmpty()) {
-        return Result.failure(IllegalArgumentException(resources.getString(R.string.pairing_err_host_empty)))
-    }
-    val port = portText.trim().toIntOrNull()
-    if (port == null || port !in DeviceEndpoint.MIN_PORT..DeviceEndpoint.MAX_PORT) {
-        return Result.failure(IllegalArgumentException(resources.getString(R.string.pairing_err_port_invalid)))
-    }
-    val endpoint = DeviceEndpoint.parseOrNull(cleanHost, port)
-        ?: return Result.failure(IllegalArgumentException(resources.getString(R.string.pairing_err_host_empty)))
+    val endpoint = DeviceEndpoint.create(host, port)
     val cleanSecret = secretKey.trim()
     if (runCatching { AesGcmCipher.fromHex(cleanSecret) }.isFailure) {
         return Result.failure(IllegalArgumentException(resources.getString(R.string.pairing_err_secret_invalid)))

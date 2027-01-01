@@ -88,44 +88,26 @@ internal data class PortableSettings(
     val picker: FilePickerPreference get() = filePicker.toDomain()
     val pullTarget: PullSyncTarget? get() = pullSyncTarget?.toDomain()
 
-    fun validationFailureReason(): String? = when {
-        localDeviceName != null && (localDeviceName.isBlank() || localDeviceName != localDeviceName.trim()) ->
-            "settings.local_device_name"
-        historyMaxDays < 0 || historyMaxCount < 0 ->
-            "settings.history_retention"
-        filePicker is PortableFilePicker.CustomApp && (
-            filePicker.packageName != filePicker.packageName.trim() ||
-                !FilePickerPreference.isValidPackageName(filePicker.packageName)
-            ) -> "settings.file_picker"
-        pullSyncTarget is PortablePullSyncTarget.Specific && (
-            pullSyncTarget.deviceId.isBlank() ||
-                pullSyncTarget.deviceId != pullSyncTarget.deviceId.trim()
-            ) -> "settings.pull_sync_target"
-        else -> null
+    fun validationFailureReason(): String? = when (RustRuntime.settingsCheck(
+        localDeviceName, historyMaxDays, historyMaxCount,
+        (filePicker as? PortableFilePicker.CustomApp)?.packageName,
+        (pullSyncTarget as? PortablePullSyncTarget.Specific)?.deviceId,
+    )) {
+        0 -> null
+        1 -> "settings.local_device_name"
+        2 -> "settings.history_retention"
+        3 -> "settings.file_picker"
+        4 -> "settings.pull_sync_target"
+        else -> error("Invalid settings decision")
     }
 
     fun withTarget(target: PullSyncTarget?): PortableSettings =
         copy(pullSyncTarget = target?.let(PortablePullSyncTarget::from))
 
     fun applyTo(local: AppUiSettings): AppUiSettings =
-        local.copy(
-            themePreference = theme,
-            colorSeed = colorSeed,
-            useDynamicColor = dynamicColor,
-            vpnRouting = vpnRouting,
-            diagnosticMinLevel = diagnosticLevel,
-            // Null means the backup omitted a custom name (keep destination's name), whereas
-            // normalizing to null means the explicit name matches destination's hardware model.
-            customLocalDeviceName = if (localDeviceName == null) {
-                local.customLocalDeviceName
-            } else {
-                AppUiSettings.normalizeCustomLocalDeviceName(localDeviceName, local.defaultLocalDeviceName)
-            },
-            filePickerPreference = picker,
-            pullSyncTarget = pullTarget ?: local.pullSyncTarget,
-            appLanguage = language,
-            historyMaxDays = historyMaxDays,
-            historyMaxCount = historyMaxCount,
+        local.merged(
+            0, true, theme, colorSeed, dynamicColor, vpnRouting, diagnosticLevel, localDeviceName,
+            null, null, picker, pullTarget, null, language, historyMaxDays, historyMaxCount,
         )
 
     companion object {

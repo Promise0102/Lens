@@ -34,8 +34,31 @@ Lume.
 ## Build and stage
 
 The main application uses MinGW; the capture DLL uses installed MSVC x64 Build
-Tools and Windows SDK C++/WinRT. The boundary is the versioned POD C ABI in
+Tools, Windows SDK C++/WinRT and rustc with the x86_64-pc-windows-msvc target.
+The boundary is the versioned POD C ABI in
 `material_api.h`, and the DLL statically links the MSVC CRT with `/MT`.
+
+The script compiles the no_std material_policy.rs crate to material_policy.obj
+and links it directly into LumeGlass.dll. Rust validates and expands V1 through
+V9 input headers, plans animation and pixel updates, and computes the lens, canvas, scene
+and buffer layout, shader parameters, content placement, sampled keyframes and
+interaction springs. The Rust scene code also computes occlusion and source
+readiness, plans direct frame sampling or texture copies, and defers replacement
+until the new scene can be drawn. Rust tracks display changes, frame timeouts,
+opacity commits, retry deadlines and capture lease retirement. The private layouts
+in material_policy.h stay inside the DLL.
+The MSVC host retains WinRT capture, window and GPU resources. The renderer
+and the Lens settings model both compile the range checks from
+`rust/lens-core/src/taskbar/studio_settings.rs` in the same checkout. The
+CMake DLL rule tracks this file explicitly. Cargo tracks it as a Rust module.
+
+For CPU-only tests, run the following in an x64 MSVC developer shell from this
+directory. Set $buildDirectory to an existing build directory first.
+
+~~~powershell
+rustc --edition=2021 --test --target=x86_64-pc-windows-msvc -C target-feature=+crt-static material_policy.rs -o "$buildDirectory/material-tests.exe"
+& "$buildDirectory/material-tests.exe"
+~~~
 
 Run `build-material.ps1 -OutputDirectory <absolute-output-directory>` with
 PowerShell. Build-time tools are discovered with vswhere; the build does not
@@ -84,8 +107,10 @@ month-picker frosted panel geometry.
 separate pixel shader, not an optical profile: a port of the final render path of
 iyinchao/liquid-glass-studio (`fragment-main.glsl`, `fragment-bg.glsl`). The earlier liquid
 shader is reachable only through the hidden value `frosted = 4`. The outline and its
-constants come from `studio-shape.h` (rounded rectangle, island, annulus); the constant
-buffer is 2368 bytes for this shader.
+constants come from `material_studio.rs` (rounded rectangle, island, annulus). The constant
+buffer is 2368 bytes for this shader. The standalone shader test links the
+production Rust object and compares its constants with `studio-shape.h` before
+drawing with the Rust results on a D3D11 WARP device.
 
 Its controls are `LumeStudioSettings` (`material_api.h`; defaults are the reference
 defaults). Every component has its own set: `LumeMaterialParameters::studioScope` names the
@@ -167,8 +192,9 @@ removed and replaced by Attach/Update/Detach/Inspect/Statistics C functions. The
 surface window class uses the DLL module identity and is unregistered on final
 detach, allowing reload. Failed-device retirement and retry handling were added;
 the swap-chain latency handle now has exception-safe lifetime. `glass-capture.h`, `glass-scene.h`, `glass-wake.h`,
-`glass-interaction.h`, `desktop-window.h`, and `materials/*.h` retain the original
-native implementation. Original file hashes are in `SOURCE-SHA256.txt`.
+`glass-interaction.h`, `desktop-window.h`, and `materials/*.h` derive from the
+native implementation. Scene layout and spring evaluation now use Rust.
+Original file hashes are in `SOURCE-SHA256.txt`.
 
 The original complete material notices are preserved in `LumeGlass.NOTICE`,
 including ybouane/liquidglass, iyinchao/liquid-glass-studio (MIT), and

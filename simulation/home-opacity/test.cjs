@@ -1,5 +1,6 @@
 const {chromium}=require('playwright'),sharp=require('sharp'),assert=require('node:assert/strict'),path=require('node:path'),fs=require('node:fs');
-const ui=path.resolve(__dirname,'../../Lumedesktop-1.1.7',process.argv.includes('--built')?'build-artifacts/native-rebuild/release/ui':'native-rebuild/ui');
+const ui=process.env.LENS_TEST_UI||path.resolve(__dirname,'../../Lumedesktop-1.1.7',process.argv.includes('--built')?'build-artifacts/native-rebuild/release/ui':'native-rebuild/ui');
+const shots=process.env.LENS_TEST_SCREENSHOTS||__dirname;
 const mime={'.html':'text/html','.css':'text/css','.js':'text/javascript','.woff2':'font/woff2','.json':'application/json','.svg':'image/svg+xml','.png':'image/png','.jpg':'image/jpeg','.ttf':'font/ttf'};
 const faults=[],external=[];
 (async()=>{
@@ -31,6 +32,10 @@ const faults=[],external=[];
       addEventListener(...args){events.addEventListener(...args)},
       removeEventListener(...args){events.removeEventListener(...args)},
       postMessage(m){
+        if(m.scope==='bongoCat'){
+          const enabled=m.action==='enable';
+          return setTimeout(()=>emit({version:1,type:'bongoCat-state',enabled,running:enabled,error:''}),5);
+        }
         if(m.scope==='app-settings'&&m.action==='snapshot')return setTimeout(()=>appLanguage('zh-CN'),6);
         if(m.scope!=='homeBackdrop')return;
         calls.push(m);
@@ -44,6 +49,19 @@ const faults=[],external=[];
   });
   await page.goto('https://lume.local/index.html');
   await page.waitForSelector('.DesktopTitle');
+  assert.deepEqual(await page.locator('.home-surface [data-module]').evaluateAll(rows=>rows.map(row=>row.dataset.module)),
+    ['dock','dynamicIsland','taskbar','systemGlass','widgets','icons','organizer','middleClose','mifi','link','clipboard','bongoCat']);
+  assert.equal(await page.locator('.home-surface [role=switch]').count(),11);
+  const pet=page.locator('[data-action="bongoCat-toggle"]');
+  await pet.click();
+  await page.waitForSelector('[data-action="bongoCat-toggle"][aria-checked=true]');
+  await page.click('[data-home-filter=on]');assert.equal(await pet.isVisible(),true);
+  await page.click('[data-home-filter=off]');assert.equal(await pet.isVisible(),false);
+  await page.click('[data-home-filter=all]');await pet.click();
+  await page.waitForSelector('[data-action="bongoCat-toggle"][aria-checked=false]');
+  await page.fill('.SearchInput','Ctrl+V');await page.press('.SearchInput','Enter');
+  await page.waitForSelector('.home-results [data-open=clipboard]');
+  await page.click('.home-results [data-action=back]');await page.waitForSelector('.home-surface');
   const fill=()=>page.locator('#app').evaluate(el=>getComputedStyle(el).backgroundImage);
   const open=async()=>{
     await page.click('[data-titlebar-settings]');
@@ -73,7 +91,7 @@ const faults=[],external=[];
   assert.equal(await page.evaluate(()=>calls.length),2,'Single write on release');
   await number.fill('40');await number.press('Enter');await page.waitForTimeout(80);
   assert.equal(await page.evaluate(()=>level),40);
-  await page.screenshot({path:path.join(__dirname,'settings.png')});
+  await page.screenshot({path:path.join(shots,'settings.png')});
   for(const name of ['acrylic','none','frosted-glass']){
     await page.click('[data-home-material="'+name+'"]');
     await page.waitForTimeout(80);
@@ -115,7 +133,7 @@ const faults=[],external=[];
     assert.equal(await fill(),'none');
     const css=await page.evaluate(()=>['#app','.Card','.DesktopTitle','[data-open]'].map(s=>getComputedStyle(document.querySelector(s)).opacity));
     assert.deepEqual(css,['1','1','1','1']);
-    if(transparency===50)await page.screenshot({path:path.join(__dirname,'home.png')});
+    if(transparency===50)await page.screenshot({path:path.join(shots,'home.png')});
   }
   assert.deepEqual(colors[0],[18,18,18,255]);
   assert(Math.abs(colors[1][3]-128)<=2);
@@ -140,7 +158,7 @@ const faults=[],external=[];
     assert.equal(details[0],language);
     assert.equal(details[1],{'en':'Background transparency','zh-TW':'背景透明度','zh-CN':'背景透明度'}[language]);
     assert.deepEqual(details[2],[],language+' '+width+' overflow');
-    await page.screenshot({path:path.join(__dirname,language+'-'+width+'.png')});
+    await page.screenshot({path:path.join(shots,language+'-'+width+'.png')});
   }
   await page.evaluate(()=>window.silent=true);await page.click('[data-home-reset]');
   await page.waitForSelector('[data-home-retry]:visible',{timeout:6000});assert.equal(await slider.inputValue(),'33');

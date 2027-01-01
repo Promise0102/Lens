@@ -1,55 +1,34 @@
-#include "core/performance/performance_metrics.h"
-#include <algorithm>
-#include <cmath>
-#include <map>
-
+#include "core/performance/performance_wire.h"
 namespace lume::performance {
-// Port of original widgets/performance-metrics.js. Group by LUID + physical
-// engine, summing process instances; adding separate engines overstates usage.
-std::optional<double> GpuUsage(const std::optional<std::vector<GpuEngine>>& engines) {
-    if (!engines) return {};
-    std::map<std::wstring, double> totals;
-    double busiest = 0;
-    for (const auto& engine : *engines) {
-        if (!std::isfinite(engine.usage) || engine.usage < 0) continue;
-        const auto start = engine.name.find(L"_luid_");
-        if (start == std::wstring::npos) continue;
-        auto& total = totals[engine.name.substr(start)];
-        total = std::min(100.0, total + engine.usage);
-        busiest = std::max(busiest, total);
-    }
-    return busiest;
+using namespace wire;
+namespace {
+struct Engine {const wchar_t* name;std::size_t len;double usage;};
+struct Raw {
+    std::uint64_t time,idle,total;
+    unsigned processors;
+    const NetworkCounters* network;
+    std::size_t count;
+    bool online;
+};
+static_assert(sizeof(NetworkCounters)==24&&sizeof(Raw)==56);
+Raw Port(const RawSample& s){
+    const auto cpu=s.cpu.value_or(CpuCounters{});
+    return {s.monotonicMillis,cpu.idle,cpu.total,cpu.processors,
+        s.interfaces?s.interfaces->data():nullptr,s.interfaces?s.interfaces->size():0,s.interfaces.has_value()};
 }
-Snapshot CreateSnapshot(const RawSample& current, const RawSample* previous) {
-    Snapshot result;
-    result.monotonicMillis = current.monotonicMillis;
-    result.totalMemory = current.totalMemory;
-    result.usedMemory = current.totalMemory - std::min(current.totalMemory, current.freeMemory);
-    if (current.totalMemory)
-        result.memory = static_cast<double>(result.usedMemory) * 100.0 / current.totalMemory;
-    result.gpu = GpuUsage(current.engines);
-    if (!previous || current.monotonicMillis <= previous->monotonicMillis) return result;
-    if (current.cpu && previous->cpu && current.cpu->processors != 0 &&
-        current.cpu->processors == previous->cpu->processors &&
-        current.cpu->total > previous->cpu->total && current.cpu->idle >= previous->cpu->idle) {
-        const auto total = current.cpu->total - previous->cpu->total;
-        const auto idle = current.cpu->idle - previous->cpu->idle;
-        if (idle <= total) result.cpu = static_cast<double>(total - idle) * 100.0 / total;
-    }
-    if (current.interfaces && previous->interfaces) {
-        const double seconds = static_cast<double>(current.monotonicMillis - previous->monotonicMillis) / 1000.0;
-        result.download = 0;
-        result.upload = 0;
-        for (const auto& adapter : *current.interfaces) {
-            const auto found = std::find_if(previous->interfaces->begin(), previous->interfaces->end(),
-                [&](const auto& old) { return old.id == adapter.id; });
-            if (found == previous->interfaces->end()) continue;
-            if (adapter.received >= found->received)
-                *result.download += static_cast<double>(adapter.received - found->received) / seconds;
-            if (adapter.sent >= found->sent)
-                *result.upload += static_cast<double>(adapter.sent - found->sent) / seconds;
-        }
-    }
-    return result;
+extern "C" double lens_performance_gpu(const Engine*,std::size_t);
+extern "C" void lens_performance_sample(const Raw*,const Raw*,std::uint64_t,std::uint64_t,Sample*);
+}
+std::optional<double> GpuUsage(const std::optional<std::vector<GpuEngine>>& engines){
+    if(!engines)return {};
+    std::vector<Engine> data;data.reserve(engines->size());
+    for(const auto& e:*engines)data.push_back({e.name.data(),e.name.size(),e.usage});
+    return lens_performance_gpu(data.data(),data.size());
+}
+Snapshot CreateSnapshot(const RawSample& current,const RawSample* previous){
+    const auto now=Port(current),old=previous?Port(*previous):Raw{};
+    Sample s;
+    lens_performance_sample(&now,previous?&old:nullptr,current.totalMemory,current.freeMemory,&s);
+    return {Value(s.cpu),Value(s.memory),GpuUsage(current.engines),Value(s.download),Value(s.upload),s.used,s.total,current.monotonicMillis};
 }
 }

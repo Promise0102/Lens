@@ -3,7 +3,7 @@
 #include "platform/windows/material/material_api.h"
 #include <cstdint>
 #include <functional>
-#include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -13,6 +13,7 @@ namespace lume::shell {
 // Every component's surface settings (glass_scope.h): kept in
 // glass-settings.json, handed to the material engine, and edited by the
 // settings pages through the "glass-settings" page scope.
+struct StudioModel;
 class GlassSettingsSession {
 public:
     // Loads the file (Restore). An empty path keeps the settings in memory only.
@@ -37,23 +38,8 @@ public:
     bool Flush();
 
 private:
-    enum class ResetTarget { All, Glass, Acrylic };
-    bool Reset(std::string_view component, ResetTarget target);
-    void ResetScope(uint32_t scope, ResetTarget target);
-    void Apply(uint32_t scope) const;
-    void ApplyAcrylic(uint32_t scope) const;
-    LumeStudioSettings Current(uint32_t scope) const;
-    platform::windows::AcrylicSettings Acrylic(uint32_t scope) const;
-    // The corner radius chosen for a component's widget, or the default.
-    float Corner(uint32_t scope) const;
     std::string path_;
-    std::map<uint32_t,LumeStudioSettings> settings_;  // Only the changed components.
-    std::map<uint32_t,platform::windows::AcrylicSettings> acrylic_;
-    std::map<uint32_t,float> corners_;                // Only the chosen radii (DIP).
     std::function<uint32_t(uint32_t)> resolve_;
-    uint32_t Shown(uint32_t kind) const { return resolve_&&kind?resolve_(kind):kind; }
-    bool dirty_=false;
-    bool saveFailed_=false;
+    std::unique_ptr<StudioModel,void(*)(StudioModel*)> model_;
 };
-
 }  // namespace lume::shell

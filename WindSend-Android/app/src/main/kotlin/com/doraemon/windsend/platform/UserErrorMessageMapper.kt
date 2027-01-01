@@ -5,7 +5,7 @@ import androidx.annotation.StringRes
 import com.doraemon.windsend.R
 import com.doraemon.windsend.diagnostics.DiagnosticErrorKind
 import com.doraemon.windsend.protocol.ProtocolException
-import com.doraemon.windsend.transfer.TransferFailureKind
+import com.doraemon.windsend.runtime.RustRuntime
 import com.doraemon.windsend.transfer.TransferOutcome
 
 internal data class UserErrorMessage(@param:StringRes val resourceId: Int, private val argument: Any? = null) {
@@ -24,30 +24,25 @@ object UserErrorMessageMapper {
         resources: Resources,
         outcome: TransferOutcome.Failed,
     ): String {
-        return when (outcome.failureKind) {
-            TransferFailureKind.DEVICE_LOAD_FAILED -> resources.getString(R.string.err_device_load_failed)
-            TransferFailureKind.DEVICE_NOT_FOUND -> resources.getString(R.string.err_device_not_found)
-            TransferFailureKind.DEVICE_BUSY_LOCAL -> resources.getString(
+        val role = RustRuntime.transferPlan(
+            4, outcome.direction.ordinal, outcome.failureKind.ordinal, if (outcome.deviceName == null) 0 else 1, 0,
+        )
+        return when (role[0]) {
+            1 -> resources.getString(R.string.err_device_not_found)
+            2 -> resources.getString(R.string.err_device_load_failed)
+            3 -> resources.getString(
                 R.string.err_device_transfer_busy,
-                outcome.deviceName ?: resources.getString(R.string.transfer_target_device),
+                if (role[1] == 1) resources.getString(R.string.transfer_target_device) else outcome.deviceName,
             )
-
-            TransferFailureKind.NO_FILES_TO_UPLOAD -> resources.getString(R.string.err_no_files_to_upload)
-            TransferFailureKind.NO_FILES_TO_DOWNLOAD -> resources.getString(R.string.err_no_files_to_download)
-            TransferFailureKind.FOLDER_NOT_READY -> resources.getString(R.string.err_upload_folder_not_ready)
-            TransferFailureKind.FOLDER_UNREADABLE -> resources.getString(R.string.err_upload_folder_unreadable)
-            TransferFailureKind.FOLDER_PERMISSION_DENIED -> resources.getString(R.string.err_upload_folder_permission)
-            TransferFailureKind.SOURCE_LENGTH_MISMATCH -> resources.getString(R.string.err_upload_size_mismatch)
-            TransferFailureKind.SOURCE_EOF_TIMEOUT -> resources.getString(R.string.err_upload_eof_timeout)
-            TransferFailureKind.SERVER_REJECTED -> serverRejection(
-                statusCode = outcome.serverStatusCode,
-                rawMessage = outcome.detailMessage,
-            ).resolve(resources)
-
-            TransferFailureKind.PROTOCOL_OR_IO -> formatErrorKind(
-                resources = resources,
-                errorKind = outcome.errorKind,
-            )
+            4 -> resources.getString(R.string.err_no_files_to_upload)
+            5 -> resources.getString(R.string.err_no_files_to_download)
+            6 -> resources.getString(R.string.err_upload_folder_not_ready)
+            7 -> resources.getString(R.string.err_upload_folder_unreadable)
+            8 -> resources.getString(R.string.err_upload_folder_permission)
+            9 -> resources.getString(R.string.err_upload_size_mismatch)
+            10 -> resources.getString(R.string.err_upload_eof_timeout)
+            11 -> serverRejection(outcome.serverStatusCode, outcome.detailMessage).resolve(resources)
+            else -> formatErrorKind(resources, outcome.errorKind)
         }
     }
 
@@ -103,12 +98,15 @@ object UserErrorMessageMapper {
         statusCode: Int?,
         rawMessage: String?,
     ): UserErrorMessage {
-        val cleaned = rawMessage?.trim()?.takeIf {
-            it.isNotEmpty() && !it.startsWith(GENERIC_SERVER_REJECTED_PREFIX)
-        }
-        return when {
-            cleaned != null -> UserErrorMessage(R.string.err_server_rejected_with_reason, cleaned)
-            statusCode != null -> UserErrorMessage(R.string.err_server_rejected_code, statusCode)
+        val cleaned = rawMessage?.trim()
+        val role = RustRuntime.transferPlan(
+            3, 0, if (cleaned.isNullOrEmpty()) 0 else 1,
+            if (cleaned?.startsWith(GENERIC_SERVER_REJECTED_PREFIX) == true) 1 else 0,
+            if (statusCode == null) 0 else 1,
+        )
+        return when (role[0]) {
+            1 -> UserErrorMessage(R.string.err_server_rejected_with_reason, cleaned)
+            2 -> UserErrorMessage(R.string.err_server_rejected_code, statusCode)
             else -> UserErrorMessage(R.string.err_unknown)
         }
     }

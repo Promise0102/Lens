@@ -7,6 +7,7 @@ import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.diagnostics.currentDiagnosticOpId
 import com.doraemon.windsend.protocol.ProtocolException
+import com.doraemon.windsend.protocol.RustProtocol
 import com.doraemon.windsend.protocol.discovery.DeviceDiscoveryService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
@@ -75,13 +76,11 @@ class DeviceActionExecutor(
                     throw err
                 } catch (err: ProtocolException) {
                     val network = networkEnvironment.snapshot()
-                    val canRediscover = attempt == 0 &&
-                        err !is ProtocolException.UnconfirmedClipboardWrite &&
-                        err.errorKind.triggersLanRediscovery &&
-                        canRestart() &&
-                        profile.autoSelect &&
-                        !profile.isRelayOnly &&
-                        network.hasLanTransport
+                    val canRediscover = RustProtocol.rediscover(
+                        attempt, err is ProtocolException.UnconfirmedClipboardWrite,
+                        err.errorKind.triggersLanRediscovery, profile.autoSelect,
+                        profile.isRelayOnly, network.hasLanTransport,
+                    ) && canRestart()
 
                     if (!canRediscover) {
                         trace.fail(

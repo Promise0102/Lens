@@ -1,6 +1,13 @@
 #include "platform/windows/calendar/calendar_todo_draft.h"
 #include "core/todo/todo_model.h"
+#include "core/todo/task_port.h"
 namespace lume::platform::windows {
+extern "C" {
+bool lens_calendar_draft_move(todo::bridge::Port,const todo::Schedule*,const todo::LocalDateTime*,const todo::LocalDateTime*,
+    const todo::LocalDateTime*,todo::Schedule*) noexcept;
+todo::Error lens_calendar_draft_validate(todo::bridge::Port,const todo::Schedule*,const todo::LocalDateTime*,const todo::LocalDateTime*,
+    storage::Text,storage::Text,const todo::ReminderDraft*,todo::Schedule*) noexcept;
+}
 CalendarTodoDraft::CalendarTodoDraft(const todo::ILocalTimePort &time,todo::Command seed,todo::Millis now,
  const std::optional<todo::TaskView> &existing):time_(time),seed_(std::move(seed)) {
     if(existing) {title=existing->title;notes=existing->notes;color=existing->color;reminder=existing->reminder;previous_=existing->schedule;
@@ -19,41 +26,21 @@ CalendarTodoDraft::CalendarTodoDraft(const todo::ILocalTimePort &time,todo::Comm
     if(previous_){start=time_.ToLocal(previous_->startAt);end=time_.ToLocal(previous_->endAt);}
 }
 bool CalendarTodoDraft::SetStart(todo::LocalDateTime value) {
-    const auto oldStart=start?Resolve(*start,true):std::nullopt;
-    const auto oldEnd=end?Resolve(*end,false):std::nullopt;
+    using todo::bridge::Ptr;
+    todo::Schedule moved;
+    const bool valid=lens_calendar_draft_move({&time_},Ptr(previous_),Ptr(start),Ptr(end),&value,&moved);
     start=value;
-    const auto resolved=Resolve(value,true);
-    if(!resolved)return false;
-    std::optional<todo::Schedule> moved;
-    if(oldStart&&oldEnd&&*oldEnd>*oldStart)
-        moved=todo::MoveScheduleStart({*oldStart,*oldEnd},*resolved,time_);
-    else {
-        // The reference editor replaces a missing/nonpositive duration with one hour.
-        const auto fallback=todo::CheckedAdd(*resolved,3600000);
-        if(fallback&&todo::ValidSchedule({*resolved,*fallback},time_))moved=todo::Schedule{*resolved,*fallback};
-    }
-    if(!moved)return false;
-    previous_=moved;end=time_.ToLocal(moved->endAt);return true;
-}
-std::optional<todo::Millis> CalendarTodoDraft::Resolve(const todo::LocalDateTime &value,bool isStart) const {
-    if(previous_) {
-        const auto instant=isStart?previous_->startAt:previous_->endAt;
-        const auto local=time_.ToLocal(instant);
-        // A repeated DST wall-clock time has two instants. Keep the selected one
-        // until that endpoint's local value actually changes.
-        if(local&&*local==value)return instant;
-    }
-    return todo::ResolveLocal(value,time_);
+    if(!valid)return false;
+    previous_=moved;end=time_.ToLocal(moved.endAt);return true;
 }
 todo::Error CalendarTodoDraft::Build(todo::Command &out) const {
+    using todo::bridge::Ptr;
     const auto cleanTitle=todo::Trim(title),cleanNotes=todo::Trim(notes);
-    if(cleanTitle.empty()||!todo::ValidUtf8Length(cleanTitle,500)||!todo::ValidUtf8Length(cleanNotes,10000))return todo::Error::InvalidTask;
-    if(!start||!end)return todo::Error::InvalidTime;
-    const auto from=Resolve(*start,true),to=Resolve(*end,false);
-    if(!from||!to||!todo::ValidSchedule({*from,*to},time_))return todo::Error::InvalidTime;
-    if(reminderChanged_ && reminder.kind==todo::ReminderKind::Relative &&
-       (reminder.leadMilliseconds<0||reminder.leadMilliseconds>525600LL*60000||reminder.leadMilliseconds%60000))return todo::Error::InvalidReminder;
-    out=seed_;out.patch.title=cleanTitle;out.patch.notes=cleanNotes;out.patch.color=color;out.patch.schedule=todo::Schedule{*from,*to};
+    todo::Schedule timing;
+    const auto error=lens_calendar_draft_validate({&time_},Ptr(previous_),Ptr(start),Ptr(end),
+        storage::Text(cleanTitle),storage::Text(cleanNotes),reminderChanged_?&reminder:nullptr,&timing);
+    if(error!=todo::Error::None)return error;
+    out=seed_;out.patch.title=cleanTitle;out.patch.notes=cleanNotes;out.patch.color=color;out.patch.schedule=timing;
     out.patch.reminder=reminderChanged_?std::optional<todo::ReminderDraft>(reminder):std::nullopt;
     // Only an edited rule is written; an unchanged one keeps its stored form.
     if(recurrence!=originalRecurrence_)out.patch.recurrence=recurrence;

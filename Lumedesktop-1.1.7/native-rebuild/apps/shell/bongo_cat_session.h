@@ -1,7 +1,7 @@
 #pragma once
 
 #include "platform/windows/local_settings_file_store.h"
-#include "vendor/nlohmann/json.hpp"
+#include "core/application_settings/bridge.h"
 #include <windows.h>
 #include <algorithm>
 #include <cwchar>
@@ -12,6 +12,24 @@
 #include <vector>
 
 namespace lume::shell {
+namespace pet {
+using namespace application_settings::bridge;
+using widget::bridge::Files;
+struct Flags { bool enabled=false,verification=false,stopped=true; };
+struct Process {
+    void* context;
+    bool (*available)(void*);
+    bool (*running)(void*);
+    bool (*start)(void*);
+    bool (*stop)(void*);
+};
+extern "C" {
+void lens_pet_restore(Flags*,const Process*,const Files*,Str,bool);
+void lens_pet_state(const Flags*,const Process*,Writer);
+bool lens_pet_message(Flags*,const Process*,const Files*,Str,Wide,Writer);
+bool lens_pet_shutdown(Flags*,const Process*);
+}
+}
 
 // Only a process created by this session can receive an exit request.
 class BongoCatSession final {
@@ -22,66 +40,32 @@ public:
     ~BongoCatSession() { Shutdown(); Release(); }
 
     void Restore(const std::filesystem::path& exeDir, const std::filesystem::path& dataDir, bool verification) {
-        if (!stopped_ && verification_ == verification && directory_ == exeDir/L"BongoCat" && data_ == dataDir)
+        if (!flags_.stopped && flags_.verification == verification && directory_ == exeDir/L"BongoCat" && data_ == dataDir)
             return;
         Shutdown();
         if (child_) return; // A previous child is still shutting down.
-        stopped_ = false;
-        verification_ = verification;
         directory_ = exeDir/L"BongoCat";
         data_ = dataDir;
-        enabled_ = false;
-        if (verification_ || !data_.is_absolute()) return;
-        std::string raw;
-        if (files_.ReadBounded(Preference(), 128, raw)) {
-            const auto value = nlohmann::json::parse(raw, nullptr, false);
-            enabled_ = value.is_object() && value.size()==1 && value.contains("enabled") && value["enabled"]==true;
-        }
-        if (enabled_) Start();
+        preference_ = dataDir.is_absolute() ? (dataDir/L"bongo-cat.json").u8string() : std::string{};
+        const auto files = widget::bridge::Port(files_);
+        pet::lens_pet_restore(&flags_,&process_,&files,pet::Text(preference_),verification);
     }
-
-    std::wstring State() { return Snapshot(); }
-
+    std::wstring State() {
+        std::wstring text;
+        pet::lens_pet_state(&flags_,&process_,pet::To(&text));
+        return text;
+    }
     std::optional<std::wstring> HandleMessage(std::wstring_view message) {
-        if (stopped_ || message.size()>320 || message.find(L"\"bongoCat\"")==message.npos) return {};
-        const auto cmd = nlohmann::json::parse(message.begin(), message.end(), nullptr, false);
-        if (!cmd.is_object() || cmd.size()!=3 || !cmd.contains("version") || cmd["version"]!=1 ||
-            !cmd.contains("scope") || cmd["scope"]!="bongoCat" || !cmd.contains("action")) return {};
-        const auto& action = cmd["action"];
-        if (action=="snapshot") return State();
-        if (action!="enable" && action!="disable") return {};
-        const bool enable = action=="enable";
-        if (verification_) return enable ? Snapshot(L"runtime") : State();
-        if (enable && !Start()) return Snapshot(Available() ? L"runtime" : L"missing");
-        if (enabled_!=enable && !Save(enable)) {
-            if (enable) Stop();
-            return Snapshot(L"save");
-        }
-        if (!enable && !Stop()) {
-            if (enabled_ && !Save(true)) { enabled_=false; return Snapshot(L"save"); }
-            return Snapshot(L"runtime");
-        }
-        enabled_ = enable;
-        return State();
+        std::wstring text;
+        const auto files = widget::bridge::Port(files_);
+        if (!pet::lens_pet_message(&flags_,&process_,&files,pet::Text(preference_),
+                                   pet::Borrow(message),pet::To(&text))) return {};
+        return text;
     }
-
     bool Running() const { return child_ && WaitForSingleObject(child_,0)==WAIT_TIMEOUT; }
-    bool Shutdown() {
-        stopped_ = true;
-        return Stop(); // Preserve the saved preference for the next Lens launch.
-    }
+    bool Shutdown() { return pet::lens_pet_shutdown(&flags_,&process_); }
 
 private:
-    std::string Preference() const { return (data_/L"bongo-cat.json").u8string(); }
-    bool Save(bool enable) {
-        if (!data_.is_absolute()) return false;
-        const auto path = Preference(), temp = path+".tmp";
-        if (!files_.Write(temp, enable ? "{\"enabled\":true}" : "{\"enabled\":false}")) return false;
-        if (files_.Rename(temp, path)) return true;
-        files_.Remove(temp);
-        return false;
-    }
-
     static bool Ordinary(const std::filesystem::path& path, bool directory) {
         const auto attr = GetFileAttributesW(path.c_str());
         return attr!=INVALID_FILE_ATTRIBUTES && !(attr&FILE_ATTRIBUTE_REPARSE_POINT) &&
@@ -90,17 +74,6 @@ private:
     bool Available() const {
         return directory_.is_absolute() && Ordinary(directory_,true) && Ordinary(directory_/L"BongoCat.exe",false);
     }
-    std::wstring Snapshot(const wchar_t* error=L"") const {
-        const bool running = Running();
-        if (!*error && !verification_ && !stopped_) {
-            if (!Available()) error=L"missing";
-            else if (enabled_!=running) error=L"runtime";
-        }
-        return std::wstring(L"{\"version\":1,\"type\":\"bongoCat-state\",\"enabled\":") +
-            (enabled_ ? L"true" : L"false") + L",\"running\":" + (running ? L"true" : L"false") +
-            L",\"error\":\"" + error + L"\"}";
-    }
-
     // Keep the adapted app's temporary files beside it without changing Lens's environment.
     static std::wstring Environment(const std::wstring& temp) {
         const auto block = GetEnvironmentStringsW();
@@ -166,6 +139,18 @@ private:
     platform::windows::LocalSettingsFileStore files_;
     std::filesystem::path directory_, data_;
     HANDLE child_=nullptr, exit_=nullptr;
-    bool enabled_=false, verification_=false, stopped_=true;
+    std::string preference_;
+    pet::Flags flags_;
+    const pet::Process process_{this,
+        [](void* ctx) noexcept {
+            try { return static_cast<BongoCatSession*>(ctx)->Available(); } catch (...) { return false; }
+        },
+        [](void* ctx) noexcept { return static_cast<BongoCatSession*>(ctx)->Running(); },
+        [](void* ctx) noexcept {
+            try { return static_cast<BongoCatSession*>(ctx)->Start(); } catch (...) { return false; }
+        },
+        [](void* ctx) noexcept {
+            try { return static_cast<BongoCatSession*>(ctx)->Stop(); } catch (...) { return false; }
+        }};
 };
 }  // namespace lume::shell

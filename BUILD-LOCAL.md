@@ -4,7 +4,7 @@
 
 本版更新了剪贴板浮窗、独立设置页和灵动岛重置预告。Android 版本名称仍为 1.8.1，版本代码为 1080200。请用原应用签名构建手机端以保留配对。桌面端和手机端使用同一版本的定向投送协议。风传本身保持上游版本。
 
-模拟验证可用 simulation/link-host/run.ps1、simulation/link-host/receive.ps1、simulation/island-link/run.ps1、simulation/paste-popup/preview.ps1 和 simulation/drop-interop/run.ps1。另有纯 C++ 的 simulation/paste-popup/keys.cpp，用 MSVC C++17 编译并加入 native-rebuild 头文件目录即可运行，不访问系统剪贴板。
+模拟验证可用 simulation/link-host/run.ps1、simulation/link-host/receive.ps1、simulation/island-link/run.ps1、simulation/paste-popup/preview.ps1 和 simulation/drop-interop/run.ps1。运行 `.\simulation\paste-popup\worker.ps1` 可编译并执行快捷键和浮窗工作线程测试，不访问系统剪贴板。
 
 桌面端编译完成后，用 Node 运行 `node simulation/link-ui/test.cjs --built`，检查内置页面的剪贴板卡片、记录上限、外观设置与滚轮预览。重置雷达可用 `simulation/reset-radar` 中的 parse.ps1、schedule.ps1、forecast.ps1 和 island.ps1 分别核对预告解析、旧缓存升级、离屏排版和灵动岛交互。测试默认使用模拟输入。
 
@@ -16,9 +16,23 @@
 
 ## 桌面端
 
+Rust 工作区采用 2024 版。构建所有成员需 Rust 和 Cargo 1.88 或更高版本。Windows 桌面端需要 x86_64-pc-windows-msvc 工具链，以及下文的 x64 开发者环境。可通过 [Rust 官方工具链](https://rust-lang.org/tools/install/) 获取。桌面核心沿用仓库 [AGPL-3.0](LICENSE) 许可，[Rust 编译器和标准库](https://github.com/rust-lang/rust#license) 采用 MIT 或 Apache-2.0 许可，第三方组件按各自许可使用。
+
+Windows 的入口、单实例、隐身启动和托盘消息循环由 `rust/lens-shell` 管理。CMake 将该库和 `lens-core` 一并链接进 Lens.exe，沿用原生窗口和服务，保留应用清单、图标与版本资源。运行启动测试无需打开 Lens 实例。
+
+在仓库根目录执行以下命令。锁定的 `zip 9.7.3` 和 `sha2 0.11.3` 均要求 Rust 1.88。首次运行 `cargo fetch` 会按锁文件准备 Windows 依赖，后续可离线测试。CMake 单独构建面向 x64 的静态库，并把产物放在当前配置的构建目录中。
+
+```powershell
+rustc -vV
+cargo fetch --manifest-path rust/Cargo.toml --locked --target x86_64-pc-windows-msvc
+cargo test --manifest-path rust/Cargo.toml --locked --offline --target x86_64-pc-windows-msvc
+```
+
+管理首页的模块顺序、搜索别名、开关状态规则和预览资源由 `rust/lens-shell/src/bin/home_view.rs` 生成。修改定义后在源码根目录运行 `cargo run --manifest-path rust/Cargo.toml --locked -p lens-shell --bin home_view`，连同生成的 `ui/home-model.js` 一并提交。CMake 会在复制 WebView 资源前核对两者。浏览器直接加载这个数据模块，不需要额外的运行时或联网请求。
+
 Lume 客户端来自 https://github.com/HloongDev/Lumedesktop/tree/v1.1.7 。本地改动包括桌面美化首页的两个独立开关、Dock 中键关闭、MiFi 液态玻璃桌面组件、四个管理入口、独立设置目录、移除 Lume 账号和应用更新服务。上游修订见 Lumedesktop-1.1.7/SOURCE-REVISION.txt。客户端原始许可保留。
 
-使用 Visual Studio 2022 x64 开发者控制台，按 Lumedesktop-1.1.7/BUILDING.md 准备 MSVC、Windows SDK、CMake 和 Ninja。构建 Brim 模块还需 .NET 10 SDK x64，请确保命令行可以运行 `dotnet`。进入 Lumedesktop-1.1.7/native-rebuild 并执行
+使用 Visual Studio 2022 x64 开发者控制台，按 Lumedesktop-1.1.7/BUILDING.md 准备 MSVC、Windows SDK、CMake 和 Ninja。进入 Lumedesktop-1.1.7/native-rebuild 并执行
 
 ```powershell
 cmake --preset windows-release -DBUILD_TESTING=OFF -DLUME_NOTIFICATION_IDENTITY=OFF
@@ -27,22 +41,25 @@ cmake --build --preset windows-release --target LumeShell LumeIconHost --paralle
 
 发行件使用 Windows SDK 10.0.22621.0 和 MSVC 14.44。若已有同版本原版安装，可以在配置时传入 `-DLUME_LOCAL_COMPANION_DIR=D:/Lume` 复用原版 32 位最小化动画辅助文件。未指定时按上游流程由 x86 工具链生成。独立工具链可设置 LUME_LOCAL_MSVC、LUME_LOCAL_SDK 指向工具集及 Windows Kits/10 的根目录。
 
-进入 MiFi-client，运行 build.ps1 生成 WiFi.exe，然后用 package-local.ps1 整理安装目录。MiFi-client/upstream/web 保留 UDX710 管理端源码。随包提供了由 tools/pack-preview.mjs 生成的离线预览与声明文件，重新构建预览的步骤见 MiFi-client/README.md。桌面卡片的同步数据仅通过同用户、同会话的本机命名管道传递。图标资源随源码打包，Lume 桌面端图标源文件是 Lumedesktop-1.1.7/native-rebuild/packaging/lume-local.svg。WiFi 组件单独使用 MiFi-client/src/Lume-MiFi.svg。用已安装 sharp 的 Node.js 运行 MiFi-client/tools/make-icon.cjs 可重新生成两个程序各自的 ICO 和 Lume 关于页面图标。
+在 x64 MSVC 和 Windows SDK 环境中进入 MiFi-client，运行 build.ps1 离线测试并编译 rust/lens-mifi，生成 dist\WiFi.exe，然后用 package-local.ps1 整理安装目录。MiFi-client/upstream/web 保留 UDX710 管理端源码。随包提供了由 tools/pack-preview.mjs 生成的离线预览与声明文件，重新构建预览的步骤见 MiFi-client/README.md。桌面卡片的同步数据仅通过同用户、同会话的本机命名管道传递。图标资源随源码打包，Lume 桌面端图标源文件是 Lumedesktop-1.1.7/native-rebuild/packaging/lume-local.svg。WiFi 组件单独使用 MiFi-client/src/Lume-MiFi.svg。用已安装 sharp 的 Node.js 运行 MiFi-client/tools/make-icon.cjs 可重新生成两个程序各自的 ICO 和 Lume 关于页面图标。
 
 LumeShell 是内部 CMake 目标名，产品文件为 Lens.exe。Lens已移除壁纸播放、远程目录和在线音乐运行库下载链，原版壁纸运行库不参与打包。源码版不含个人数据、编译器或 SDK。
 
 ## 手机互联构建顺序
 
-先在源码根目录执行下列两步，再进行本说明开头的 CMake 配置和编译。LumaDrop 使用 Go 1.25 以上标准库，发行构建使用 Go 1.27.5 Windows x64。脚本先跑隔离测试，生成程序后更新桌面宿主内置的哈希值。Android 使用 JDK 22、Gradle 9.5.0、Android SDK 36、Build Tools 36.0.0 和 AGP 9.3.1。详细操作见 WindSend-Android/BUILD-LOCAL.md。使用自己的签名构建时，不能直接覆盖本次签名的手机安装包。
+先在源码根目录执行下列两步，再配置和编译桌面宿主。LumaDrop 的源码在 rust/lumadrop，使用 Rust MSVC x64、CMake 和 rustls 默认的 AWS-LC 后端。首次构建请运行 `cargo fetch --locked --manifest-path rust/Cargo.toml --target x86_64-pc-windows-msvc`。脚本离线运行合成测试，生成 LumaDrop/dist/LumaDrop.exe，并将其 SHA-256 写入宿主的 drop_hash.h。仅运行测试可加 `-TestOnly`。package-local.ps1 会从本地 Cargo 缓存收集 Windows 生产依赖的许可文本。
+
+Android 使用 JDK 22、Gradle 9.5.0、Android SDK 36、Build Tools 36.0.0 和 AGP 9.3.1。另需 Android NDK、cargo-ndk 和四个 ABI 的 Rust 标准库。请先按 [手机端构建说明](WindSend-Android/BUILD-LOCAL.md) 准备开发环境。桌面端整理完整发行包时会同时收集 Windows 和 Android 的 Rust 许可。首次打包请在源码根目录执行下列 `cargo fetch` 命令，即使手机端在另一台机器构建也需缓存这些依赖。使用自己的签名构建时，不能直接覆盖本次签名的手机安装包。
 
 ```powershell
+cargo fetch --manifest-path rust/Cargo.toml --locked --target x86_64-pc-windows-msvc --target aarch64-linux-android --target armv7-linux-androideabi --target i686-linux-android --target x86_64-linux-android
 .\LumaDrop\build.ps1
 .\WindSend-Android\Build-Android.ps1
 ```
 
 WindSend 官方 Rust 版的文件和校验值见 third-party/WindSend-1.8.1/SOURCES.md。打包脚本仅复制其中明确列出的程序、图标和许可。正式包不含个人签名密钥、设备凭据、日志、聊天记录或模拟数据目录。Windows 的互联入口与灵动岛均保留原生执行路径。触发后只向用户指定的手机在线连接传输已明确拖入的本地文件，手机不能请求任意电脑路径。
 
-simulation/link-host/run.ps1、simulation/island-link/run.ps1、simulation/drop-interop/run.ps1 分别测试隔离进程、离屏灵动岛和 JVM 模拟手机。安装 Node.js、Playwright 和 Microsoft Edge 后运行 node simulation/link-ui/test.cjs --built 可检查互联设置。LumaDrop/PROTOCOL.md 列出定向传输、进度和 Codex 提醒协议。本地 Codex 日志格式变化时需要复核识别规则。
+simulation/link-host/run.ps1 和 simulation/island-link/run.ps1 分别测试隔离进程和离屏灵动岛。在 PATH 中准备 JDK 11 以上版本的 java 和 javac 后，运行 `simulation/drop-interop/run.ps1`，让 JVM 模拟手机与 Rust 服务在回环地址上校验证书、传输文件和通知。测试使用临时签发的证书与合成数据。安装 Node.js、Playwright 和 Microsoft Edge 后运行 node simulation/link-ui/test.cjs --built 可检查互联设置。LumaDrop/PROTOCOL.md 列出定向传输、进度和 Codex 提醒协议。本地 Codex 日志格式变化时需要复核识别规则。
 
 ## 外接屏识别和主页背景
 
@@ -69,11 +86,11 @@ node .\simulation\home-opacity\test.cjs --built
 
 多窗口原生测试运行 simulation/organizer-multi/run.ps1。simulation/backdrop-test/run.ps1 验证灰条回归，同目录下的 settings.ps1 检查旧配置迁移、六个开关、模式、透光度和还原。styles.ps1 在独立副本中检查样式设置。构建后分别运行 node simulation/organizer-ui/test.cjs --built 和 node simulation/system-glass-ui/test.cjs --built 可复核收纳及玻璃设置页面。这些测试只使用模拟内容。
 
-simulation/manager-memory/build.ps1 和 run.py 在离屏测试窗口使用独立的 WebView2 测试配置，需安装 Python 的 psutil。使用 build.ps1 final 后运行 py -3.12 run.py final 或 py -3.12 run.py final editor。只在干净的模块首页允许释放浏览器。simulation/glass-memory/check.ps1 在内存中对比图层和缓存。使用 Node.js 和 Playwright 运行 simulation/ui-simulation.cjs 验证普通浏览器与小窗的隔离，运行 simulation/system-glass-ui/test.cjs --built 检查已打包的系统材质面板。WiFi 的 BackgroundCard 仅在打开管理页时交给 WPF 窗口接管，不修改路由器提供的网页。
+simulation/manager-memory/build.ps1 和 run.py 在离屏测试窗口使用独立的 WebView2 测试配置，需安装 Python 的 psutil。使用 build.ps1 final 后运行 py -3.12 run.py final 或 py -3.12 run.py final editor。只在干净的模块首页允许释放浏览器。simulation/glass-memory/check.ps1 在内存中对比图层和缓存。使用 Node.js 和 Playwright 运行 simulation/ui-simulation.cjs 验证普通浏览器与小窗的隔离，运行 simulation/system-glass-ui/test.cjs --built 检查已打包的系统材质面板。WiFi 使用 Win32 与 WebView2，测试窗口只在离线仿真中核对原生控件边界、置顶、托盘回调和页面切换，不连接设备。
 
 灵动岛在原生窗口中处理本地时间轴和可见字幕。netease_local_playback.cpp 和 netease_visible_lyrics.cpp 只读取网易云本机可访问的信息，netease_local_lyrics.cpp 只在指定的本地目录匹配文件。没有额外歌词窗口或本地监听端口。旧版显示偏好兼容读取。
 
-完成上述桌面端和 WiFi 客户端构建后，在源码根目录使用 PowerShell 7、Python 3.12 和 .NET Framework 4.8 x64 构建发行包。升级时只备份经校验的旧版停用文件，保留用户配置。
+完成上述桌面端和 WiFi 客户端构建后，在源码根目录使用 PowerShell 7、Python 3.12、Rust 1.88 或更高版本和 x64 MSVC 开发者环境构建发行包。请确保 Windows SDK 的 `rc.exe`、MSVC 的 `link.exe` 及 `cargo.exe` 均可用。离线安装器由 `rust/lens-installer` 构建，`installer/build.ps1` 将原 ZIP、图标、对话框和清单嵌入 x64 EXE。交付时使用该脚本的输出文件，单独执行 `cargo build` 生成的程序不含安装包。升级时保留用户数据并备份被替换的程序文件。旧版停用组件只有在 SHA-256 与已发布版本一致时才会移入备份。
 
 ```powershell
 $out = (Get-Location).Path
@@ -82,25 +99,28 @@ $notices = "$out\export-1.1.7.24\notices"
 New-Item -ItemType Directory -Path $notices -Force | Out-Null
 Copy-Item -LiteralPath "$widget\LICENSE" -Destination "$notices\WidgetUI-LICENSE.txt"
 Copy-Item -LiteralPath "$widget\SOURCES.md" -Destination "$notices\WidgetUI-SOURCES.md"
+# 默认使用 windows-release 预设的输出。自定义构建可追加 -BuildDir 并指定包含 Lens.exe 和 Brim 的目录。
 .\package-local.ps1 -ExistingLume $notices -OutputRoot "$out\export-1.1.7.24"
 py -3.12 .\make-release.py app --out "$out\release"
 .\installer\build.ps1 -Package "$out\release\Lens-1.1.7.24-Windows-x64.zip" -Output "$out\release\Lens-1.1.7.24-Setup-x64.exe"
 py -3.12 .\make-release.py source --out "$out\release"
 ```
 
-运行 simulation/visible-lyrics/run.ps1、simulation/lyrics-island/playback.ps1、simulation/lyrics-island/settings.ps1 和 node simulation/lyrics-island/ui.cjs --built 执行离线验证。运行 installer/self-test.ps1 验证安装、回退和冲突处理。
+运行 simulation/visible-lyrics/run.ps1、simulation/lyrics-island/playback.ps1、simulation/lyrics-island/settings.ps1 和 node simulation/lyrics-island/ui.cjs --built 执行离线验证。
+
+运行 `.\installer\self-test.ps1` 验证两种 ZIP 打包、混合编码文件名、安装窗口控件、旧版迁移、玻璃修复、备份回滚和文件冲突。脚本在临时目录生成无入口点的模拟程序和临时快捷方式，不启动安装器或改写实际桌面。若要同时只读核对本次构建的 Lens.exe 版本资源，可先将 `$env:LENS_TEST_LAUNCHER` 指向其绝对路径。
 
 ## 1.1.7.4 内存优化
 
-主界面按需初始化繁中转换器、天气索引、媒体辅助和消息线程，回收闲置的启动台、Dock 预览、图标和过渡画布。背景首帧改用受限文件流和解码器缩放。WiFi 后台在初始化会话后释放浏览器，管理窗口在用户请求时再加载。卡片与窗口共用 CardValues 的三条消息及高亮基线。CardTransport 只允许同源固定接口与内置预览，不缓存明文会话到磁盘。
+主界面按需初始化繁中转换器、天气索引、媒体辅助和消息线程，回收闲置的启动台、Dock 预览、图标和过渡画布。背景首帧改用受限文件流和解码器缩放。WiFi 后台在初始化会话后释放浏览器，管理窗口在用户请求时再加载。卡片与窗口使用 rust/lens-mifi 的三条消息摘要及高亮基线。卡片同步只允许同源固定接口与内置预览，传输层不将明文会话写入磁盘。
 
-WiFi 构建脚本会把预览各资源分开压缩。MiFi-client/tests/CardValuesTest.cs 使用合成短信，CardTransportTest.cs 使用回环地址上的临时模拟服务。simulation/measure-card.ps1 仅供 -Fixture 与模拟接收端配套使用，统计 WiFi 子进程组的私有工作集及提交量。程序对比应在相同环境、相同的模拟数据和时间点进行。
+WiFi 客户端编译时内嵌 vendor/preview.json。MiFi-client/tests/check.ps1 核对脚本语法，使用临时目录和回环地址测试旧设置、卡片摘要、模拟 API 及取消请求。添加 -Window 后会以 LUMADESK_SIMULATION 编译原生接收端，在独立用户数据目录测试隐藏的 WebView2、四页切换和卡片生命周期。simulation/measure-card.ps1 仅供 -Fixture 与模拟接收端配套使用，统计 WiFi 子进程组的私有工作集及提交量。程序对比应在相同环境、相同的模拟数据和时间点进行。
 
 ## 1.1.7.3 静态背景、材质与静默同步
 
 管理窗口采用 WebView2 透明页面与系统桌面合成，不再读取壁纸、提取视频帧或轮询壁纸变化。
 
-WiFi 小窗和控制中心使用玻璃作用域 16、17。simulation/test-appearance.ps1 可在构建后用隔离数据目录检查材质保存和恢复。后台 WiFi 进程使用 --widget 参数和隐藏的独立 WebView2 宿主。只在用户主动打开时将浏览器移动到管理窗口。用于回归的 -Fixture 构建强制使用离线数据和独立管道，生产版本不链接模拟接收器。
+WiFi 小窗和控制中心使用玻璃作用域 16、17。simulation/test-appearance.ps1 可在构建后用隔离数据目录检查材质保存和恢复。后台 WiFi 进程使用 --widget 参数，在验证卡片接收器后按需创建隐藏的 WebView2，会话就绪后释放。用户主动打开管理窗口时再载入页面。用于回归的 -Fixture 构建强制使用离线数据和独立管道，生产版本不链接模拟接收器。
 
 ## 1.1.7.2 设备电量和短信用例
 
@@ -132,9 +152,11 @@ Windows 版直接链接 vendor/wireless-battery 下的 HID、VGN、MCHOSE 和 AU
 
 ### BrimDeck 模块
 
-Brim 模块运行需 .NET 10 Desktop Runtime x64。CMake 在构建 LumeShell 时自动构建 native-rebuild/brim/Lens.Brim.csproj。打包时保留与 Lens.exe 同级的 Brim 目录及其中的 DLL、runtimeconfig 和 deps 文件。运行时通过系统的 hostfxr 加载。没有该运行时时仅提供原生播放器及通知回退路径。
+Brim 的播放状态、播放器交互、歌词解析、歌曲匹配、封面缓存、事件订阅和已授权会话列表由 Rust 实现。CMake 在构建 LumeShell 时自动构建 `lens-brim`，也可单独构建此目标。打包时保留与 Lens.exe 同级的 Brim 目录及其中的 `lens_brim.dll`。该模块已移除 .NET SDK、桌面运行时和托管宿主依赖。
 
-消息接入由 `platform/windows/dynamic_island/notification_receiver.cpp` 负责。Windows 通知监听已获授权时，`brim/Notices/ToastEvents.cs` 可通过 BrimDeck 的推送事件订阅补充常规通知回调。按事件定位单条通知时，需同时核对通知 ID 和应用标识，再读取已开启来源的正文。该路径不读取 Windows 通知数据库，不修改客户端。微信公开会话列表使用单独授权。Codex 本机任务由 `apps/shell/codex_notices.cpp` 处理，不依赖事件订阅和手机互联。
+运行 `cargo test --manifest-path rust/Cargo.toml --locked -p lens-brim --target x86_64-pc-windows-msvc` 验证合成数据上的解析、时序和通知。Release 构建后，运行 `simulation/online-lyrics/lookup.ps1` 和 `simulation/message-popup/receiver.ps1` 验证原生调用。两套夹具仅使用人工数据，并检查进程未加载 hostfxr 或 CoreCLR。
+
+消息接入由 `platform/windows/dynamic_island/notification_receiver.cpp` 负责。Windows 通知监听已获授权且常规通知回调不可用时，`rust/lens-brim/src/subscription.rs` 只订阅当前用户后续收到的事件标识。用户身份无法确认或订阅失败时，沿用现有轮询。按事件定位单条通知时，需同时核对通知 ID 和应用标识，再读取已开启来源的正文。该路径不读取 Windows 通知数据库，不修改客户端。微信公开会话列表使用单独授权。Codex 本机任务由 `apps/shell/codex_notices.cpp` 处理，不依赖事件订阅和手机互联。
 
 `dynamic_island_session.cpp` 按实际消息条数限制微信、QQ 和 AI 的内存列表。默认各 5 条，取值 1–15。「全部」只做汇总。写入提醒历史时跳过聊天通知，加载时移除旧版遗留的聊天占位记录。验证时可用 `simulation/message-popup/history.ps1` 和 `columns.ps1` 检查留存、分组及显示。
 

@@ -7,8 +7,8 @@ root=folder.parents[1]
 servo=folder.parent/'browser-lab/servo-v0.9.0-x64/servo/servoshell.exe'
 ui=(root/'export-1.1.7.4/棱光桌面/ui').resolve()
 mock=json.loads((root/'MiFi-client/vendor/preview.json').read_text(encoding='utf8'))
-def js(f): return (root/'MiFi-client/src'/f).read_text(encoding='utf8')
-inject=(js('navigation.js')+'('+json.dumps(js('compact.css')+'\n'+js('glass.css'))+', "monitor",location.origin);').encode()
+bridge=subprocess.check_output(['cargo','run','--quiet','--locked','--offline','--release','--manifest-path',str(root/'rust/Cargo.toml'),'-p','lens-mifi','--example','navigation'],creationflags=subprocess.CREATE_NO_WINDOW)
+inject=bridge.strip()+b'("monitor",location.origin);'
 mime={'.js':'application/javascript','.html':'text/html','.css':'text/css','.woff2':'font/woff2','.ttf':'font/ttf','.jpg':'image/jpeg','.png':'image/png','.svg':'image/svg+xml'}
 class Handler(BaseHTTPRequestHandler):
  def log_message(self,*a): pass

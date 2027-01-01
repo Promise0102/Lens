@@ -4,26 +4,35 @@
 #include <shlobj.h>
 #include <shobjidl.h>
 #include <wrl/client.h>
-#include <algorithm>
+#include "core/organizer/organizer_ffi.h"
 #include <atomic>
 #include <condition_variable>
 #include <filesystem>
 #include <mutex>
-#include <set>
 #include <thread>
 namespace lume::platform::windows {
 namespace {
+using namespace organizer::ffi;
+using Wide = View<wchar_t>;
+enum class Shell : unsigned { Begin, Queue, Perform, Probe, Removed };
+extern "C" {
+    bool lens_organizer_application(Text);
+    bool lens_organizer_scan_desktop(View<Wide>,std::size_t,std::size_t,void*,
+        bool(*)(void*),bool(*)(void*,Text,Text,organizer::ItemKind,bool));
+    bool lens_organizer_desktop_permits(View<Wide>,View<Text>);
+    void lens_organizer_desktop_recycle(View<Wide>,View<Text>,void*,unsigned(*)(void*,Shell,std::size_t));
+}
+std::vector<Wide> Roots(const std::vector<std::wstring>& values) {
+    std::vector<Wide> roots;
+    for(const auto& path:values) roots.push_back({path.data(),path.size()});
+    return roots;
+}
 constexpr UINT Changed=WM_APP+0x6c1,Ready=WM_APP+0x6c2;
 constexpr UINT_PTR ScanTimer=1,ReconcileTimer=2;
 std::string Id(){
     GUID guid{};wchar_t text[40]{};
     if(FAILED(CoCreateGuid(&guid))||!StringFromGUID2(guid,text,40))return {};
     return OrganizerUtf8(std::wstring_view(text+1,36));
-}
-bool Application(const std::filesystem::path& target){
-    const auto extension=OrganizerPathKey(target.extension().u8string());
-    return extension==".exe"||extension==".com"||extension==".bat"||extension==".cmd"||
-        extension==".msi"||extension==".appref-ms"||extension==".url";
 }
 bool ShortcutApplication(const std::filesystem::path& path){
     IShellLinkW* link=nullptr;
@@ -35,7 +44,7 @@ bool ShortcutApplication(const std::filesystem::path& path){
             if(SUCCEEDED(link->GetPath(raw,32768,nullptr,SLGP_RAWPATH))&&*raw){
                 // Classify by the stored target only: never probe a network or
                 // disconnected shortcut target while reading the desktop.
-                application=Application(raw);
+                application=lens_organizer_application(Bytes(OrganizerPathKey(std::filesystem::path(raw).extension().u8string())));
             }
         }
         file->Release();
@@ -54,44 +63,29 @@ std::vector<std::wstring> DesktopRoots(const std::vector<std::wstring>& roots,bo
     return directories;
 }
 organizer::DesktopSnapshot ReadDesktop(const std::atomic_bool& stop,const std::vector<std::wstring>& roots){
-    organizer::DesktopSnapshot result;result.complete=true;std::set<std::string> paths;
-    std::size_t sourceBytes=0;
-    const auto initialized=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
-    const auto directories=DesktopRoots(roots,result.complete);
-    for(const auto& root:directories){
-        if(stop){result.complete=false;break;}
-        const std::filesystem::path directory(root);
-        std::error_code error;
-        if(!std::filesystem::exists(directory,error)&&!error)continue;
-        std::filesystem::directory_iterator it(directory,error),end;
-        for(;!error&&it!=end;it.increment(error)){
-            if(stop){result.complete=false;break;}
-            const auto path=it->path();const auto attributes=GetFileAttributesW(path.c_str());
-            if(attributes==INVALID_FILE_ATTRIBUTES){result.complete=false;continue;}
-            if(attributes&(FILE_ATTRIBUTE_HIDDEN|FILE_ATTRIBUTE_SYSTEM))continue;
-            const auto normalized=organizer::NormalizeLocalPath(OrganizerUtf8(path.wstring()));
-            if(!normalized||!paths.insert(OrganizerPathKey(*normalized)).second)continue;
-            const auto extension=OrganizerPathKey(path.extension().u8string());
-            const bool directoryEntry=(attributes&FILE_ATTRIBUTE_DIRECTORY)!=0;
-            const auto kind=directoryEntry?organizer::ItemKind::Folder:
-                extension==".lnk"?organizer::ItemKind::Shortcut:organizer::ItemKind::File;
-            const auto name=organizer::DisplayName(*normalized,kind);
-            const auto bytes=normalized->size()+name.size()+sizeof(organizer::DesktopEntry)+36;
-            // A failed/incomplete scan never replaces saved references. This
-            // is a memory budget, independent of per-tab item counts.
-            if(bytes>organizer::MaxStateBytes-sourceBytes){result.complete=false;break;}
-            sourceBytes+=bytes;
-            const auto id=Id();if(id.empty()){result.complete=false;break;}
-            result.entries.push_back({{id,*normalized,name,kind,true},
-                !directoryEntry&&(extension==".lnk"?ShortcutApplication(path):Application(path))});
-        }
-        if(error)result.complete=false;
-    }
-    std::sort(result.entries.begin(),result.entries.end(),[](const auto& a,const auto& b){
-        return OrganizerSearchKey(a.item.name)<OrganizerSearchKey(b.item.name);
-    });
-    if(SUCCEEDED(initialized))CoUninitialize();
-    return result;
+    struct Context {const std::atomic_bool& stop;organizer::DesktopSnapshot result;};
+    Context ctx{stop,{}};
+    struct Apartment {
+        HRESULT status=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
+        ~Apartment(){if(SUCCEEDED(status))CoUninitialize();}
+    } apartment;
+    bool complete=true;
+    const auto directories=DesktopRoots(roots,complete);
+    const auto scanned=lens_organizer_scan_desktop(Span(Roots(directories)),organizer::MaxStateBytes,
+        sizeof(organizer::DesktopEntry),&ctx,
+        [](void* raw) noexcept { return static_cast<Context*>(raw)->stop.load(); },
+        [](void* raw,Text path,Text name,organizer::ItemKind kind,bool application) noexcept {
+            try {
+                auto id=Id();if(id.empty())return false;
+                auto target=Copy(path);
+                if(kind==organizer::ItemKind::Shortcut)application=ShortcutApplication(OrganizerWide(target));
+                static_cast<Context*>(raw)->result.entries.push_back(
+                    {{std::move(id),std::move(target),Copy(name),kind,true},application});
+                return true;
+            } catch(...) {return false;}
+        });
+    ctx.result.complete=complete&&scanned;
+    return std::move(ctx.result);
 }
 }
 struct DesktopOrganizerSource::Impl {
@@ -165,43 +159,48 @@ bool DesktopOrganizerSource::Start(){return impl_->Start();}
 void DesktopOrganizerSource::Refresh(){if(impl_->window)impl_->Request();}
 void DesktopOrganizerSource::Stop(){impl_->Stop();}
 bool DesktopOrganizerSource::CanRecycle(const std::vector<std::string>& paths) const {
-    if(paths.empty())return false;
     bool complete=true;
     const auto roots=DesktopRoots(impl_->roots,complete);
-    for(const auto& path:paths){
-        const auto normalized=organizer::NormalizeLocalPath(path);
-        if(!normalized || *normalized!=path || path.back()=='.' || path.back()==' ')return false;
-        const auto parent=std::filesystem::path(OrganizerWide(path)).parent_path().wstring();
-        if(std::none_of(roots.begin(),roots.end(),[&](const auto& root){
-            return CompareStringOrdinal(parent.c_str(),-1,root.c_str(),-1,TRUE)==CSTR_EQUAL;
-        }))return false;
-    }
-    return true;
+    return lens_organizer_desktop_permits(Span(Roots(roots)),Span(Strings(paths)));
 }
 std::vector<std::string> DesktopOrganizerSource::Recycle(HWND owner,const std::vector<std::string>& paths) const {
-    if(!CanRecycle(paths))return {};
-    Microsoft::WRL::ComPtr<IFileOperation> operation;
-    if(FAILED(CoCreateInstance(CLSID_FileOperation,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&operation))) ||
-       FAILED(operation->SetOwnerWindow(owner)) ||
-       FAILED(operation->SetOperationFlags(FOF_ALLOWUNDO|FOFX_RECYCLEONDELETE|FOFX_ADDUNDORECORD|FOF_WANTNUKEWARNING)))return {};
-    std::vector<std::string> queued;
-    for(const auto& path:paths){
-        const auto wide=OrganizerWide(path);
-        Microsoft::WRL::ComPtr<IShellItem> item;
-        if(GetFileAttributesW(wide.c_str())!=INVALID_FILE_ATTRIBUTES &&
-           SUCCEEDED(SHCreateItemFromParsingName(wide.c_str(),nullptr,IID_PPV_ARGS(&item))) &&
-           SUCCEEDED(operation->DeleteItem(item.Get(),nullptr)))queued.push_back(path);
-    }
-    if(queued.empty())return {};
-    // The shell can complete part of a selection before the user cancels.
-    operation->PerformOperations();
-    queued.erase(std::remove_if(queued.begin(),queued.end(),[](const auto& path){
-        const auto wide=OrganizerWide(path);
-        if(GetFileAttributesW(wide.c_str())!=INVALID_FILE_ATTRIBUTES)return true;
-        const auto error=GetLastError();
-        return error!=ERROR_FILE_NOT_FOUND && error!=ERROR_PATH_NOT_FOUND;
-    }),queued.end());
-    return queued;
+    // Shell operations run nested UI. Own every reference before entering COM.
+    struct Request {
+        HWND owner;
+        std::vector<std::string> paths,removed;
+        Microsoft::WRL::ComPtr<IFileOperation> operation;
+    } request{owner,paths,{},{}};
+    bool complete=true;
+    const auto roots=DesktopRoots(impl_->roots,complete);
+    lens_organizer_desktop_recycle(Span(Roots(roots)),Span(Strings(request.paths)),&request,
+        [](void* raw,Shell action,std::size_t index) noexcept -> unsigned {
+            auto& req=*static_cast<Request*>(raw);
+            auto& op=req.operation;
+            try {
+                switch(action) {
+                case Shell::Begin:
+                    return SUCCEEDED(CoCreateInstance(CLSID_FileOperation,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&op))) &&
+                        SUCCEEDED(op->SetOwnerWindow(req.owner)) &&
+                        SUCCEEDED(op->SetOperationFlags(FOF_ALLOWUNDO|FOFX_RECYCLEONDELETE|FOFX_ADDUNDORECORD|FOF_WANTNUKEWARNING));
+                case Shell::Queue:{
+                    const auto path=OrganizerWide(req.paths.at(index));
+                    Microsoft::WRL::ComPtr<IShellItem> item;
+                    return !path.empty() && GetFileAttributesW(path.c_str())!=INVALID_FILE_ATTRIBUTES &&
+                        SUCCEEDED(SHCreateItemFromParsingName(path.c_str(),nullptr,IID_PPV_ARGS(&item))) &&
+                        SUCCEEDED(op->DeleteItem(item.Get(),nullptr));
+                }
+                case Shell::Perform:return SUCCEEDED(op->PerformOperations());
+                case Shell::Probe:{
+                    const auto path=OrganizerWide(req.paths.at(index));
+                    if(path.empty())return ERROR_INVALID_NAME;
+                    return GetFileAttributesW(path.c_str())==INVALID_FILE_ATTRIBUTES?GetLastError():ERROR_SUCCESS;
+                }
+                case Shell::Removed:req.removed.push_back(req.paths.at(index));return 1;
+                }
+            } catch(...) {}
+            return 0;
+        });
+    return std::move(request.removed);
 }
 bool DesktopOrganizerSource::Running()const{return impl_->window!=nullptr;}
 }

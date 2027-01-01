@@ -1,9 +1,9 @@
 #include "apps/shell/codex_notices.h"
+#include "core/diagnostics/diagnostic_wire.h"
 #include "vendor/nlohmann/json.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
-#include <cctype>
 #include <filesystem>
 #include <mutex>
 #include <regex>
@@ -18,6 +18,28 @@ namespace {
 // rollout/src/{recorder,policy,rollout_file_name}}.
 using Notice = platform::windows::ReceivedIslandNotification;
 using Json = nlohmann::json;
+using View = diagnostics::wire::Text;
+struct History;
+enum class Kind : int { Reject, Done, Request, Delivery, ItemDelivery };
+
+void SetNotice(void* context, const wchar_t* title, std::size_t titleSize,
+               const wchar_t* body, std::size_t bodySize) noexcept {
+    auto& notice = *static_cast<Notice*>(context);
+    try {
+        notice.title.assign(title, titleSize);
+        notice.body.assign(body, bodySize);
+    } catch (...) { notice.body.clear(); }
+}
+extern "C" {
+History* lens_notice_new() noexcept;
+void lens_notice_free(History*) noexcept;
+void lens_notice_reset(History*) noexcept;
+bool lens_notice_field(int, bool, bool, View) noexcept;
+bool lens_notice_main_thread(View) noexcept;
+Kind lens_notice_accept(History*, View, std::size_t, std::uint64_t, std::uint64_t, std::uint64_t) noexcept;
+void lens_notice_render(History*, Kind, std::size_t, std::uint64_t, bool, View, void*, decltype(&SetNotice)) noexcept;
+}
+
 namespace fs = std::filesystem;
 constexpr DWORD Unsafe = FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_OFFLINE;
 constexpr std::size_t RecordLimit = 256 * 1024;
@@ -36,16 +58,15 @@ std::uint64_t Now() {
     GetSystemTimeAsFileTime(&time);
     return Millis(time);
 }
-bool Fresh(const std::string& stamp, std::uint64_t since) {
+std::uint64_t Timestamp(const std::string& stamp) {
     // Codex stores UTC timestamps with exactly three fractional digits.
     SYSTEMTIME time{};
     if (stamp.size() != 24 || stamp.back() != 'Z' ||
         sscanf_s(stamp.c_str(), "%4hu-%2hu-%2huT%2hu:%2hu:%2hu.%3huZ", &time.wYear, &time.wMonth,
-                 &time.wDay, &time.wHour, &time.wMinute, &time.wSecond, &time.wMilliseconds) != 7) return false;
+                 &time.wDay, &time.wHour, &time.wMinute, &time.wSecond, &time.wMilliseconds) != 7) return 0;
     FILETIME ft{};
-    if (!SystemTimeToFileTime(&time, &ft)) return false;
-    const auto at = Millis(ft), now = Now();
-    return at >= since && at + 180000 >= now && at <= now + 2000;
+    if (!SystemTimeToFileTime(&time, &ft)) return 0;
+    return Millis(ft);
 }
 std::wstring Env(const wchar_t* key) {
     const auto size = GetEnvironmentVariableW(key, nullptr, 0);
@@ -69,21 +90,11 @@ bool LocalDirectory(const fs::path& dir) {
     }
     return true;
 }
-Json Fields(std::string_view line, bool preview = false) {
-    // Project only event metadata while previews are off. With previews on,
-    // allow the terminal reply and structured questions, never tool results.
-    return Json::parse(line.begin(), line.end(), [preview](int depth, Json::parse_event_t ev, Json& item) {
-        if (depth > 6) return false;
-        if (ev != Json::parse_event_t::key) return true;
-        const auto& key = item.get_ref<const std::string&>();
-        if (depth == 1) return key == "type" || key == "timestamp" || key == "payload";
-        if (depth == 2) return key == "type" || key == "name" || key == "source" || key == "thread_source" ||
-                               key == "turn_id" || key == "call_id" || key == "error" || key == "parent_thread_id" ||
-                               key == "delivery" || key == "item" || key == "namespace" || key == "questions" ||
-                               (preview && (key == "arguments" || key == "last_agent_message" || key == "last_assistant_message"));
-        if (depth == 3) return key == "subagent" || key == "internal" || key == "type" || key == "id" ||
-                               key == "delivery" || key == "questions";
-        return preview && (key == "title" || key == "question" || key == "isSecret" || key == "is_secret");
+Json Fields(std::string_view line, bool preview = false, bool arguments = false) {
+    return Json::parse(line.begin(), line.end(), [=](int depth, Json::parse_event_t event, Json& item) {
+        if (depth > (arguments ? 3 : 6)) return false;
+        return event != Json::parse_event_t::key ||
+               lens_notice_field(depth, preview, arguments, item.get_ref<const std::string&>());
     }, false);
 }
 std::string Field(const Json& record, const char* name) {
@@ -102,61 +113,13 @@ std::string Text(const Json& object, const char* name) {
     const auto it = object.find(name);
     return it != object.end() && it->is_string() ? it->get<std::string>() : std::string{};
 }
-// Do not project structured metadata, marked secrets, or an obvious credential
-// from an otherwise public reply into a popup. Use the status alone instead.
-std::wstring Preview(std::string text) {
-    if (const auto at = text.find("<oai-mem-citation>"); at != text.npos) text.resize(at);
-    if (text.empty() || text.size() > RecordLimit) return {};
-    auto lower = text;
-    for (auto& c : lower) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + ('a' - 'A'));
-    for (const auto* marker : {"<think>", "<analysis>", "<reasoning>", "<|", "<system>", "<developer>",
-        "bearer ", "private key-----", "ghp_", "github_pat_", "sk-proj-", "access_token", "refresh_token"})
-        if (lower.find(marker) != lower.npos) return {};
-    for (std::string_view label : {"password", "passwd", "secret", "api_key", "api-key", "api key", "apikey",
-        "authorization", "token", "cookie", "密码", "口令", "验证码", "密钥", "令牌"}) {
-        for (auto at = lower.find(label); at != lower.npos; at = lower.find(label, at + label.size())) {
-            const auto sep = lower.find_first_not_of(" \t`*\"'", at + label.size());
-            if (sep != lower.npos && (lower[sep] == '=' || lower[sep] == ':' || !lower.compare(sep, 3, "：") ||
-                !lower.compare(sep, 3, "是") || !lower.compare(sep, 3, "为"))) return {};
-        }
-    }
-    for (const auto* marker : {"sk-", "eyJ"}) {
-        for (auto at = text.find(marker); at != text.npos; at = text.find(marker, at + 3))
-            if (text.size() - at >= 18 && (!at || !std::isalnum(static_cast<unsigned char>(text[at - 1])))) return {};
-    }
-    const auto bytes = static_cast<int>(text.size());
-    const int size = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), bytes, nullptr, 0);
-    if (size < 1) return {};
-    std::wstring result(static_cast<std::size_t>(size), L'\0');
-    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), bytes, result.data(), size)) return {};
-    for (auto& c : result)
-        if ((c < 32 && c != '\n' && c != '\r') || c == 127 || (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069)) c = L' ';
-    const auto end = result.find_last_not_of(L" \r\n");
-    if (end == result.npos) return {};
-    result.resize(end + 1);
-    if (result.size() > 8192) {
-        result.resize(8191);
-        if (result.back() >= 0xd800 && result.back() <= 0xdbff) result.pop_back();
-        result += L'…';
-    }
-    return result;
-}
-std::wstring Questions(const Json& entry) {
+// Forward only the existing allowlisted question projection. Rust removes
+// marked-secret entries before combining and sanitizing any display text.
+std::string Questions(const Json& entry) {
     const auto list = entry.find("questions");
-    if (list == entry.end() || !list->is_array()) return {};
-    std::string body;
-    for (const auto& item : *list) {
-        if (!item.is_object() || (item.contains("isSecret") && item["isSecret"] != false) ||
-            (item.contains("is_secret") && item["is_secret"] != false)) continue;
-        auto value = Text(item, "question");
-        if (value.empty()) value = Text(item, "title");
-        if (value.empty()) continue;
-        if (!body.empty()) body += '\n';
-        body += value;
-    }
-    return Preview(std::move(body));
+    return list != entry.end() && list->is_array() ? list->dump() : std::string{};
 }
-std::wstring QuestionBody(const Json& payload) {
+std::string QuestionBody(const Json& payload) {
     const auto args = payload.find("arguments");
     if (args == payload.end()) return Questions(payload);
     if (args->is_object()) return Questions(*args);
@@ -164,24 +127,25 @@ std::wstring QuestionBody(const Json& payload) {
     const auto& value = args->get_ref<const std::string&>();
     // Only the questions list from the specific request_user_input tool. Never
     // render arbitrary arguments, answer data, option values or descriptions.
-    const auto input = Json::parse(value, [](int depth, Json::parse_event_t ev, Json& item) {
-        if (depth > 3) return false;
-        if (ev != Json::parse_event_t::key) return true;
-        const auto& key = item.get_ref<const std::string&>();
-        return depth == 1 ? key == "questions" :
-            key == "question" || key == "title" || key == "isSecret" || key == "is_secret";
-    }, false);
-    return Questions(input);
+    return Questions(Fields(value, true, true));
 }
 bool MainThread(const Json& record) {
-    if (Field(record, "type") != "session_meta" || !record.contains("payload")) return false;
-    const auto& meta = record["payload"];
-    if (!meta.contains("source") || (meta.contains("parent_thread_id") && !meta["parent_thread_id"].is_null())) return false;
-    const auto& source = meta["source"];
-    const auto thread = Field(meta, "thread_source");
-    return (source.is_string() || source.is_object()) && !source.contains("subagent") && !source.contains("internal") &&
-           source != "subagent" && source != "internal" && (thread.empty() || thread == "user");
+    return record.is_object() && lens_notice_main_thread(record.dump());
 }
+
+std::string PublicBody(const Json& record, Kind kind) {
+    if (!record.contains("payload")) return {};
+    const auto& payload = record["payload"];
+    if (kind == Kind::Done) {
+        auto last = Text(payload, "last_agent_message");
+        return last.empty() ? Text(payload, "last_assistant_message") : last;
+    }
+    if (kind == Kind::Request) return QuestionBody(payload);
+    if (kind == Kind::Delivery) return Questions(payload);
+    if (kind == Kind::ItemDelivery && payload.contains("item")) return Questions(payload["item"]);
+    return {};
+}
+
 struct Position {
     std::uint64_t size = 0, created = 0;
     bool checked = false, ignored = false, skip = false;
@@ -210,84 +174,31 @@ struct CodexNotices::Impl {
     std::uint64_t epoch = 0, since = 0, serial = 0;
     std::unordered_map<std::wstring, Position> positions;
     std::vector<std::pair<std::uint64_t, std::wstring>> recent;
-    std::deque<std::size_t> seen;
+    std::unique_ptr<History, decltype(&lens_notice_free)> history{lens_notice_new(), lens_notice_free};
     bool Active() const { return !stopping && epoch == generation.load(); }
-
-    // Codex can persist the same question first as a function call, then as
-    // an async assistant delivery without its call id. Keep only a short-lived
-    // fingerprint to correlate the two, never a second copy of either body.
-    struct Question { std::size_t thread, text; ULONGLONG at; bool delivery; };
-    std::deque<Question> recentQuestions;
 
     void Accept(std::string_view line, const std::wstring& path) {
         if (line.size() > RecordLimit || (line.find("task_complete") == line.npos &&
             line.find("turn_complete") == line.npos && line.find("request_user_input") == line.npos &&
             line.find("\"questions\"") == line.npos)) return;
-        const bool preview = (epoch & 2u) != 0;
-        const auto rec = Fields(line, preview);
-        if (!rec.contains("payload") || !Fresh(Field(rec, "timestamp"), since)) return;
-        const auto& payload = rec["payload"];
-        const auto type = Field(payload, "type"), kind = Field(rec, "type");
-        if (payload.contains("error") && !payload["error"].is_null()) return;
-        const bool done = kind == "event_msg" && (type == "task_complete" || type == "turn_complete");
-        std::wstring body;
-        std::string id;
-        bool delivery = false;
-        if (done) {
-            id = Field(payload, "turn_id");
-            if (preview) {
-                auto last = Text(payload, "last_agent_message");
-                if (last.empty()) last = Text(payload, "last_assistant_message");
-                body = Preview(std::move(last));
-            }
-        } else if (kind == "event_msg" && (type == "agent_message" || type == "item_completed")) {
-            // Both legacy and paginated histories support public async questions.
-            const auto& item = type == "item_completed" && payload.contains("item") ? payload["item"] : payload;
-            if ((type == "item_completed" && Field(item, "type") != "AgentMessage") ||
-                Field(item, "delivery") != "async" || !item.contains("questions") ||
-                !item["questions"].is_array() || item["questions"].empty()) return;
-            delivery = true;
-            id = Field(item, "id");
-            if (id.empty()) id = Field(rec, "timestamp");
-            if (preview) body = Questions(item);
-        } else {
-            std::string name;
-            if (kind == "event_msg") name = type;
-            else if (kind == "response_item" && type == "function_call") {
-                if (payload.contains("namespace") && !payload["namespace"].is_null() &&
-                    Field(payload, "namespace") != "functions") return;
-                name = Field(payload, "name");
-            }
-            if (name != "request_user_input_async" && name != "request_user_input" &&
-                name != "functions.request_user_input" && name != "functions.request_user_input_async") return;
-            id = Field(payload, "call_id");
-            if (preview) body = QuestionBody(payload);
-        }
-        if (id.empty()) return;
+        // Never project a reply or tool arguments for rejected records.
+        const auto metadata = Fields(line);
+        if (!metadata.contains("payload")) return;
+        const auto at = Timestamp(Field(metadata, "timestamp"));
+        if (!at) return;
         const auto thread = ThreadKey(path);
-        const auto key = thread ^ std::hash<std::string>{}((done ? "d:" : "q:") + id);
-        if (std::find(seen.begin(), seen.end(), key) != seen.end()) return;
-        if (seen.size() == 512) seen.pop_front();
-        seen.push_back(key);
-        if (!done) {
-            const auto now = GetTickCount64();
-            const auto signature = std::hash<std::wstring>{}(body);
-            while (!recentQuestions.empty() && now - recentQuestions.front().at > 5000) recentQuestions.pop_front();
-            const auto twin = std::find_if(recentQuestions.begin(), recentQuestions.end(), [&](const Question& q) {
-                return q.thread == thread && q.delivery != delivery && q.text == signature;
-            });
-            if (twin != recentQuestions.end()) { recentQuestions.erase(twin); return; }
-            if (recentQuestions.size() == 32) recentQuestions.pop_front();
-            recentQuestions.push_back({thread, signature, now, delivery});
-        }
-        std::wstring title = L"Codex";
-        if (!body.empty()) title += done ? L" · 任务已完成" : L" · 需要你选择";
-        else body = done ? L"任务已完成" : L"需要你选择，请在 Codex 中查看";
+        const auto kind = lens_notice_accept(history.get(), metadata.dump(), thread, at, since, Now());
+        if (kind == Kind::Reject || !Active()) return;
+        const bool preview = (epoch & 2u) != 0;
+        const auto body = preview ? PublicBody(Fields(line, true), kind) : std::string{};
+        Notice notice;
+        lens_notice_render(history.get(), kind, thread, GetTickCount64(), preview, body, &notice, SetNotice);
+        if (notice.body.empty()) return;
         std::lock_guard guard(mutex);
         if (!Active()) return;
         if (queue.size() == 32) queue.erase(queue.begin());
         queue.push_back({"ai", "codex-local:" + std::to_string(since) + "-" + std::to_string(++serial),
-                         std::move(title), std::move(body), L"codex:" + std::to_wstring(thread), L"Codex"});
+                         std::move(notice.title), std::move(notice.body), L"codex:" + std::to_wstring(thread), L"Codex"});
     }
 
     void Update(const fs::path& file) {
@@ -471,8 +382,7 @@ struct CodexNotices::Impl {
                 watching.store(0);
                 positions.clear();
                 recent.clear();
-                seen.clear();
-                recentQuestions.clear();
+                lens_notice_reset(history.get());
                 if (Active()) WaitForSingleObject(wake.value, 5000);
             } else WaitForSingleObject(wake.value, INFINITE);
         }

@@ -15,7 +15,8 @@ struct CalendarTodoPort {
 };
 struct CalendarTimeBlock {
     std::size_t task=0;float start=0,end=0;int lane=0,lanes=1;
-    std::optional<todo::LocalDateTime> localStart,localEnd;
+    todo::LocalDateTime localStart,localEnd;
+    bool hasEnd=false;
 };
 class CalendarTodoView {
 public:

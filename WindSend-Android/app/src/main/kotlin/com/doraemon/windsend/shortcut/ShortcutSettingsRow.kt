@@ -1,19 +1,18 @@
 package com.doraemon.windsend.shortcut
 
+import com.doraemon.windsend.ui.rust.CanvasSegments
+import com.doraemon.windsend.ui.rust.RustBox
+import com.doraemon.windsend.ui.rust.RustLabelAction
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.Icon
-import androidx.compose.material3.ListItem
+import com.doraemon.windsend.ui.rust.RustRing
+import com.doraemon.windsend.ui.rust.RustDropdownMenu
+import com.doraemon.windsend.ui.rust.RustDropdownMenuItem
+import com.doraemon.windsend.ui.rust.RustIcon
+import com.doraemon.windsend.ui.rust.RustListItem
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.doraemon.windsend.ui.rust.RustText
+import com.doraemon.windsend.ui.rust.RustTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -26,7 +25,6 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -39,18 +37,18 @@ import com.doraemon.windsend.ui.settings.listItemColorsForEnabled
 @Composable
 internal fun ShortcutSettingsRow(shortcuts: LauncherShortcuts, devices: List<DeviceProfile>, device: DeviceProfile? = null) {
     var editing by rememberSaveable(device?.id) { mutableStateOf(false) }
-    ListItem(
+    RustListItem(
         modifier = Modifier.clickable { editing = true },
         colors = listItemColorsForEnabled(true),
-        leadingContent = { Icon(painterResource(R.drawable.ic_push_pin_outlined), null) },
-        headlineContent = { Text(stringResource(R.string.shortcut_menu)) },
+        leadingContent = { RustIcon("push_pin_outlined", null) },
+        headlineContent = { RustText(stringResource(R.string.shortcut_menu)) },
         supportingContent = {
-            Text(
+            RustText(
                 if (device == null) stringResource(R.string.shortcut_settings_hint)
                 else stringResource(R.string.shortcut_direct_hint, device.name),
             )
         },
-        trailingContent = { Icon(painterResource(R.drawable.ic_chevron_right), null) },
+        trailingContent = { RustIcon("chevron_right", null) },
     )
     if (editing) ShortcutSheet(shortcuts, devices, device) { editing = false }
 }
@@ -95,25 +93,15 @@ private fun ShortcutSheet(
             selected = it
         }
         if (missing) return@ShortcutEditorSheet
-        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-            TransferDirection.entries.forEachIndexed { index, item ->
-                SegmentedButton(
-                    selected = direction == item,
-                    onClick = { direction = item },
-                    enabled = !busy,
-                    shape = SegmentedButtonDefaults.itemShape(index, TransferDirection.entries.size),
-                    icon = { Icon(painterResource(item.glyph), null) },
-                    label = { Text(stringResource(item.label)) },
-                )
-            }
-        }
+        CanvasSegments(TransferDirection.entries.map { it to stringResource(it.label) },
+            direction, enabled = !busy) { direction = it }
         when (val snapshot = pinned) {
-            PinnedState.Loading -> Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator()
+            PinnedState.Loading -> RustBox(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                RustRing()
             }
             PinnedState.Failed -> {
-                Text(stringResource(R.string.shortcut_load_failed))
-                TextButton(onClick = { revision++ }) { Text(stringResource(R.string.common_retry)) }
+                RustText(stringResource(R.string.shortcut_load_failed))
+                RustLabelAction(stringResource(R.string.common_retry), onClick = { revision++ })
             }
             is PinnedState.Ready -> drafts.SaveableStateProvider(shortcut.id) {
                 ShortcutEditor(
@@ -141,20 +129,20 @@ private fun TargetChoice(
 ) {
     var expanded by remember { mutableStateOf(false) }
     val automatic = stringResource(R.string.shortcut_automatic)
-    if (selectable) Box {
+    if (selectable) RustBox {
         val name = when (target) {
             ShortcutTarget.Automatic -> automatic
             is ShortcutTarget.Device -> device?.name ?: stringResource(R.string.shortcut_removed)
         }
-        TextButton(onClick = { expanded = true }, enabled = enabled) {
-            Text(stringResource(R.string.shortcut_target, name))
-            Icon(painterResource(R.drawable.ic_chevron_right), null)
+        RustTextButton(onClick = { expanded = true }, enabled = enabled) {
+            RustText(stringResource(R.string.shortcut_target, name))
+            RustIcon("chevron_right", null)
         }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+        RustDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             val choices = listOf(ShortcutTarget.Automatic to automatic) +
                 devices.map { ShortcutTarget.Device(it.id) to it.name }
             for ((item, label) in choices) {
-                DropdownMenuItem(text = { Text(label) }, onClick = { expanded = false; onSelect(item) })
+                RustDropdownMenuItem(text = { RustText(label) }, onClick = { expanded = false; onSelect(item) })
             }
         }
     }
@@ -163,5 +151,5 @@ private fun TargetChoice(
         is ShortcutTarget.Device -> if (device == null) stringResource(R.string.shortcut_removed)
         else stringResource(R.string.shortcut_direct_hint, device.name)
     }
-    Text(hint, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    RustText(hint, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }

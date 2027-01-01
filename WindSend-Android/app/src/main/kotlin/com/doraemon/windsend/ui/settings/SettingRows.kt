@@ -1,25 +1,19 @@
 package com.doraemon.windsend.ui.settings
 
+import com.doraemon.windsend.ui.rust.RustCard
+import com.doraemon.windsend.ui.rust.RustStackScope
+import com.doraemon.windsend.ui.rust.RustPanel
+import com.doraemon.windsend.ui.rust.UiAction
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Icon
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemColors
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedCard
-import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.doraemon.windsend.R
 
@@ -36,9 +30,9 @@ private const val SECTION_CARD_BORDER_ALPHA: Float = 0.72f
 @Composable
 internal fun SettingsSectionCard(
     modifier: Modifier = Modifier,
-    content: @Composable ColumnScope.() -> Unit,
+    content: @Composable RustStackScope.() -> Unit,
 ) {
-    OutlinedCard(
+    RustCard(
         modifier = modifier.fillMaxWidth(),
         colors = CardDefaults.outlinedCardColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -66,49 +60,36 @@ internal fun listItemColorsForEnabled(enabled: Boolean): ListItemColors {
     )
 }
 
-/**
- * Full-row toggleable Material 3 switch row with proper accessibility semantics and dimmed
- * disabled colors, avoiding tiny switch-only touch targets across Settings screens.
- */
 @Composable
 internal fun SwitchSettingRow(
-    headlineContent: @Composable () -> Unit,
+    headlineText: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    supportingContent: (@Composable () -> Unit)? = null,
-    leadingContent: (@Composable () -> Unit)? = null,
+    supportingText: String? = null,
+    glyph: String? = null,
+    info: UiAction? = null,
+) = RustPanel("toggle", headlineText, supportingText.orEmpty(), modifier, open = checked, glyph = glyph,
+    actions = listOfNotNull(info, UiAction("main", enabled = enabled) { onCheckedChange(!checked) }))
+
+@Composable
+internal fun NavigationSettingRow(
+    @androidx.annotation.StringRes titleRes: Int,
+    glyph: String,
+    detail: String,
+    reset: (() -> Unit)? = null,
+    onClick: () -> Unit,
 ) {
-    ListItem(
-        modifier = modifier.toggleable(
-            value = checked,
-            enabled = enabled,
-            role = Role.Switch,
-            onValueChange = onCheckedChange,
-        ),
-        colors = listItemColorsForEnabled(enabled),
-        leadingContent = leadingContent,
-        headlineContent = headlineContent,
-        supportingContent = supportingContent,
-        trailingContent = {
-            Switch(
-                checked = checked,
-                enabled = enabled,
-                onCheckedChange = null,
-            )
-        },
-    )
+    val resetText = stringResource(R.string.settings_save_dir_reset)
+    RustPanel("row", stringResource(titleRes), detail, glyph = glyph, actions = buildList {
+        add(UiAction("main", tap = onClick))
+        if (reset != null) add(UiAction("reset", resetText, tap = reset))
+    })
 }
 
 @Composable
 internal fun BackupSettingsRow(onOpenBackup: () -> Unit) {
-    ListItem(
-        modifier = Modifier.clickable(onClick = onOpenBackup),
-        colors = listItemColorsForEnabled(true),
-        leadingContent = { Icon(painterResource(R.drawable.ic_backup), contentDescription = null) },
-        headlineContent = { Text(stringResource(R.string.backup_title)) },
-        supportingContent = { Text(stringResource(R.string.backup_subtitle)) },
-        trailingContent = { Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null) },
-    )
+    NavigationSettingRow(R.string.backup_title, "backup",
+        stringResource(R.string.backup_subtitle), onClick = onOpenBackup)
 }

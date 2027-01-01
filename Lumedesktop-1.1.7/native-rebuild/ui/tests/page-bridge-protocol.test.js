@@ -1,91 +1,111 @@
-// The page's send() allowlist (ui/bridge.js) and the host's parser
-// (core/ui/page_bridge.cpp) are written separately. This test reads the C++
-// table and checks both directions: every message the host accepts can be
-// sent by the page, and every message the page sends is accepted by the host.
+// Read the Rust allowlist, then compare the WebView sender in both directions.
+// The independent native contract also exercises the real parser and route IDs.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {createBridge} from '../bridge.js';
+import {dockPage,dockIconSpacings,validDockState} from '../dock.js';
+import {dockModel} from '../home-model.js';
+import {initialState} from '../state.js';
 import {validRadialShortcut} from '../radial.js';
 import {validExpandedLayout} from '../expanded-widgets.js';
 
-const source = readFileSync(new URL('../../core/ui/page_bridge.cpp', import.meta.url), 'utf8');
-const layoutSource = readFileSync(new URL('../../core/dynamic_island/expanded_widgets.h', import.meta.url), 'utf8');
-const layoutConstants=new Map();
-for(const [,name,expression] of layoutSource.matchAll(/inline constexpr unsigned (\w+)=([^;]+);/g)){
-  const terms=expression.split('+').map(term=>term.trim());
-  assert.ok(terms.every(term=>/^\d+$/.test(term)||layoutConstants.has(term)),`unrecognized layout limit: ${expression}`);
-  layoutConstants.set(name,terms.reduce((value,term)=>value+(layoutConstants.has(term)?layoutConstants.get(term):Number(term)),0));
-}
-const exact = new Set([...source.matchAll(/\{\s*L"(v1\|[^"]*)"\s*,\s*PageCommand::\w+\s*\}/g)].map(m => m[1]));
-const numeric = [...source.matchAll(/\{L"(v1\|[^"]*\|)",(\d+),(\d+|dynamic_island::ExpandedLayoutMaximum),PageCommand::\w+\}/g)]
-  .map(m => ({prefix: m[1], min: Number(m[2]), max: m[3]==='dynamic_island::ExpandedLayoutMaximum'?layoutConstants.get('ExpandedLayoutMaximum'):Number(m[3])}));
-const delay = source.match(/delayPrefix = L"(v1\|[^"]*\|)";[\s\S]*?if \(delay < (\d+) \|\| delay > (\d+)\)/);
-numeric.push({prefix: delay[1], min: Number(delay[2]), max: Number(delay[3])});
-// Drops carry files and go through postMessageWithAdditionalObjects, not send().
-const dropMessages = ['v1|wallpaper|dropFiles', 'v1|music|dropFiles'];
+const readSource = path => readFileSync(new URL(path, import.meta.url), 'utf8');
+const rust = readSource('../../../../rust/lens-core/src/pages/commands.rs');
+const table = rust.match(/^commands!\s*\{([\s\S]*?)^\}/m)?.[1];
+assert.ok(table, 'missing Rust page command table');
+const exact = new Set([...table.matchAll(/^\s*"([^"]+)"\s*=>\s*\d+,/gm)].map(m => 'v1|' + m[1]));
+const numeric = [...table.matchAll(/^\s*"([^"]+)"\s*=>\s*(\d+)\.\.=(\d+),\s*\d+\.\.=\d+;/gm)]
+  .map(([,key,min,max]) => ({prefix: 'v1|' + key + '|', min: Number(min), max: Number(max)}));
 
+// The desktop still decodes retired collectNew keys but organizer_session.cpp refuses
+// them. File drops require additional objects and must never go through send().
+const outsideSend = new Set(['v1|organizer|collectNew|true', 'v1|organizer|collectNew|false',
+  'v1|wallpaper|dropFiles', 'v1|music|dropFiles']);
+// These numeric values have dedicated enum IDs outside the original 0..5 intervals.
+const compactNone = ['v1|dynamicIsland|compactFace|6', 'v1|dynamicIsland|compactTimeFont|6'];
+
+// rust/lens-core/tests/page_controls.rs checks these bits against the production
+// predicates. The Dock mask is checked by home_view --check during the build.
+const controls = readSource('./page-controls.txt').replace(/\s/g, '');
+const dock = readSource('./dock-shortcuts.txt').replace(/\s/g, '');
+assert.match(controls, /^[01]+$/);
+assert.equal(controls.length, 4096 + 11033);
+assert.match(dock, /^[01]{4096}$/);
+const radial = controls.slice(0, 4096), layouts = controls.slice(4096);
 const hostAccepts = message => exact.has(message) || numeric.some(({prefix, min, max}) => {
   if (!message.startsWith(prefix)) return false;
   const digits = message.slice(prefix.length);
-  if (!/^(0|[1-9]\d{0,3})$/.test(digits)) return false;
+  if (!/^(0|[1-9]\d{0,6})$/.test(digits)) return false;
   const value = Number(digits);
   if (value < min || value > max) return false;
-  if (prefix === 'v1|dock|summonShortcut|') return hostSummonShortcut(value);
-  return prefix !== 'v1|radial|shortcut|' || hostRadialShortcut(value);
+  if (prefix === 'v1|dock|summonShortcut|') return dock[value] === '1';
+  if (prefix === 'v1|radial|shortcut|') return radial[value] === '1';
+  if (prefix === 'v1|dynamicIsland|expandedLayout|') return layouts[value] === '1';
+  return true;
 });
 
-// Evaluate the same shortcut predicates as the native host.
-function shortcutPredicate(cpp, pattern) {
-  const body = cpp.match(pattern)[1].replace(/const (int|bool|unsigned) /g, 'const ')
-    .replace('code / 256', 'Math.trunc(code / 256)');
-  return new Function('code', body);
-}
-const hostRadialShortcut = shortcutPredicate(source, /bool ValidRadialShortcut\(int code\) noexcept \{([\s\S]*?)\n\}/);
-const dockSource = readFileSync(new URL('../../core/dock/dock_model.cpp', import.meta.url), 'utf8');
-const hostSummonShortcut = shortcutPredicate(dockSource, /bool ValidSummonShortcut\(unsigned code\) noexcept \{([\s\S]*?)\n\}/);
-
+const sent = [];
+const bridge = createBridge({postMessage: value => sent.push(value)});
 const pageSends = parts => {
-  const sent = [];
-  const ok = createBridge({postMessage: value => sent.push(value)}).send(...parts);
-  return ok ? sent[0] : null;
+  sent.length = 0;
+  return bridge.send(...parts) ? sent[0] : null;
 };
-const toParts = message => message.split('|').slice(1)
-  .map(part => part === 'true' ? true : part === 'false' ? false : part);
 
-test('the C++ table was read', () => {
-  assert.ok(exact.size > 100, `exact commands: ${exact.size}`);
-  assert.ok(numeric.length >= 16, `numeric command ranges: ${numeric.length}`);
-  for (const message of dropMessages) assert.ok(exact.has(message), message);
+test('Rust and the independent native command contract agree on all keys and bounds', () => {
+  const contract = readSource('../../tests/unit/support/page_command_contract.h');
+  const fixed = new Set([...contract.matchAll(/\{L"(v1\|[^"]+)",\s*(?:C::|static_cast<C>)/g)].map(m => m[1]));
+  const bounds = [...contract.matchAll(/\{L"(v1\|[^"]+\|)",\s*(\d+),\s*(\d+),/g)]
+    .map(([,prefix,min,max]) => ({prefix, min: Number(min), max: Number(max)}));
+  assert.equal(exact.size, 301);
+  assert.equal(numeric.length, 63);
+  assert.deepEqual(exact, fixed);
+  assert.deepEqual(new Set(numeric), new Set(bounds));
+  for (const message of [...outsideSend, ...compactNone]) assert.ok(exact.has(message), message);
 });
 
-test('every exact host command can be sent by the page', () => {
+test('the page emits every active fixed send command and refuses retired and file commands', () => {
   for (const message of exact) {
-    if (dropMessages.includes(message)) continue;
-    assert.equal(pageSends(toParts(message)), message, message);
+    const parts = message.split('|').slice(1).map(part => part === 'true' ? true : part === 'false' ? false : part);
+    if (compactNone.includes(message)) parts[2] = 6;
+    assert.equal(pageSends(parts), outsideSend.has(message) ? null : message, message);
+    assert.equal(sent.length, outsideSend.has(message) ? 0 : 1, message);
   }
 });
 
 test('numeric ranges agree at and beyond both ends', () => {
   for (const {prefix, min, max} of numeric) {
-    // Per-style settings carry an extra word: v1|spectrum|blocks|barWidth|9.
     const words = prefix.split('|').slice(1, -1);
-    if (words[0] === 'radial' || prefix === 'v1|dock|summonShortcut|') continue;  // checked value by value below
-    for (const value of [min, max]) {
-      const message=pageSends([...words, value]);
-      if(prefix==='v1|dynamicIsland|expandedLayout|') {
-        assert.equal(message!==null,validExpandedLayout(value),prefix+value);
-        if(message!==null)assert.equal(hostAccepts(message),true,message);
-      } else assert.equal(message,prefix+value,prefix+value);
+    for (const value of [min - 1, min, max, max + 1, max + 2]) {
+      const message = prefix + value;
+      const input = words.at(-1) === 'style' ? String(value) : value; // select values are strings
+      assert.equal(pageSends([...words,input]), hostAccepts(message) ? message : null, message);
     }
-    for (const value of [min - 1, max + 1]) assert.equal(pageSends([...words, value]), null, prefix + value);
   }
+});
+
+// The catalog and rename payload use dedicated parsing branches outside the
+// fixed and numeric tables. These inputs are also decoded by page_bridge_test.cpp.
+test('catalog selection and Unicode rename preserve the native wire forms', () => {
+  assert.equal(pageSends(['weather','city','geo-1279433']), 'v1|weather|city|geo-1279433');
+  assert.equal(pageSends(['weather','city','geo-01279433']), null);
+  const id = '01234567-89ab-cdef-0123-456789abcdef';
+  assert.equal(pageSends(['organizer','rename',id,'分|类🎵']), 'v1|organizer|rename|' + id + '|e588867ce7b1bbf09f8eb5');
+  assert.equal(pageSends(['organizer','rename',id,' ']), null);
 });
 
 test('radial shortcuts agree for every code', () => {
   for (let code = -1; code <= 4096; ++code) {
-    assert.equal(validRadialShortcut(code), code >= 1 && code <= 4095 && hostRadialShortcut(code), String(code));
-    assert.equal(pageSends(['radial', 'shortcut', code]) !== null, hostAccepts(`v1|radial|shortcut|${code}`), String(code));
+    assert.equal(validRadialShortcut(code), radial[code] === '1', String(code));
+    assert.equal(pageSends(['radial', 'shortcut', code]) !== null, hostAccepts('v1|radial|shortcut|' + code), String(code));
+  }
+});
+
+test('expanded layouts agree for every code including noncanonical gaps', () => {
+  for (let code = -1; code <= 11033; ++code) {
+    assert.equal(validExpandedLayout(code), layouts[code] === '1', String(code));
+    assert.equal(pageSends(['dynamicIsland','expandedLayout',code]) !== null,
+      hostAccepts('v1|dynamicIsland|expandedLayout|' + code), String(code));
   }
 });
 
@@ -134,19 +154,33 @@ test('settings page controls use the host ranges', () => {
   const host = Object.fromEntries(numeric.map(({prefix, min, max}) => [prefix, [min, max]]));
   const found = [];
   const expect = (where, prefix, min, max) => found.push({where, prefix, actual: [Number(min), Number(max)]});
-  const dock = read('dock.js'), organizer = read('organizer.js'), minimize = read('minimize.js'),
+  const organizer = read('organizer.js'), minimize = read('minimize.js'),
     icons = read('desktop-icons.js'), controls = read('component-settings-commands.js');
-  const dockKey = {'dock-icon-scale': 'iconScale', 'dock-bottom-offset': 'bottomOffset', 'dock-icon-spacing': 'iconSpacing',
-    'dock-position-offset': 'positionOffset', 'dock-reflection-ratio': 'reflectionRatio', 'dock-reflection-transparency': 'reflectionTransparency',
-    'dock-launchpad-scale': 'launchpadScale', 'dock-launchpad-icon-scale': 'launchpadIconScale'};
-  for (const m of dock.matchAll(/rangeControl\('([\w-]+)',t\([^)]*\),[^,]+,(\d+),(\d+),/g))
-    expect(`dock.js slider ${m[1]}`, `v1|dock|${dockKey[m[1]]}|`, m[2], m[3]);
-  for (const m of dock.matchAll(/syncRange\('([\w-]+)',[^,]+,(\d+),(\d+),/g))
-    expect(`dock.js sync ${m[1]}`, `v1|dock|${dockKey[m[1]]}|`, m[2], m[3]);
-  for (const m of dock.matchAll(/inRange\(message\.(\w+),(\d+),(\d+)\)/g))
-    if (host[`v1|dock|${m[1]}|`]) expect(`dock.js state ${m[1]}`, `v1|dock|${m[1]}|`, m[2], m[3]);
-  const spacing = dock.match(/dockIconSpacings=Array\.from\(\{length:(\d+)\},\(_,index\)=>(\d+)\+index\)/);
-  expect('dock.js spacing list', 'v1|dock|iconSpacing|', spacing[2], Number(spacing[2]) + Number(spacing[1]) - 1);
+
+  // The slider bounds and sync path now use a single Rust-generated model.
+  // Check live render output, actual state acceptance and the numeric command.
+  const state=initialState();
+  const rendered=dockPage(state,'dock')+dockPage(state,'settings');
+  const sliders=[...rendered.matchAll(/<input id="(dock-[^"]+)" type="range"[^>]*data-numeric-key="([^"]+)"[^>]*min="(\d+)" max="(\d+)"/g)];
+  assert.equal(sliders.length,9);
+  const snapshot={version:1,type:'dock-state',...state.dock,materialStatus:'inactive',loadStatus:'loaded',error:'',result:'snapshot',saved:false};
+  assert.equal(validDockState(snapshot),true);
+  for(const [,id,key,min,max] of sliders){
+    assert.equal(dockModel.sliders[key].id,id);
+    expect(`dock.js slider ${id}`, `v1|dock|${key}|`, min, max);
+    const [lo,hi]=dockModel.protocol.rules[key];
+    expect(`dock.js sync ${id}`, `v1|dock|${key}|`, lo, hi);
+    for(const value of [lo-1,lo,hi,hi+1]){
+      const valid=value>=lo&&value<=hi;
+      assert.equal(validDockState({...snapshot,[key]:value}),valid,key);
+      assert.equal(pageSends(['dock',key,value])!==null,valid,key);
+    }
+  }
+  for(const [key,range] of Object.entries(dockModel.protocol.rules)){
+    const prefix=`v1|dock|${key}|`;
+    if(host[prefix]&&Array.isArray(range)&&typeof range[0]==='number')expect(`Dock state ${key}`,prefix,...range);
+  }
+  expect('dock.js spacing list', 'v1|dock|iconSpacing|', dockIconSpacings[0], dockIconSpacings.at(-1));
   for (const [id,key,label] of [['organizer-icon-scale','iconScale','icon scale'],
     ['organizer-icon-spacing','iconSpacing','icon spacing']]) {
     const range=organizer.match(new RegExp(`ettingsRange\\((?:root,)?'${id}',[^]*?\\?\\?\\d+,(\\d+),(\\d+),`));

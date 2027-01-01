@@ -15,6 +15,7 @@ add_library(lume-account-session STATIC
 )
 target_include_directories(lume-account-session PUBLIC "${_lume_account_root}")
 target_compile_features(lume-account-session PUBLIC cxx_std_17)
+target_link_libraries(lume-account-session PRIVATE lens-rust-core)
 target_compile_definitions(lume-account-session PUBLIC UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00 WINVER=0x0A00)
 target_link_libraries(lume-account-session PRIVATE bcrypt crypt32 winhttp windowscodecs ole32 shell32 uuid user32 advapi32)
 if(MSVC)

@@ -1,12 +1,18 @@
 package com.doraemon.windsend.ui.device
 
+import com.doraemon.windsend.ui.rust.RustUi
+import com.doraemon.windsend.ui.rust.bit
+import com.doraemon.windsend.ui.rust.groups
+import com.doraemon.windsend.ui.rust.RustBox
+import com.doraemon.windsend.ui.rust.RustColumn
+import com.doraemon.windsend.ui.rust.RustLabelAction
+import com.doraemon.windsend.ui.rust.RustPanel
+import com.doraemon.windsend.ui.rust.UiAction
+import com.doraemon.windsend.ui.rust.CanvasTool
 import androidx.annotation.StringRes
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -15,30 +21,23 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.Warning
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
+import com.doraemon.windsend.ui.rust.rustScroll
+import com.doraemon.windsend.ui.rust.RustDialog
+import com.doraemon.windsend.ui.rust.RustRing
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
+import com.doraemon.windsend.ui.rust.RustDivider
+import com.doraemon.windsend.ui.rust.RustIcon
+import com.doraemon.windsend.ui.rust.RustIconButton
+import com.doraemon.windsend.ui.rust.RustListItem
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Slider
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
+import com.doraemon.windsend.ui.rust.RustField
+import com.doraemon.windsend.ui.rust.RustScaffold
+import com.doraemon.windsend.ui.rust.RustThreadSlider
+import com.doraemon.windsend.ui.rust.RustText
+import com.doraemon.windsend.ui.rust.RustTextButton
+import com.doraemon.windsend.ui.rust.RustTopBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -47,7 +46,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalResources
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -66,6 +64,9 @@ import com.doraemon.windsend.protocol.relay.RelayPingResult
 import com.doraemon.windsend.protocol.tls.CertificateInspector
 import com.doraemon.windsend.shortcut.LauncherShortcuts
 import com.doraemon.windsend.shortcut.ShortcutSettingsRow
+import com.doraemon.windsend.ui.home.endpointError
+import com.doraemon.windsend.ui.home.nameError
+import com.doraemon.windsend.ui.home.nameMatch
 import com.doraemon.windsend.ui.home.StatusBanner
 import com.doraemon.windsend.ui.layout.centeredMaxContentWidth
 import com.doraemon.windsend.ui.layout.withoutBottom
@@ -74,7 +75,6 @@ import com.doraemon.windsend.ui.settings.SwitchSettingRow
 import com.doraemon.windsend.ui.settings.listItemColorsForEnabled
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
-import kotlin.math.roundToInt
 
 private enum class PushRelayStatus {
     IDLE,
@@ -90,11 +90,16 @@ private enum class InlineFieldEdit {
     SECRET,
 }
 
-/**
- * Full-screen Material 3 device configuration screen matching and extending Flutter's
- * `DeviceSettingPage` (connection identity, certificate inspector link, cross-network Relay
- * settings + live test + push to desktop, upload/download thread sliders, and Home card toggles).
- */
+private enum class DeviceSection(val title: Int?) {
+    Connection(R.string.device_settings_section_connection),
+    Relay(R.string.device_settings_section_relay),
+    Threads(R.string.device_settings_section_transfer),
+    Shortcut(null),
+    Actions(R.string.device_settings_section_actions),
+}
+
+private class ConnectionField(val action: UiAction, val value: String)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun DeviceSettingsScreen(
@@ -115,25 +120,7 @@ internal fun DeviceSettingsScreen(
     val scope = rememberCoroutineScope()
 
     if (device == null) {
-        Scaffold(
-            topBar = {
-                TopAppBar(
-                    title = { Text(stringResource(R.string.device_settings_title)) },
-                    navigationIcon = {
-                        IconButton(onClick = onBack) {
-                            Icon(
-                                Icons.AutoMirrored.Outlined.ArrowBack,
-                                contentDescription = stringResource(R.string.common_back),
-                            )
-                        }
-                    },
-                )
-            },
-        ) { innerPadding ->
-            Column(modifier = Modifier.fillMaxSize().padding(innerPadding).padding(24.dp)) {
-                Text(stringResource(R.string.device_settings_missing))
-            }
-        }
+        MissingDevice(R.string.device_settings_title, onBack)
         return
     }
 
@@ -161,29 +148,30 @@ internal fun DeviceSettingsScreen(
         }.getOrNull()
     }
 
-    Scaffold(
+    val page = RustUi.page(11, intArrayOf(
+        device.hasDirectEndpoint.bit(), device.enableRelay.bit(), device.isRelayOnly.bit(),
+        (device.relayEndpointOrNull != null).bit(), (pushStatus == PushRelayStatus.PUSHING).bit(),
+        device.ip.isNotBlank().bit(), device.canUseRelay.bit(),
+    ))
+    val sections = page.groups(5) { it }
+    RustScaffold(
         topBar = {
-            TopAppBar(
-                title = { Text(stringResource(R.string.device_settings_title)) },
+            RustTopBar(
+                title = { RustText(stringResource(R.string.device_settings_title)) },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            Icons.AutoMirrored.Outlined.ArrowBack,
-                            contentDescription = stringResource(R.string.common_back),
-                        )
-                    }
+                    CanvasTool("back", stringResource(R.string.common_back), onClick = onBack)
                 },
             )
         },
     ) { innerPadding ->
-        Box(
+        RustBox(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding.withoutBottom(layoutDirection))
-                .verticalScroll(rememberScrollState()),
+                .rustScroll(rememberScrollState()),
             contentAlignment = Alignment.TopCenter,
         ) {
-            Column(
+            RustColumn(
                 modifier = Modifier
                     .centeredMaxContentWidth()
                     .padding(
@@ -194,280 +182,218 @@ internal fun DeviceSettingsScreen(
                     ),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                SectionHeader(stringResource(R.string.device_settings_section_connection))
-                SettingsSectionCard {
-                    ListItem(
-                        modifier = Modifier.clickable { activeFieldDialog = InlineFieldEdit.NAME },
-                        colors = listItemColorsForEnabled(true),
-                        leadingContent = { Icon(painterResource(R.drawable.ic_computer), contentDescription = null) },
-                        headlineContent = { Text(stringResource(R.string.pairing_field_name)) },
-                        supportingContent = { DeviceName(device) },
-                        trailingContent = { Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null) },
-                    )
-                    HorizontalDivider()
-                    ListItem(
-                        modifier = Modifier.clickable { activeFieldDialog = InlineFieldEdit.HOST },
-                        colors = listItemColorsForEnabled(true),
-                        leadingContent = { Icon(painterResource(R.drawable.ic_link), contentDescription = null) },
-                        headlineContent = { Text(stringResource(R.string.pairing_field_host)) },
-                        supportingContent = {
-                            Text(
-                                text = device.ip.ifBlank {
-                                    if (device.canUseRelay) {
-                                        stringResource(R.string.device_settings_host_empty_relay_only)
-                                    } else {
-                                        stringResource(R.string.device_settings_relay_not_configured)
-                                    }
-                                },
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        },
-                        trailingContent = { Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null) },
-                    )
-                    HorizontalDivider()
-                    ListItem(
-                        modifier = Modifier.clickable { activeFieldDialog = InlineFieldEdit.PORT },
-                        colors = listItemColorsForEnabled(true),
-                        leadingContent = { Icon(painterResource(R.drawable.ic_tune), contentDescription = null) },
-                        headlineContent = { Text(stringResource(R.string.pairing_field_port)) },
-                        supportingContent = { Text(device.port.toString()) },
-                        trailingContent = { Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null) },
-                    )
-                    HorizontalDivider()
-                    ListItem(
-                        modifier = Modifier.clickable { activeFieldDialog = InlineFieldEdit.SECRET },
-                        colors = listItemColorsForEnabled(true),
-                        leadingContent = { Icon(painterResource(R.drawable.ic_key), contentDescription = null) },
-                        headlineContent = { Text(stringResource(R.string.pairing_field_secret)) },
-                        supportingContent = { Text(maskSecretKey(device.secretKeyHex)) },
-                        trailingContent = { Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null) },
-                    )
-                    HorizontalDivider()
-                    ListItem(
-                        modifier = Modifier.clickable { onOpenCertificateDetail(device.id) },
-                        colors = listItemColorsForEnabled(true),
-                        leadingContent = { Icon(painterResource(R.drawable.ic_security), contentDescription = null) },
-                        headlineContent = { Text(stringResource(R.string.cert_detail_title)) },
-                        supportingContent = {
-                            Text(
-                                text = certSubtitle ?: stringResource(R.string.device_settings_cert_not_set),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        },
-                        trailingContent = { Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null) },
-                    )
-                    HorizontalDivider()
-                    SwitchSettingRow(
-                        leadingContent = { Icon(painterResource(R.drawable.ic_radar), contentDescription = null) },
-                        headlineContent = { Text(stringResource(R.string.pairing_auto_select_ip)) },
-                        checked = device.autoSelect,
-                        enabled = !device.isRelayOnly,
-                        onCheckedChange = { checked -> updateDevice { it.copy(autoSelect = checked) } },
-                    )
-                }
-
-                SectionHeader(stringResource(R.string.device_settings_section_relay))
-                SettingsSectionCard {
-                    val canDisableRelay = device.hasDirectEndpoint
-                    val relaySwitchEnabled = canDisableRelay || !device.enableRelay
-                    SwitchSettingRow(
-                        leadingContent = { Icon(painterResource(R.drawable.ic_cloud), contentDescription = null) },
-                        headlineContent = {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = stringResource(R.string.device_settings_relay_enable),
-                                    modifier = Modifier.weight(1f, fill = false),
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                IconButton(
-                                    onClick = { showRelayInfoDialog = true },
-                                    modifier = Modifier.size(28.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Info,
-                                        contentDescription = stringResource(R.string.device_settings_relay_info_title),
-                                        modifier = Modifier.size(18.dp),
-                                    )
+                for ((id, rows) in sections) {
+                    val section = DeviceSection.entries[id]
+                    section.title?.let { SectionHeader(stringResource(it)) }
+                    SettingsSectionCard {
+                        when (section) {
+                            DeviceSection.Connection -> {
+                                val host = when (page[0]) {
+                                    0 -> device.ip
+                                    1 -> stringResource(R.string.device_settings_host_empty_relay_only)
+                                    else -> stringResource(R.string.device_settings_relay_not_configured)
                                 }
+                                val fields = rows.map { row ->
+                                    when (row) {
+                                        0 -> ConnectionField(UiAction("edit", stringResource(R.string.pairing_field_name)) {
+                                            activeFieldDialog = InlineFieldEdit.NAME
+                                        }, device.name)
+                                        1 -> ConnectionField(UiAction("screen", stringResource(R.string.pairing_field_host)) {
+                                            activeFieldDialog = InlineFieldEdit.HOST
+                                        }, host)
+                                        2 -> ConnectionField(UiAction("ping", stringResource(R.string.pairing_field_port)) {
+                                            activeFieldDialog = InlineFieldEdit.PORT
+                                        }, device.port.toString())
+                                        3 -> ConnectionField(UiAction("key", stringResource(R.string.pairing_field_secret)) {
+                                            activeFieldDialog = InlineFieldEdit.SECRET
+                                        }, maskSecretKey(device.secretKeyHex))
+                                        4 -> ConnectionField(UiAction("cert", stringResource(R.string.cert_detail_title)) {
+                                            onOpenCertificateDetail(device.id)
+                                        }, certSubtitle ?: stringResource(R.string.device_settings_cert_not_set))
+                                        else -> error("Unknown connection field")
+                                    }
+                                }
+                                ConnectionFields(fields)
+                                RustDivider()
+                                SwitchSettingRow(
+                                    glyph = "radar",
+                                    headlineText = stringResource(R.string.pairing_auto_select_ip),
+                                    checked = device.autoSelect,
+                                    enabled = page[1] != 0,
+                                    onCheckedChange = { checked -> updateDevice { it.copy(autoSelect = checked) } },
+                                )
                             }
-                        },
-                        supportingContent = {
-                            Text(
-                                stringResource(
-                                    if (!canDisableRelay && device.enableRelay) {
-                                        R.string.device_settings_relay_disable_needs_host
-                                    } else {
-                                        R.string.device_settings_relay_enable_subtitle
+                            DeviceSection.Relay -> {
+                                val relaySwitchEnabled = page[2] != 0
+                                SwitchSettingRow(
+                                    glyph = "info",
+                                    info = UiAction("info", stringResource(R.string.device_settings_relay_info_title)) {
+                                        showRelayInfoDialog = true
                                     },
-                                ),
-                            )
-                        },
-                        checked = device.enableRelay,
-                        enabled = relaySwitchEnabled,
-                        onCheckedChange = { enabled ->
-                            if (!canToggleRelayEnabled(device, enabled) || enabled == device.enableRelay) {
-                                return@SwitchSettingRow
-                            }
-                            resetPushStatus()
-                            updateDevice { current -> applyRelayEnabledToggle(current, enabled) }
-                        },
-                    )
-                    HorizontalDivider()
-                    SwitchSettingRow(
-                        leadingContent = { Icon(painterResource(R.drawable.ic_cloud), contentDescription = null) },
-                        headlineContent = { Text(stringResource(R.string.device_settings_relay_force)) },
-                        supportingContent = { Text(stringResource(R.string.device_settings_relay_force_subtitle)) },
-                        checked = device.onlyUseRelay,
-                        enabled = device.enableRelay,
-                        onCheckedChange = { forced -> updateDevice { it.copy(onlyUseRelay = forced) } },
-                    )
-                    HorizontalDivider()
-                    ListItem(
-                        modifier = Modifier.clickable(enabled = device.enableRelay) { showRelayConfigDialog = true },
-                        colors = listItemColorsForEnabled(device.enableRelay),
-                        leadingContent = { Icon(painterResource(R.drawable.ic_link), contentDescription = null) },
-                        headlineContent = { Text(stringResource(R.string.device_settings_relay_server)) },
-                        supportingContent = {
-                            Text(
-                                text = device.relayServerAddress.ifBlank {
-                                    stringResource(R.string.device_settings_relay_not_configured)
-                                },
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        },
-                        trailingContent = { Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null) },
-                    )
-                    HorizontalDivider()
-                    val canPushRelay = pushStatus != PushRelayStatus.PUSHING &&
-                        (!device.enableRelay || device.relayEndpointOrNull != null)
-                    ListItem(
-                        modifier = Modifier.clickable(enabled = canPushRelay) {
-                            pushStatus = PushRelayStatus.PUSHING
-                            pushMessage = null
-                            pushFailedOpId = null
-                            val opId = nextDiagnosticOpId()
-                            scope.launch(DiagnosticOperationContext(opId)) {
-                                try {
-                                    onPushRelayConfig(device)
-                                    pushStatus = PushRelayStatus.SUCCESS
-                                    pushMessage = resources.getString(
-                                        R.string.device_settings_relay_push_success,
-                                    )
-                                } catch (err: CancellationException) {
-                                    throw err
-                                } catch (err: Throwable) {
-                                    if (err !is ProtocolException) {
-                                        onRecordActionFailure(device.id, opId, err)
-                                    }
-                                    pushStatus = PushRelayStatus.FAILED
-                                    pushFailedOpId = opId
-                                    pushMessage = UserErrorMessageMapper.formatThrowable(resources, err)
-                                }
-                            }
-                        },
-                        colors = listItemColorsForEnabled(canPushRelay),
-                        leadingContent = { Icon(painterResource(R.drawable.ic_send), contentDescription = null) },
-                        headlineContent = { Text(stringResource(R.string.device_settings_relay_push)) },
-                        supportingContent = {
-                            val supportingColor = when {
-                                !canPushRelay && pushStatus == PushRelayStatus.IDLE ->
-                                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
-
-                                pushStatus == PushRelayStatus.FAILED -> MaterialTheme.colorScheme.error
-                                pushStatus == PushRelayStatus.SUCCESS -> MaterialTheme.colorScheme.primary
-                                else -> MaterialTheme.colorScheme.onSurfaceVariant
-                            }
-                            Column {
-                                Text(
-                                    text = pushMessage ?: stringResource(R.string.device_settings_relay_push_subtitle),
-                                    color = supportingColor,
+                                    headlineText = stringResource(R.string.device_settings_relay_enable),
+                                    supportingText = stringResource(if (!relaySwitchEnabled)
+                                        R.string.device_settings_relay_disable_needs_host
+                                        else R.string.device_settings_relay_enable_subtitle),
+                                    checked = device.enableRelay,
+                                    enabled = relaySwitchEnabled,
+                                    onCheckedChange = { enabled ->
+                                        if (!canToggleRelayEnabled(device, enabled) || enabled == device.enableRelay) {
+                                            return@SwitchSettingRow
+                                        }
+                                        resetPushStatus()
+                                        updateDevice { current -> applyRelayEnabledToggle(current, enabled) }
+                                    },
                                 )
-                                val failedOpId = pushFailedOpId
-                                if (pushStatus == PushRelayStatus.FAILED && !failedOpId.isNullOrBlank()) {
-                                    TextButton(
-                                        onClick = { onOpenDiagnostics(failedOpId) },
-                                        contentPadding = PaddingValues(horizontal = 0.dp, vertical = 2.dp),
-                                    ) {
-                                        Icon(
-                                            painter = painterResource(R.drawable.ic_bug_report),
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp),
+                                RustDivider()
+                                SwitchSettingRow(
+                                    glyph = "cloud",
+                                    headlineText = stringResource(R.string.device_settings_relay_force),
+                                    supportingText = stringResource(R.string.device_settings_relay_force_subtitle),
+                                    checked = device.onlyUseRelay,
+                                    enabled = page[3] != 0,
+                                    onCheckedChange = { forced -> updateDevice { it.copy(onlyUseRelay = forced) } },
+                                )
+                                RustDivider()
+                                RustListItem(
+                                    modifier = Modifier.clickable(enabled = page[3] != 0) { showRelayConfigDialog = true },
+                                    colors = listItemColorsForEnabled(page[3] != 0),
+                                    leadingContent = { RustIcon("link", contentDescription = null) },
+                                    headlineContent = { RustText(stringResource(R.string.device_settings_relay_server)) },
+                                    supportingContent = {
+                                        RustText(
+                                            text = device.relayServerAddress.ifBlank {
+                                                stringResource(R.string.device_settings_relay_not_configured)
+                                            },
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(stringResource(R.string.feedback_action_diagnostics))
-                                    }
+                                    },
+                                    trailingContent = { RustIcon("chevron_right", contentDescription = null) },
+                                )
+                                RustDivider()
+                                val canPushRelay = page[4] != 0
+                                RustListItem(
+                                    modifier = Modifier.clickable(enabled = canPushRelay) {
+                                        pushStatus = PushRelayStatus.PUSHING
+                                        pushMessage = null
+                                        pushFailedOpId = null
+                                        val opId = nextDiagnosticOpId()
+                                        scope.launch(DiagnosticOperationContext(opId)) {
+                                            try {
+                                                onPushRelayConfig(device)
+                                                pushStatus = PushRelayStatus.SUCCESS
+                                                pushMessage = resources.getString(
+                                                    R.string.device_settings_relay_push_success,
+                                                )
+                                            } catch (err: CancellationException) {
+                                                throw err
+                                            } catch (err: Throwable) {
+                                                if (err !is ProtocolException) {
+                                                    onRecordActionFailure(device.id, opId, err)
+                                                }
+                                                pushStatus = PushRelayStatus.FAILED
+                                                pushFailedOpId = opId
+                                                pushMessage = UserErrorMessageMapper.formatThrowable(resources, err)
+                                            }
+                                        }
+                                    },
+                                    colors = listItemColorsForEnabled(canPushRelay),
+                                    leadingContent = { RustIcon("send", contentDescription = null) },
+                                    headlineContent = { RustText(stringResource(R.string.device_settings_relay_push)) },
+                                    supportingContent = {
+                                        val supportingColor = when {
+                                            !canPushRelay && pushStatus == PushRelayStatus.IDLE ->
+                                                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+
+                                            pushStatus == PushRelayStatus.FAILED -> MaterialTheme.colorScheme.error
+                                            pushStatus == PushRelayStatus.SUCCESS -> MaterialTheme.colorScheme.primary
+                                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        }
+                                        RustColumn {
+                                            RustText(
+                                                text = pushMessage ?: stringResource(R.string.device_settings_relay_push_subtitle),
+                                                color = supportingColor,
+                                            )
+                                            val failedOpId = pushFailedOpId
+                                            if (pushStatus == PushRelayStatus.FAILED && !failedOpId.isNullOrBlank()) {
+                                                RustTextButton(
+                                                    onClick = { onOpenDiagnostics(failedOpId) },
+                                                    contentPadding = PaddingValues(horizontal = 0.dp, vertical = 2.dp),
+                                                ) {
+                                                    RustIcon(
+                                                        glyph = "bug_report",
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(16.dp),
+                                                    )
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    RustText(stringResource(R.string.feedback_action_diagnostics))
+                                                }
+                                            }
+                                        }
+                                    },
+                                    trailingContent = {
+                                        when (pushStatus) {
+                                            PushRelayStatus.PUSHING -> RustRing(
+                                                modifier = Modifier.size(20.dp),
+                                                strokeWidth = 2.dp,
+                                            )
+
+                                            PushRelayStatus.SUCCESS -> RustIcon(
+                                                glyph = "check",
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                            )
+
+                                            PushRelayStatus.FAILED -> RustIcon(
+                                                glyph = "warning",
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.error,
+                                            )
+
+                                            PushRelayStatus.IDLE -> RustIcon(
+                                                glyph = "send",
+                                                contentDescription = stringResource(R.string.device_settings_relay_push),
+                                            )
+                                        }
+                                    },
+                                )
+                            }
+                            DeviceSection.Threads -> rows.forEachIndexed { index, row ->
+                                if (index > 0) RustDivider()
+                                val upload = row == 0
+                                ThreadSliderRow(
+                                    labelRes = if (upload) R.string.device_settings_upload_threads else R.string.device_settings_download_threads,
+                                    value = if (upload) device.uploadThreads else device.downloadThreads,
+                                    onValueChangeFinished = { count ->
+                                        updateDevice { if (upload) it.copy(uploadThreads = count) else it.copy(downloadThreads = count) }
+                                    },
+                                )
+                            }
+                            DeviceSection.Shortcut -> ShortcutSettingsRow(shortcuts, existingDevices, device)
+                            DeviceSection.Actions -> rows.forEachIndexed { index, row ->
+                                if (index > 0) RustDivider()
+                                val (glyph, label, checked) = when (row) {
+                                    0 -> Triple("content_copy", R.string.device_action_copy, device.actionCopy)
+                                    1 -> Triple("content_paste", R.string.device_action_push, device.actionPasteText)
+                                    else -> Triple("file_present", R.string.device_action_transfer_file, device.actionPasteFile)
                                 }
-                            }
-                        },
-                        trailingContent = {
-                            when (pushStatus) {
-                                PushRelayStatus.PUSHING -> CircularProgressIndicator(
-                                    modifier = Modifier.size(20.dp),
-                                    strokeWidth = 2.dp,
-                                )
-
-                                PushRelayStatus.SUCCESS -> Icon(
-                                    imageVector = Icons.Outlined.Check,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                )
-
-                                PushRelayStatus.FAILED -> Icon(
-                                    imageVector = Icons.Outlined.Warning,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.error,
-                                )
-
-                                PushRelayStatus.IDLE -> Icon(
-                                    painter = painterResource(R.drawable.ic_send),
-                                    contentDescription = stringResource(R.string.device_settings_relay_push),
+                                SwitchSettingRow(
+                                    glyph = glyph,
+                                    headlineText = stringResource(label),
+                                    checked = checked,
+                                    onCheckedChange = { enabled ->
+                                        updateDevice {
+                                            when (row) {
+                                                0 -> it.copy(actionCopy = enabled)
+                                                1 -> it.copy(actionPasteText = enabled)
+                                                else -> it.copy(actionPasteFile = enabled)
+                                            }
+                                        }
+                                    },
                                 )
                             }
-                        },
-                    )
-                }
-
-                SectionHeader(stringResource(R.string.device_settings_section_transfer))
-                SettingsSectionCard {
-                    ThreadSliderRow(
-                        labelRes = R.string.device_settings_upload_threads,
-                        value = device.uploadThreads,
-                        onValueChangeFinished = { threads -> updateDevice { it.copy(uploadThreads = threads) } },
-                    )
-                    HorizontalDivider()
-                    ThreadSliderRow(
-                        labelRes = R.string.device_settings_download_threads,
-                        value = device.downloadThreads,
-                        onValueChangeFinished = { threads -> updateDevice { it.copy(downloadThreads = threads) } },
-                    )
-                }
-
-                SettingsSectionCard { ShortcutSettingsRow(shortcuts, existingDevices, device) }
-                SectionHeader(stringResource(R.string.device_settings_section_actions))
-                SettingsSectionCard {
-                    SwitchSettingRow(
-                        leadingContent = { Icon(painterResource(R.drawable.ic_content_copy), contentDescription = null) },
-                        headlineContent = { Text(stringResource(R.string.device_action_copy)) },
-                        checked = device.actionCopy,
-                        onCheckedChange = { enabled -> updateDevice { it.copy(actionCopy = enabled) } },
-                    )
-                    HorizontalDivider()
-                    SwitchSettingRow(
-                        leadingContent = { Icon(painterResource(R.drawable.ic_content_paste), contentDescription = null) },
-                        headlineContent = { Text(stringResource(R.string.device_action_push)) },
-                        checked = device.actionPasteText,
-                        onCheckedChange = { enabled -> updateDevice { it.copy(actionPasteText = enabled) } },
-                    )
-                    HorizontalDivider()
-                    SwitchSettingRow(
-                        leadingContent = { Icon(painterResource(R.drawable.ic_file_present), contentDescription = null) },
-                        headlineContent = { Text(stringResource(R.string.device_action_transfer_file)) },
-                        checked = device.actionPasteFile,
-                        onCheckedChange = { enabled -> updateDevice { it.copy(actionPasteFile = enabled) } },
-                    )
+                        }
+                    }
                 }
             }
         }
@@ -507,18 +433,20 @@ internal fun DeviceSettingsScreen(
     }
 
     if (showRelayInfoDialog) {
-        AlertDialog(
+        RustDialog(
             onDismissRequest = { showRelayInfoDialog = false },
-            title = { Text(stringResource(R.string.device_settings_relay_info_title)) },
-            text = { Text(stringResource(R.string.device_settings_relay_info_body)) },
+            title = { RustText(stringResource(R.string.device_settings_relay_info_title)) },
+            text = { RustText(stringResource(R.string.device_settings_relay_info_body)) },
             confirmButton = {
-                TextButton(onClick = { showRelayInfoDialog = false }) {
-                    Text(stringResource(R.string.common_close))
-                }
+                RustLabelAction(stringResource(R.string.common_close), onClick = { showRelayInfoDialog = false })
             },
         )
     }
 }
+
+@Composable
+private fun ConnectionFields(fields: List<ConnectionField>) =
+    RustPanel("connection", fields = fields.map { it.value }, actions = fields.map { it.action })
 
 @Composable
 private fun ThreadSliderRow(
@@ -526,31 +454,16 @@ private fun ThreadSliderRow(
     value: Int,
     onValueChangeFinished: (Int) -> Unit,
 ) {
-    var sliderValue by remember(value) { mutableFloatStateOf(value.toFloat()) }
-    val displayThreads = sliderValue.roundToInt().coerceIn(
-        DeviceProfile.MIN_TRANSFER_THREADS,
-        DeviceProfile.MAX_TRANSFER_THREADS,
-    )
-    Column(
+    RustColumn(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 12.dp),
     ) {
-        Text(
-            text = stringResource(labelRes, displayThreads),
-            style = MaterialTheme.typography.bodyLarge,
-        )
-        Slider(
-            value = sliderValue,
-            onValueChange = { sliderValue = it },
-            onValueChangeFinished = {
-                if (displayThreads != value) {
-                    onValueChangeFinished(displayThreads)
-                }
-            },
-            valueRange = DeviceProfile.MIN_TRANSFER_THREADS.toFloat()..DeviceProfile.MAX_TRANSFER_THREADS.toFloat(),
-            steps = DeviceProfile.MAX_TRANSFER_THREADS - DeviceProfile.MIN_TRANSFER_THREADS - 1,
-        )
+        RustThreadSlider(
+            value, DeviceProfile.MIN_TRANSFER_THREADS..DeviceProfile.MAX_TRANSFER_THREADS, onValueChangeFinished,
+        ) { threads ->
+            RustText(text = stringResource(labelRes, threads), style = MaterialTheme.typography.bodyLarge)
+        }
     }
 }
 
@@ -583,19 +496,19 @@ private fun EditSingleFieldDialog(
         InlineFieldEdit.SECRET -> R.string.pairing_field_secret
     }
 
-    AlertDialog(
+    RustDialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(titleRes)) },
+        title = { RustText(stringResource(titleRes)) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            RustColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (field == InlineFieldEdit.HOST && device.canUseRelay) {
-                    Text(
+                    RustText(
                         text = stringResource(R.string.device_settings_host_optional_hint),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                OutlinedTextField(
+                RustField(
                     value = draft,
                     onValueChange = { next ->
                         draft = if (field == InlineFieldEdit.PORT) next.filter(Char::isDigit) else next
@@ -627,11 +540,9 @@ private fun EditSingleFieldDialog(
                     },
                     trailingIcon = if (field == InlineFieldEdit.SECRET) {
                         {
-                            IconButton(onClick = { obscureSecret = !obscureSecret }) {
-                                Icon(
-                                    painter = painterResource(
-                                        if (obscureSecret) R.drawable.ic_visibility else R.drawable.ic_visibility_off,
-                                    ),
+                            RustIconButton(onClick = { obscureSecret = !obscureSecret }) {
+                                RustIcon(
+                                    glyph = if (obscureSecret) "visibility" else "visibility_off",
                                     contentDescription = stringResource(
                                         if (obscureSecret) {
                                             R.string.pairing_toggle_secret_show
@@ -657,47 +568,35 @@ private fun EditSingleFieldDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) }
+            RustLabelAction(stringResource(R.string.common_cancel), onClick = onDismiss)
         },
         confirmButton = {
-            Button(
-                onClick = {
+            RustLabelAction(
+                label = stringResource(R.string.common_save),
+                style = "filled", onClick = {
                     val trimmed = draft.trim()
                     when (field) {
                         InlineFieldEdit.NAME -> {
-                            if (trimmed.isEmpty()) {
-                                errorMsg = resources.getString(R.string.pairing_err_name_empty)
-                            } else if (existingDevices.any { it.id != device.id && it.name == trimmed }) {
-                                errorMsg = resources.getString(R.string.pairing_err_name_duplicate)
-                            } else {
-                                onSave { it.copy(name = trimmed) }
-                            }
+                            val failure = nameError(nameMatch(trimmed, existingDevices, device.id))
+                            if (failure != null) errorMsg = resources.getString(failure)
+                            else onSave { it.copy(name = trimmed) }
                         }
 
                         InlineFieldEdit.HOST -> {
-                            if (trimmed.isEmpty()) {
-                                if (device.canUseRelay) {
-                                    onSave { it.copy(ip = "") }
-                                } else {
-                                    errorMsg = resources.getString(R.string.pairing_err_host_empty)
-                                }
+                            val failure = endpointError(trimmed, device.port, optional = device.canUseRelay)
+                            if (failure != null) {
+                                errorMsg = resources.getString(R.string.pairing_err_host_empty)
                             } else {
-                                val normalized = DeviceEndpoint.parseOrNull(trimmed, device.port)
-                                if (normalized == null) {
-                                    errorMsg = resources.getString(R.string.pairing_err_host_empty)
-                                } else {
-                                    onSave { it.copy(ip = normalized.host) }
-                                }
+                                val host = if (trimmed.isEmpty()) "" else DeviceEndpoint.create(trimmed, device.port).host
+                                onSave { it.copy(ip = host) }
                             }
                         }
 
                         InlineFieldEdit.PORT -> {
-                            val parsed = trimmed.toIntOrNull()
-                            if (parsed == null || parsed !in DeviceEndpoint.MIN_PORT..DeviceEndpoint.MAX_PORT) {
-                                errorMsg = resources.getString(R.string.pairing_err_port_invalid)
-                            } else {
-                                onSave { it.copy(port = parsed) }
-                            }
+                            val port = trimmed.toIntOrNull() ?: 0
+                            val failure = endpointError(null, port)
+                            if (failure != null) errorMsg = resources.getString(failure)
+                            else onSave { it.copy(port = port) }
                         }
 
                         InlineFieldEdit.SECRET -> {
@@ -709,16 +608,14 @@ private fun EditSingleFieldDialog(
                         }
                     }
                 },
-            ) {
-                Text(stringResource(R.string.common_save))
-            }
+            )
         },
     )
 }
 
 @Composable
 private fun SectionHeader(title: String) {
-    Text(
+    RustText(
         text = title,
         style = MaterialTheme.typography.labelLarge,
         color = MaterialTheme.colorScheme.primary,

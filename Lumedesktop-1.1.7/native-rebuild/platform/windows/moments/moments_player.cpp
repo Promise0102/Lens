@@ -12,7 +12,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
-#include <initializer_list>
+#include "platform/windows/widget_ui/widget_paint.h"
 #include <condition_variable>
 #include <cstring>
 #include <mutex>
@@ -22,17 +22,14 @@ namespace lume::platform::windows {
 namespace {
 using Microsoft::WRL::ComPtr;
 using Clock=std::chrono::steady_clock;
-bool HasExtension(const std::wstring& path,std::initializer_list<const wchar_t*> extensions){
-    const auto dot=path.find_last_of(L'.');
-    if(dot==std::wstring::npos||path.find_first_of(L"\\/",dot)!=std::wstring::npos)return false;
-    std::wstring extension=path.substr(dot+1);
-    for(auto& character:extension)if(character>=L'A'&&character<=L'Z')character=static_cast<wchar_t>(character-L'A'+L'a');
-    for(const auto* candidate:extensions)if(extension==candidate)return true;
-    return false;
+extern "C" {
+int lens_moments_kind(widget_paint::Wide);
+bool lens_moments_photo(unsigned,unsigned,unsigned*,unsigned*);
+void lens_moments_crop(unsigned,unsigned,unsigned,unsigned,WICRect*);
+bool lens_moments_cover(const std::uint8_t*,unsigned,unsigned,long,int,unsigned,unsigned,std::uint32_t*);
+void lens_moments_round(std::uint32_t*,std::size_t,std::size_t,std::size_t,float);
+LONGLONG lens_moments_delay(LONGLONG,LONGLONG,LONGLONG,LONGLONG,LONGLONG*);
 }
-// A photo is kept no larger than this on its longer side: enough for the
-// largest widget on a dense display, and a 50-megapixel original is not held.
-constexpr unsigned kPhotoLimit=2560;
 // The largest video frame that is decoded at all.
 constexpr unsigned kVideoLimit=4096;
 // EXIF orientation (1..8) as the flip and turn that set the picture upright.
@@ -68,11 +65,9 @@ ComPtr<IWICBitmap> DecodePhoto(IWICImagingFactory* factory,const std::wstring& p
     UINT width=0,height=0;
     if(FAILED(frame->GetSize(&width,&height))||!width||!height)return {};
     ComPtr<IWICBitmapSource> source=frame;
-    const unsigned longer=std::max(width,height);
-    if(longer>kPhotoLimit){
+    UINT scaledWidth=0,scaledHeight=0;
+    if(lens_moments_photo(width,height,&scaledWidth,&scaledHeight)){
         ComPtr<IWICBitmapScaler> scaler;
-        const UINT scaledWidth=std::max<UINT>(1,static_cast<UINT>(std::lround(static_cast<double>(width)*kPhotoLimit/longer)));
-        const UINT scaledHeight=std::max<UINT>(1,static_cast<UINT>(std::lround(static_cast<double>(height)*kPhotoLimit/longer)));
         if(FAILED(factory->CreateBitmapScaler(scaler.GetAddressOf()))||
            FAILED(scaler->Initialize(source.Get(),scaledWidth,scaledHeight,WICBitmapInterpolationModeFant)))return {};
         source=scaler;
@@ -93,11 +88,8 @@ ComPtr<IWICBitmap> DecodePhoto(IWICImagingFactory* factory,const std::wstring& p
 std::shared_ptr<WidgetBitmap> CoverPhoto(IWICImagingFactory* factory,IWICBitmap* photo,unsigned width,unsigned height){
     UINT photoWidth=0,photoHeight=0;
     if(!width||!height||FAILED(photo->GetSize(&photoWidth,&photoHeight))||!photoWidth||!photoHeight)return {};
-    const double scale=std::max(static_cast<double>(width)/photoWidth,static_cast<double>(height)/photoHeight);
     WICRect cut{};
-    cut.Width=std::clamp(static_cast<INT>(std::lround(width/scale)),1,static_cast<INT>(photoWidth));
-    cut.Height=std::clamp(static_cast<INT>(std::lround(height/scale)),1,static_cast<INT>(photoHeight));
-    cut.X=(static_cast<INT>(photoWidth)-cut.Width)/2;cut.Y=(static_cast<INT>(photoHeight)-cut.Height)/2;
+    lens_moments_crop(photoWidth,photoHeight,width,height,&cut);
     ComPtr<IWICBitmapClipper> clipper;ComPtr<IWICBitmapScaler> scaler;
     auto bitmap=std::make_shared<WidgetBitmap>();
     bitmap->width=width;bitmap->height=height;bitmap->pixels.resize(static_cast<std::size_t>(width)*height);
@@ -136,71 +128,18 @@ struct MediaFoundation {
 };
 constexpr DWORD kVideoStream=static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM);
 }
-bool MomentsIsVideo(const std::wstring& path){return HasExtension(path,{L"mp4",L"m4v",L"mov",L"wmv",L"avi",L"mkv",L"webm"});}
-bool MomentsIsPhoto(const std::wstring& path){
-    return HasExtension(path,{L"jpg",L"jpeg",L"png",L"bmp",L"gif",L"webp",L"tif",L"tiff",L"heic",L"heif"});
-}
+bool MomentsIsVideo(const std::wstring& path){return lens_moments_kind(widget_paint::Borrow(path))==2;}
+bool MomentsIsPhoto(const std::wstring& path){return lens_moments_kind(widget_paint::Borrow(path))==1;}
 WidgetBitmap MomentsCover(const std::uint8_t* source,unsigned sourceWidth,unsigned sourceHeight,long stride,int rotation,
                           unsigned width,unsigned height){
     WidgetBitmap out;
     if(!source||!sourceWidth||!sourceHeight||!width||!height)return out;
     out.width=width;out.height=height;out.pixels.resize(static_cast<std::size_t>(width)*height);
-    const bool turned=rotation==90||rotation==270;
-    const int uprightWidth=static_cast<int>(turned?sourceHeight:sourceWidth),uprightHeight=static_cast<int>(turned?sourceWidth:sourceHeight);
-    const float scale=std::max(static_cast<float>(width)/uprightWidth,static_cast<float>(height)/uprightHeight);
-    const float step=1/scale;  // Upright pixels per output pixel.
-    const float left=(uprightWidth-width*step)/2,top=(uprightHeight-height*step)/2;
-    const int lastX=static_cast<int>(sourceWidth)-1,lastY=static_cast<int>(sourceHeight)-1;
-    const auto fetch=[&](int x,int y){
-        x=std::clamp(x,0,uprightWidth-1);y=std::clamp(y,0,uprightHeight-1);
-        int sx=x,sy=y;
-        if(rotation==90){sx=y;sy=lastY-x;}
-        else if(rotation==180){sx=lastX-x;sy=lastY-y;}
-        else if(rotation==270){sx=lastX-y;sy=x;}
-        return source+static_cast<std::ptrdiff_t>(sy)*stride+static_cast<std::ptrdiff_t>(sx)*4;
-    };
-    // Enlarging: between four neighbours. Reducing: the mean of a small grid
-    // of samples over the area an output pixel covers.
-    const int grid=step<=1?1:std::min(4,static_cast<int>(std::ceil(step)));
-    for(unsigned row=0;row<height;++row)for(unsigned column=0;column<width;++column){
-        float blue=0,green=0,red=0;
-        if(grid==1){
-            const float x=left+(column+.5f)*step-.5f,y=top+(row+.5f)*step-.5f;
-            const int x0=static_cast<int>(std::floor(x)),y0=static_cast<int>(std::floor(y));
-            const float fx=x-x0,fy=y-y0;
-            const std::uint8_t* corners[4]{fetch(x0,y0),fetch(x0+1,y0),fetch(x0,y0+1),fetch(x0+1,y0+1)};
-            const float weights[4]{(1-fx)*(1-fy),fx*(1-fy),(1-fx)*fy,fx*fy};
-            for(int i=0;i<4;++i){blue+=corners[i][0]*weights[i];green+=corners[i][1]*weights[i];red+=corners[i][2]*weights[i];}
-        }else{
-            for(int j=0;j<grid;++j)for(int i=0;i<grid;++i){
-                const auto* pixel=fetch(static_cast<int>(left+(column+(i+.5f)/grid)*step),static_cast<int>(top+(row+(j+.5f)/grid)*step));
-                blue+=pixel[0];green+=pixel[1];red+=pixel[2];
-            }
-            const float count=static_cast<float>(grid*grid);blue/=count;green/=count;red/=count;
-        }
-        out.pixels[static_cast<std::size_t>(row)*width+column]=0xff000000u|(static_cast<std::uint32_t>(red+.5f)<<16)|
-            (static_cast<std::uint32_t>(green+.5f)<<8)|static_cast<std::uint32_t>(blue+.5f);
-    }
+    if(!lens_moments_cover(source,sourceWidth,sourceHeight,stride,rotation,width,height,out.pixels.data()))return {};
     return out;
 }
-void MomentsRoundCorners(WidgetBitmap& bitmap,float radius){
-    radius=std::min(radius,std::min(bitmap.width,bitmap.height)/2.f);
-    if(radius<.5f||bitmap.pixels.size()!=static_cast<std::size_t>(bitmap.width)*bitmap.height)return;
-    const int reach=static_cast<int>(std::ceil(radius));
-    for(int row=0;row<reach;++row)for(int column=0;column<reach;++column){
-        const float dx=radius-(column+.5f),dy=radius-(row+.5f);
-        const float coverage=std::clamp(radius-std::sqrt(dx*dx+dy*dy)+.5f,0.f,1.f);
-        if(coverage>=1)continue;
-        const unsigned columns[2]{static_cast<unsigned>(column),bitmap.width-1-static_cast<unsigned>(column)};
-        const unsigned rows[2]{static_cast<unsigned>(row),bitmap.height-1-static_cast<unsigned>(row)};
-        for(const unsigned y:rows)for(const unsigned x:columns){
-            auto& pixel=bitmap.pixels[static_cast<std::size_t>(y)*bitmap.width+x];
-            std::uint32_t faded=0;
-            // Premultiplied: every channel fades with the alpha.
-            for(int shift=0;shift<32;shift+=8)faded|=static_cast<std::uint32_t>(((pixel>>shift)&255)*coverage+.5f)<<shift;
-            pixel=faded;
-        }
-    }
+void MomentsRoundCorners(WidgetBitmap& b,float radius){
+    lens_moments_round(b.pixels.data(),b.pixels.size(),b.width,b.height,radius);
 }
 struct MomentsPlayer::Impl {
     struct Request { std::wstring path; unsigned width=0,height=0; float radius=0; };
@@ -314,14 +253,15 @@ struct MomentsPlayer::Impl {
             if(!sample)continue;
             any=true;
             if(first<0){first=time;origin=Clock::now();}
-            // Thirty pictures a second are enough on a desktop.
-            if(shown>=0&&time-shown<300000)continue;
-            const auto due=origin+std::chrono::duration_cast<Clock::duration>(std::chrono::nanoseconds((time-first)*100));
             const auto now=Clock::now();
-            if(due>now){
-                Wait(seen,due);
+            const auto elapsed=std::chrono::duration_cast<std::chrono::nanoseconds>(now-origin).count();
+            LONGLONG shift=0;
+            const auto wait=lens_moments_delay(first,shown,time,elapsed,&shift);
+            if(wait<0)continue;
+            if(wait>0){
+                Wait(seen,now+std::chrono::nanoseconds(wait));
                 if(!Latest(wanted,seen)||wanted.path!=path)break;
-            }else if(now-due>std::chrono::milliseconds(250))origin+=now-due;  // Fell behind: no catching up in a burst.
+            }else origin+=std::chrono::nanoseconds(shift);
             ComPtr<IMFMediaBuffer> buffer;
             if(FAILED(sample->ConvertToContiguousBuffer(buffer.GetAddressOf()))){Fail(path,seen);return;}
             const unsigned width=std::min(shownWidth,frameWidth),height=std::min(shownHeight,frameHeight);

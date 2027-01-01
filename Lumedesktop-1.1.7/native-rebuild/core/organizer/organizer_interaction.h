@@ -26,7 +26,6 @@ public:
     void EndDrag();
 
 private:
-    std::vector<std::string> OrderedSelection(const std::vector<std::string>& order) const;
     std::vector<std::string> selected_;
     std::string anchor_;
     std::vector<std::string> dragged_;

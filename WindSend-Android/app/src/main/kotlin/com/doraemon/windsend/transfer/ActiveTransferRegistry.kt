@@ -1,5 +1,6 @@
 package com.doraemon.windsend.transfer
 
+import com.doraemon.windsend.runtime.RustRuntime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -138,8 +139,22 @@ class ActiveTransferRegistry {
         )
     }
 
+    // Capture concrete jobs while membership is locked. A cancellation can invoke
+    // completion synchronously and admit another transfer on the very same device.
+    private fun cancellationTargets(
+        requested: Array<String>,
+        device: Boolean = false,
+        sameSession: Boolean = true,
+    ): List<Job> {
+        val snapshot = members.entries.toList()
+        val ids = Array(snapshot.size) { i ->
+            if (device) snapshot[i].value.deviceId else snapshot[i].key.value
+        }
+        return RustRuntime.cancelPlan(ids, requested, device, sameSession).map { snapshot[it].value.job }
+    }
+
     internal fun cancelDevice(deviceId: String) {
-        val targets = synchronized(lock) { members.values.filter { it.deviceId == deviceId }.map { it.job } }
+        val targets = synchronized(lock) { cancellationTargets(arrayOf(deviceId), device = true) }
         targets.forEach { it.cancelByUser() }
     }
 
@@ -149,10 +164,8 @@ class ActiveTransferRegistry {
     }
 
     internal fun cancelTransfers(transferIds: Set<TransferId>): Int {
-        // Select once under the lock. Cancelling a lazy job can synchronously release its
-        // device and admit a replacement, which must never inherit the original request.
         val targets = synchronized(lock) {
-            transferIds.mapNotNull { members[it]?.job }
+            cancellationTargets(transferIds.map { it.value }.toTypedArray())
         }
         targets.forEach { it.cancelByUser() }
         return targets.size
@@ -160,8 +173,9 @@ class ActiveTransferRegistry {
 
     internal fun cancelSessionOnTimeout(sessionId: ForegroundSessionId) {
         val targets = synchronized(lock) {
-            if (session != sessionId) return
-            serviceGrants.keys.mapNotNull { members[it]?.job }
+            cancellationTargets(
+                serviceGrants.keys.map { it.value }.toTypedArray(), sameSession = session == sessionId,
+            )
         }
         targets.forEach { it.cancel(CancellationException("Transfer foreground service timed out")) }
     }

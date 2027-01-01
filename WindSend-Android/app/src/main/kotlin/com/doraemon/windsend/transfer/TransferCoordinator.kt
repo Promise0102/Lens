@@ -17,14 +17,13 @@ import com.doraemon.windsend.protocol.ProtocolException
 import com.doraemon.windsend.protocol.client.TransportRouter
 import com.doraemon.windsend.protocol.device.DeviceActionExecutor
 import com.doraemon.windsend.protocol.device.DeviceProfile
-import com.doraemon.windsend.protocol.io.StreamLengthException
 import com.doraemon.windsend.protocol.transfer.DownloadDestinationFactory
 import com.doraemon.windsend.protocol.transfer.DownloadPlan
 import com.doraemon.windsend.protocol.transfer.FileDownloader
 import com.doraemon.windsend.protocol.transfer.FileUploader
 import com.doraemon.windsend.protocol.transfer.SessionConnector
+import com.doraemon.windsend.runtime.RustRuntime
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -69,6 +68,31 @@ class TransferCoordinator(
     private val _completionEvents = MutableSharedFlow<TransferCompletionEvent>(extraBufferCapacity = 16)
     val completionEvents: SharedFlow<TransferCompletionEvent> = _completionEvents.asSharedFlow()
 
+    // This lock protects only primitive metadata, never I/O, membership or callbacks.
+    private class Lifecycle {
+        private val state = LongArray(1)
+        private fun step(event: Int, a: Long = 0L, b: Long = 0L) = synchronized(state) {
+            RustRuntime.transfer(state, event, a, b)
+        }
+
+        fun inspect(store: DeviceStoreState, profile: DeviceProfile?): Int {
+            val status = when (store) {
+                DeviceStoreState.Loading -> 0L
+                DeviceStoreState.Failed -> -1L
+                is DeviceStoreState.Ready -> 1L
+            }
+            return step(0, status, if (profile == null) 0L else 1L)
+        }
+
+        fun prepare(empty: Boolean, total: Long) =
+            step(1, if (empty) -1L else total.coerceAtLeast(0L), TransportRouter.LARGE_TRANSFER_DIRECT_FIRST_BYTES)
+
+        fun accepted() { step(2) }
+        fun canRestart() = step(3) == 1
+        fun finish() = step(4) == 1
+        fun live() = step(5) == 1
+    }
+
     fun startUpload(
         deviceId: String,
         resolveBatch: suspend () -> ResolvedUploadBatch,
@@ -94,8 +118,9 @@ class TransferCoordinator(
             initialTotalFiles = 0,
             operation = operation,
             readGrants = ReadGrantCandidates.fromSources(sourceUriStrings),
-        ) { transferId, diagnosticOpId, profile ->
+        ) { transferId, diagnosticOpId, profile, lifecycle ->
             executeUpload(
+                lifecycle = lifecycle,
                 transferId = transferId,
                 diagnosticOpId = diagnosticOpId,
                 deviceId = profile.id,
@@ -125,8 +150,9 @@ class TransferCoordinator(
             initialTotalBytes = plan.totalBytes,
             initialTotalFiles = plan.totalFiles,
             operation = operation,
-        ) { transferId, diagnosticOpId, profile ->
+        ) { transferId, diagnosticOpId, profile, lifecycle ->
             executeDownload(
+                lifecycle = lifecycle,
                 requestedAtMillis = requestedAtMillis,
                 transferId = transferId,
                 diagnosticOpId = diagnosticOpId,
@@ -148,33 +174,38 @@ class TransferCoordinator(
         initialTotalFiles: Int,
         operation: DiagnosticOperationContext?,
         readGrants: ReadGrantCandidates = ReadGrantCandidates.None,
-        runTransfer: suspend (transferId: TransferId, diagnosticOpId: String, profile: DeviceProfile) -> TransferOutcome,
+        runTransfer: suspend (
+            transferId: TransferId, diagnosticOpId: String, profile: DeviceProfile, lifecycle: Lifecycle,
+        ) -> TransferOutcome,
     ): OwnedTransfer {
         val initialDevices = devices.value
         val initialProfile = (initialDevices as? DeviceStoreState.Ready)?.findById(deviceId)
         // A UUID is a routing key, never a display name while the picker result awaits storage.
-        val initialName = initialProfile?.name
+        val display = RustRuntime.transferPlan(5, direction.ordinal, if (initialProfile == null) 0 else 1, 0, 0)
+        val initialName = initialProfile?.name.takeIf { display[2] != 0 }
         val transferId = TransferId(UUID.randomUUID().toString())
         val context = operation ?: DiagnosticOperationContext(diagnostics.nextOperationId())
         val diagnosticOpId = context.opId
         val outcomeDeferred = CompletableDeferred<TransferOutcome>()
 
-        fun rejection(reason: Rejection): TransferOutcome.Failed {
+        fun rejection(code: Int): TransferOutcome.Failed {
+            val reason = RustRuntime.transferPlan(0, direction.ordinal, code, 0, 0)
+            val error = DiagnosticErrorKind.entries[reason[1]]
             diagnostics.record(
                 level = DiagnosticLevel.WARN,
                 stage = DiagnosticStage.TRANSFER,
-                event = reason.event,
+                event = events[reason[2]],
                 opId = diagnosticOpId,
                 deviceId = deviceId,
-                errorKind = reason.error,
+                errorKind = error,
                 fields = mapOf("direction" to direction.name),
             )
             return TransferOutcome.Failed(
                 deviceId = deviceId,
                 deviceName = initialName,
                 direction = direction,
-                failureKind = reason.kind,
-                errorKind = reason.error,
+                failureKind = TransferFailureKind.entries[reason[0]],
+                errorKind = error,
                 diagnosticOpId = diagnosticOpId,
             )
         }
@@ -192,30 +223,28 @@ class TransferCoordinator(
             }
         }
 
-        fun reject(reason: Rejection): OwnedTransfer {
+        fun reject(reason: Int): OwnedTransfer {
             outcomeDeferred.complete(rejection(reason))
             return handle {}
         }
 
-        if (initialDevices == DeviceStoreState.Failed) return reject(Rejection.LOAD_FAILED)
-        if (initialDevices is DeviceStoreState.Ready && initialProfile == null) {
-            return reject(Rejection.MISSING)
-        }
+        val lifecycle = Lifecycle()
+        val admission = lifecycle.inspect(initialDevices, initialProfile)
+        if (admission < 0) return reject(admission)
 
         val initialState = ActiveTransferState(
             transferId = transferId,
             deviceId = deviceId,
             deviceName = initialName,
             direction = direction,
-            phase = TransferPhase.PREPARING,
+            phase = TransferPhase.entries[display[0]],
             startKind = startKind,
-            totalBytes = initialTotalBytes,
-            totalFiles = initialTotalFiles,
+            totalBytes = if (display[1] == 0) 0L else initialTotalBytes,
+            totalFiles = if (display[1] == 0) 0 else initialTotalFiles,
         )
 
-        val finalized = AtomicBoolean(false)
         fun finalizeTransfer(outcome: TransferOutcome) {
-            if (!finalized.compareAndSet(false, true)) return
+            if (!lifecycle.finish()) return
             registry.release(deviceId, transferId)
             diagnostics.record(
                 level = DiagnosticLevel.INFO,
@@ -244,8 +273,8 @@ class TransferCoordinator(
                 context = context,
                 start = CoroutineStart.LAZY,
             ) {
-                if (initialProfile != null) {
-                    finalizeTransfer(runTransfer(transferId, diagnosticOpId, initialProfile))
+                if (admission == 1) {
+                    finalizeTransfer(runTransfer(transferId, diagnosticOpId, checkNotNull(initialProfile), lifecycle))
                     return@launch
                 }
                 if (devices.value == DeviceStoreState.Loading) {
@@ -260,17 +289,17 @@ class TransferCoordinator(
                 val snapshot = devices.awaitSettled()
                 ensureActive()
                 val profile = (snapshot as? DeviceStoreState.Ready)?.findById(deviceId)
-                val outcome = when {
-                    snapshot == DeviceStoreState.Failed -> rejection(Rejection.LOAD_FAILED)
-                    profile == null -> rejection(Rejection.MISSING)
-                    else -> {
-                        registry.updateState(deviceId, transferId) { it.copy(deviceName = profile.name) }
-                        runTransfer(transferId, diagnosticOpId, profile)
-                    }
+                val ready = lifecycle.inspect(snapshot, profile)
+                val outcome = if (ready < 0) {
+                    rejection(ready)
+                } else {
+                    checkNotNull(profile)
+                    registry.updateState(deviceId, transferId) { it.copy(deviceName = profile.name) }
+                    runTransfer(transferId, diagnosticOpId, profile, lifecycle)
                 }
                 finalizeTransfer(outcome)
             }
-        } ?: return reject(Rejection.BUSY)
+        } ?: return reject(BUSY)
         // Safety net for CoroutineStart.LAZY: if the job or parent scope is cancelled before
         // start() executes the body, invokeOnCompletion still runs and releases the per-device lock.
         job.invokeOnCompletion {
@@ -283,7 +312,7 @@ class TransferCoordinator(
                 ),
             )
         }
-        if (!finalized.get()) {
+        if (lifecycle.live()) {
             notifyLifecycleChanged(transferId, diagnosticOpId)
         }
         job.start()
@@ -291,7 +320,56 @@ class TransferCoordinator(
         return handle { registry.cancelTransfer(transferId) }
     }
 
+    private fun publishPlan(
+        transferId: TransferId,
+        diagnosticOpId: String,
+        deviceId: String,
+        deviceName: String,
+        direction: TransferDirection,
+        route: Int,
+        totalBytes: Long,
+        totalFiles: Int,
+        file: String?,
+        directory: String?,
+    ): TransferOutcome.Failed? {
+        val plan = RustRuntime.transferPlan(
+            1, direction.ordinal, route, if (file == null) 0 else 1, if (directory == null) 0 else 1,
+        )
+        if (plan[0] >= 0) {
+            diagnostics.record(
+                level = DiagnosticLevel.WARN,
+                stage = DiagnosticStage.TRANSFER,
+                event = events[plan[2]],
+                opId = diagnosticOpId,
+                deviceId = deviceId,
+            )
+            return TransferOutcome.Failed(
+                deviceId = deviceId,
+                deviceName = deviceName,
+                direction = direction,
+                failureKind = TransferFailureKind.entries[plan[0]],
+                errorKind = DiagnosticErrorKind.entries[plan[1]],
+                diagnosticOpId = diagnosticOpId,
+            )
+        }
+        registry.updateState(deviceId, transferId) {
+            it.copy(
+                phase = TransferPhase.TRANSFERRING,
+                totalBytes = totalBytes,
+                totalFiles = totalFiles,
+                currentFileName = when (plan[1]) {
+                    1 -> file.orEmpty()
+                    2 -> directory.orEmpty()
+                    else -> ""
+                },
+            )
+        }
+        if (plan[2] != 0) notifyLifecycleChanged(transferId, diagnosticOpId)
+        return null
+    }
+
     private suspend fun executeUpload(
+        lifecycle: Lifecycle,
         transferId: TransferId,
         diagnosticOpId: String,
         deviceId: String,
@@ -301,41 +379,16 @@ class TransferCoordinator(
         var enteredActionExecutor = false
         return try {
             resolveBatch().use { batch ->
-                if (batch.plan.isEmpty) {
-                    diagnostics.record(
-                        level = DiagnosticLevel.WARN,
-                        stage = DiagnosticStage.TRANSFER,
-                        event = "transfer.upload.empty_batch",
-                        opId = diagnosticOpId,
-                        deviceId = deviceId,
-                    )
-                    return TransferOutcome.Failed(
-                        deviceId = deviceId,
-                        deviceName = deviceName,
-                        direction = TransferDirection.UPLOAD,
-                        failureKind = TransferFailureKind.NO_FILES_TO_UPLOAD,
-                        errorKind = DiagnosticErrorKind.IO_SOURCE,
-                        diagnosticOpId = diagnosticOpId,
-                    )
-                }
-
-                registry.updateState(deviceId, transferId) { state ->
-                    state.copy(
-                        phase = TransferPhase.TRANSFERRING,
-                        totalBytes = batch.plan.totalBytes,
-                        totalFiles = batch.plan.totalFiles,
-                        currentFileName = batch.plan.files.firstOrNull()?.displayName
-                            ?: batch.plan.emptyDirs.firstOrNull().orEmpty(),
-                    )
-                }
-                // Notify observer now that resolved totalBytes / totalFiles are known so large
-                // uploads promote to FGS immediately while the Activity is still in foreground.
-                notifyLifecycleChanged(transferId, diagnosticOpId)
+                val route = lifecycle.prepare(batch.plan.isEmpty, batch.plan.totalBytes)
+                publishPlan(
+                    transferId, diagnosticOpId, deviceId, deviceName, TransferDirection.UPLOAD, route,
+                    batch.plan.totalBytes, batch.plan.totalFiles,
+                    batch.plan.files.firstOrNull()?.displayName, batch.plan.emptyDirs.firstOrNull(),
+                )?.let { return it }
 
                 resolveProfile(deviceId)?.let { awaitEnvironmentReady(it) }
                 val localName = localDeviceNameProvider()
-                val preferDirectFirst = batch.plan.totalBytes > TransportRouter.LARGE_TRANSFER_DIRECT_FIRST_BYTES
-                var opAccepted = false
+                val preferDirectFirst = route == 2
                 enteredActionExecutor = true
                 val result = actionExecutor.execute(
                     deviceId = deviceId,
@@ -343,16 +396,15 @@ class TransferCoordinator(
                     localDeviceName = localName,
                     // Skip LAN rediscovery if the peer already accepted uploadInfo on this IP;
                     // mid-stream socket drops mean the link broke, not that the host changed IP.
-                    canRestart = { !opAccepted },
+                    canRestart = lifecycle::canRestart,
                 ) { currentProfile ->
-                    opAccepted = false
                     uploader.upload(
                         plan = batch.plan,
                         deviceId = currentProfile.id,
                         connector = connectorFactory(currentProfile, localName, preferDirectFirst),
                         maxConcurrency = currentProfile.uploadThreads.coerceAtLeast(1),
                         onOperationAccepted = { mode ->
-                            opAccepted = true
+                            lifecycle.accepted()
                             registry.updateState(deviceId, transferId) { state ->
                                 state.copy(connectionMode = mode)
                             }
@@ -406,12 +458,12 @@ class TransferCoordinator(
                 diagnosticOpId = diagnosticOpId,
                 err = err,
                 logPreExecutorFailure = !enteredActionExecutor,
-                prepareFailureEvent = "transfer.upload.prepare_failed",
             )
         }
     }
 
     private suspend fun executeDownload(
+        lifecycle: Lifecycle,
         requestedAtMillis: Long,
         transferId: TransferId,
         diagnosticOpId: String,
@@ -421,46 +473,23 @@ class TransferCoordinator(
     ): TransferOutcome {
         var enteredActionExecutor = false
         return try {
-            if (plan.isEmpty) {
-                diagnostics.record(
-                    level = DiagnosticLevel.WARN,
-                    stage = DiagnosticStage.TRANSFER,
-                    event = "transfer.download.empty_plan",
-                    opId = diagnosticOpId,
-                    deviceId = deviceId,
-                )
-                return TransferOutcome.Failed(
-                    deviceId = deviceId,
-                    deviceName = deviceName,
-                    direction = TransferDirection.DOWNLOAD,
-                    failureKind = TransferFailureKind.NO_FILES_TO_DOWNLOAD,
-                    errorKind = DiagnosticErrorKind.PROTOCOL_FRAMING,
-                    diagnosticOpId = diagnosticOpId,
-                )
-            }
-
-            registry.updateState(deviceId, transferId) { state ->
-                state.copy(
-                    phase = TransferPhase.TRANSFERRING,
-                    totalBytes = plan.totalBytes,
-                    totalFiles = plan.totalFiles,
-                    currentFileName = plan.files.firstOrNull()?.fileName
-                        ?: plan.directories.firstOrNull().orEmpty(),
-                )
-            }
+            val route = lifecycle.prepare(plan.isEmpty, plan.totalBytes)
+            publishPlan(
+                transferId, diagnosticOpId, deviceId, deviceName, TransferDirection.DOWNLOAD, route,
+                plan.totalBytes, plan.totalFiles,
+                plan.files.firstOrNull()?.fileName, plan.directories.firstOrNull(),
+            )?.let { return it }
 
             resolveProfile(deviceId)?.let { awaitEnvironmentReady(it) }
             val localName = localDeviceNameProvider()
-            val preferDirectFirst = plan.totalBytes > TransportRouter.LARGE_TRANSFER_DIRECT_FIRST_BYTES
-            var firstResponseAccepted = false
+            val preferDirectFirst = route == 2
             enteredActionExecutor = true
             val result = actionExecutor.execute(
                 deviceId = deviceId,
                 actionName = "download",
                 localDeviceName = localName,
-                canRestart = { !firstResponseAccepted },
+                canRestart = lifecycle::canRestart,
             ) { currentProfile ->
-                firstResponseAccepted = false
                 downloader.download(
                     plan = plan,
                     deviceId = currentProfile.id,
@@ -468,7 +497,7 @@ class TransferCoordinator(
                     destinationFactory = destinationFactoryProvider(),
                     maxConcurrency = currentProfile.downloadThreads.coerceAtLeast(1),
                     onFirstResponseAccepted = { mode ->
-                        firstResponseAccepted = true
+                        lifecycle.accepted()
                         registry.updateState(deviceId, transferId) { state ->
                             state.copy(connectionMode = mode)
                         }
@@ -529,7 +558,6 @@ class TransferCoordinator(
                 diagnosticOpId = diagnosticOpId,
                 err = err,
                 logPreExecutorFailure = !enteredActionExecutor,
-                prepareFailureEvent = "transfer.download.prepare_failed",
             )
         }
     }
@@ -541,14 +569,20 @@ class TransferCoordinator(
         diagnosticOpId: String,
         err: Throwable,
         logPreExecutorFailure: Boolean,
-        prepareFailureEvent: String,
     ): TransferOutcome.Failed {
         val errorKind = classifyErrorKind(err)
+        val rejected = err as? ProtocolException.RequestRejected
+        val plan = RustRuntime.transferPlan(
+            if (rejected != null) 6 else 2, direction.ordinal,
+            (err as? FolderScanException)?.reason?.ordinal ?: -1,
+            (err as? ProtocolException.UploadLength)?.failure?.reason?.ordinal ?: -1,
+            rejected?.statusCode ?: 0,
+        )
         if (logPreExecutorFailure) {
             diagnostics.record(
                 level = DiagnosticLevel.ERROR,
                 stage = DiagnosticStage.TRANSFER,
-                event = prepareFailureEvent,
+                event = events[plan[2]],
                 opId = diagnosticOpId,
                 deviceId = deviceId,
                 errorKind = errorKind,
@@ -562,33 +596,15 @@ class TransferCoordinator(
                 },
             )
         }
-        val rejected = (err as? ProtocolException.RequestRejected)
-            ?.takeUnless { it.errorKind == DiagnosticErrorKind.AUTH_UNAUTHORIZED }
         return TransferOutcome.Failed(
             deviceId = deviceId,
             deviceName = deviceName,
             direction = direction,
-            failureKind = when {
-                err is FolderScanException -> when (err.reason) {
-                    FolderScanException.Reason.LOADING,
-                    FolderScanException.Reason.PARTIAL_DOCUMENT,
-                    -> TransferFailureKind.FOLDER_NOT_READY
-                    FolderScanException.Reason.PERMISSION_DENIED -> TransferFailureKind.FOLDER_PERMISSION_DENIED
-                    else -> TransferFailureKind.FOLDER_UNREADABLE
-                }
-                err is ProtocolException.UploadLength -> when (err.failure.reason) {
-                    StreamLengthException.Reason.EARLY_EOF,
-                    StreamLengthException.Reason.EXTRA_DATA,
-                    -> TransferFailureKind.SOURCE_LENGTH_MISMATCH
-                    StreamLengthException.Reason.EOF_TIMEOUT -> TransferFailureKind.SOURCE_EOF_TIMEOUT
-                }
-                rejected != null -> TransferFailureKind.SERVER_REJECTED
-                else -> TransferFailureKind.PROTOCOL_OR_IO
-            },
+            failureKind = TransferFailureKind.entries[plan[0]],
             errorKind = errorKind,
             diagnosticOpId = diagnosticOpId,
             detailMessage = err.message ?: err::class.java.simpleName,
-            serverStatusCode = rejected?.statusCode,
+            serverStatusCode = rejected?.statusCode.takeIf { plan[1] != 0 },
         )
     }
 
@@ -613,13 +629,12 @@ class TransferCoordinator(
         }
     }
 
-    private enum class Rejection(
-        val kind: TransferFailureKind,
-        val event: String,
-        val error: DiagnosticErrorKind = DiagnosticErrorKind.UNKNOWN,
-    ) {
-        BUSY(TransferFailureKind.DEVICE_BUSY_LOCAL, "transfer.rejected.device_busy"),
-        MISSING(TransferFailureKind.DEVICE_NOT_FOUND, "transfer.rejected.device_not_found"),
-        LOAD_FAILED(TransferFailureKind.DEVICE_LOAD_FAILED, "transfer.rejected.device_load_failed", DiagnosticErrorKind.IO_SOURCE),
+    private companion object {
+        const val BUSY = -3
+        val events = arrayOf(
+            "transfer.rejected.device_not_found", "transfer.rejected.device_load_failed",
+            "transfer.rejected.device_busy", "transfer.upload.empty_batch", "transfer.download.empty_plan",
+            "transfer.upload.prepare_failed", "transfer.download.prepare_failed",
+        )
     }
 }

@@ -10,13 +10,12 @@
 #include "platform/windows/widget_ui/LumeWidgetMenu.h"
 #include "platform/windows/widget_ui/layered_surface.h"
 #include <gdiplus.h>
-#include "vendor/nlohmann/json.hpp"
+#include "core/todo/file_port.h"
+#include "platform/windows/widget_ui/widget_paint.h"
 #include <WebView2.h>
 #include <dwmapi.h>
 #include <shlobj.h>
-#include <algorithm>
 #include <cstring>
-#include <deque>
 #include <filesystem>
 #include <utility>
 #include <windowsx.h>
@@ -27,8 +26,28 @@ namespace {
 constexpr wchar_t kClass[] = L"LumeNotesWindow";
 constexpr wchar_t kStickyClass[] = L"LumeStickyNoteWindow";
 constexpr wchar_t kAcrylicClass[] = L"LumeNotesAcrylicSurface";
-constexpr int kContextMenu = -20;
-constexpr wchar_t kPageUrl[] = L"https://lume.local/notes.html";
+constexpr int kContextMenu = -20, kDestroy = -21, kSkip = -22, kEmpty = -23;
+using namespace widget_paint;
+struct Page;
+extern "C" {
+bool lens_notes_page_url(Wide);
+void lens_notes_page_target(storage::Text, bool, Writer);
+Page* lens_notes_page_new();
+void lens_notes_page_drop(Page*);
+bool lens_notes_page_queue(Page*, Wide);
+void lens_notes_page_undo(Page*);
+void lens_notes_page_clear(Page*);
+int lens_notes_page_deliver(Page*, bool, std::wstring*, decltype(Writer::put));
+void lens_notes_page_close(Page*, bool);
+void lens_notes_page_observe(Page*, Wide);
+void lens_notes_material_status(bool, bool, bool, WidgetMaterialState, Writer);
+void lens_notes_track_limit(bool, bool, UINT, SIZE*);
+void lens_notes_frame(bool, const widget::Preferences*, UINT, const RECT*, RECT*);
+int lens_notes_hit(bool, const POINT*, const RECT*, UINT);
+void lens_notes_move(RECT*, const RECT*, const POINT*, const POINT*);
+}
+static_assert(sizeof(POINT) == 8 && sizeof(SIZE) == 8 && sizeof(RECT) == 16);
+static_assert(static_cast<int>(WidgetMaterialState::Ready) == 2 && static_cast<int>(WidgetMaterialState::Starting) == 1);
 constexpr UINT kDeliver = WM_APP + 0x6e1;
 constexpr UINT kPaintAcrylic = WM_APP + 0x6e2;
 constexpr UINT_PTR kCloseTimer = 1;
@@ -53,58 +72,8 @@ std::filesystem::path ProfileDirectory() {
     CoTaskMemFree(local);
     return path;
 }
-bool IsPageUrl(const wchar_t *value) {
-    if (!value)
-        return false;
-    const std::wstring_view uri(value), base(kPageUrl);
-    return uri == base || (uri.size() > base.size() && uri.substr(0, base.size()) == base && uri[base.size()] == L'#');
-}
-bool IsCloseReady(const std::wstring &json) {
-    if (json.size() > 256)
-        return false;
-    try {
-        std::string ascii;
-        for (const auto c : json) {
-            if (c > 127)
-                return false;
-            ascii.push_back(static_cast<char>(c));
-        }
-        const auto value = nlohmann::json::parse(ascii);
-        return value.is_object() && value.size() == 3 && value.value("version", 0) == 1 &&
-               value.value("scope", std::string{}) == "notes" && value.value("action", std::string{}) == "closeReady";
-    } catch (...) {
-        return false;
-    }
-}
-int WindowAction(const std::wstring &json) {
-    if (json.size() > 256)
-        return 0;
-    try {
-        std::string ascii;
-        for (const auto c : json) {
-            if (c > 127)
-                return 0;
-            ascii.push_back(static_cast<char>(c));
-        }
-        const auto value = nlohmann::json::parse(ascii);
-        if (!value.is_object() || value.value("version", 0) != 1 || value.value("type", std::string{}) != "notes-window")
-            return 0;
-        const auto action = value.value("action", std::string{});
-        if (value.size() == 3)
-            return action == "close" ? HTCLOSE : action == "drag" ? HTCAPTION : action == "menu" ? kContextMenu : 0;
-        if (value.size() != 4 || action != "resize")
-            return 0;
-        const auto edge = value.value("edge", std::string{});
-        if (edge == "n") return HTTOP;
-        if (edge == "ne") return HTTOPRIGHT;
-        if (edge == "e") return HTRIGHT;
-        if (edge == "se") return HTBOTTOMRIGHT;
-        if (edge == "s") return HTBOTTOM;
-        if (edge == "sw") return HTBOTTOMLEFT;
-        if (edge == "w") return HTLEFT;
-        if (edge == "nw") return HTTOPLEFT;
-    } catch (...) {}
-    return 0;
+bool IsPageUrl(const wchar_t* value) {
+    return value && lens_notes_page_url(Borrow(value));
 }
 } // namespace
 
@@ -139,7 +108,7 @@ struct NotesPageWindow::State : std::enable_shared_from_this<State> {
         Gdiplus::GdiplusShutdown(token);
         if (hwnd && !closing && options.menu) options.menu(command);
     }
-    std::deque<std::wstring> inbox;
+    std::unique_ptr<Page, decltype(&lens_notes_page_drop)> inbox{lens_notes_page_new(), lens_notes_page_drop};
     WidgetMaterialRuntime material;
     HWND acrylicWindow = nullptr;
     std::unique_ptr<WidgetCanvas> acrylicCanvas;
@@ -155,12 +124,9 @@ struct NotesPageWindow::State : std::enable_shared_from_this<State> {
     WPARAM sizingSide = 0;
     bool Locked() const { return Compact() && options.preferences.locked; }
     SIZE TrackLimit(bool maximum) const {
-        const UINT dpi = GetDpiForWindow(hwnd);
-        if (maximum && !Compact()) return {32767,32767};
-        const int width = maximum ? 720 : Compact() ? 220 : 720;
-        const int height = maximum ? 720 : Compact() ? 160 : 480;
-        return {MulDiv(width, static_cast<int>(dpi ? dpi : 96), 96),
-                MulDiv(height, static_cast<int>(dpi ? dpi : 96), 96)};
+        SIZE result{};
+        lens_notes_track_limit(Compact(), maximum, GetDpiForWindow(hwnd), &result);
+        return result;
     }
     void CancelGeometry() {
         trackingBounds = moveAnchored = false;
@@ -184,7 +150,7 @@ struct NotesPageWindow::State : std::enable_shared_from_this<State> {
         CancelGeometry();
         if (changed && hwnd && !closing && Compact() && options.boundsChanged) options.boundsChanged(Bounds());
     }
-    bool ready = false, closing = false, closeRequested = false;
+    bool ready = false, closing = false;
     bool transparentHost = false, transparentView = false;
 
     bool Acrylic() const { return Compact() && options.preferences.acrylic; }
@@ -291,11 +257,10 @@ struct NotesPageWindow::State : std::enable_shared_from_this<State> {
     void PostMaterialStatus() {
         if (!ready || !view || closing)
             return;
-        const auto state = Acrylic() ? acrylicReady ? WidgetMaterialState::Ready : WidgetMaterialState::TransparentFallback :
-                           transparentHost && transparentView ? material.State() : WidgetMaterialState::TransparentFallback;
-        const wchar_t *status = state == WidgetMaterialState::Ready ? L"ready" :
-                                state == WidgetMaterialState::Starting ? L"starting" : L"fallback";
-        const std::wstring json = std::wstring(L"{\"version\":1,\"type\":\"notes-material\",\"status\":\"") + status + L"\"}";
+        std::wstring json;
+        const bool transparent = transparentHost && transparentView;
+        lens_notes_material_status(Acrylic(), acrylicReady, transparent,
+                                   transparent && !Acrylic() ? material.State() : WidgetMaterialState::Detached, To(&json));
         view->PostWebMessageAsJson(json.c_str());
     }
 
@@ -320,7 +285,7 @@ struct NotesPageWindow::State : std::enable_shared_from_this<State> {
         if (loader)
             FreeLibrary(loader);
         loader = nullptr;
-        inbox.clear();
+        lens_notes_page_clear(inbox.get());
     }
     void Attach(ICoreWebView2Controller *created) {
         controller.CopyFrom(created);
@@ -364,11 +329,9 @@ struct NotesPageWindow::State : std::enable_shared_from_this<State> {
                     self->PostMaterialStatus();
                     const auto length = wcsnlen(data, 8193);
                     // Deliver after this COM event returns, bounded like the manager.
-                    if (length <= 8192 && self->inbox.size() < 64) {
-                        self->inbox.emplace_back(data, length);
-                        if (!PostMessageW(self->hwnd, kDeliver, 0, 0))
-                            self->inbox.pop_back();
-                    }
+                    if (lens_notes_page_queue(self->inbox.get(), {data, length}) &&
+                        !PostMessageW(self->hwnd, kDeliver, 0, 0))
+                        lens_notes_page_undo(self->inbox.get());
                 }
                 CoTaskMemFree(source);
                 CoTaskMemFree(data);
@@ -408,7 +371,8 @@ struct NotesPageWindow::State : std::enable_shared_from_this<State> {
         view->add_NewWindowRequested(windows.Get(), &token);
         Layout();
         controller->put_IsVisible(!Compact() || options.edit || window_layer::ContentVisible(hwnd));
-        const auto url = std::wstring(kPageUrl) + (Compact() ? L"#sticky=" + std::wstring(options.noteId.begin(), options.noteId.end()) + (options.edit ? L"&edit=1" : L"") : L"");
+        std::wstring url;
+        lens_notes_page_target(storage::Text(options.noteId), options.edit, To(&url));
         if (FAILED(view->Navigate(url.c_str())))
             Fail();
     }
@@ -469,28 +433,27 @@ struct NotesPageWindow::State : std::enable_shared_from_this<State> {
         return SUCCEEDED(create(nullptr, profile.c_str(), nullptr, created.Get()));
     }
     void Deliver() {
-        while (!inbox.empty() && !closing) {
-            auto message = std::move(inbox.front());
-            inbox.pop_front();
-            const int action = WindowAction(message);
+        while (!closing) {
+            std::wstring message;
+            const int action = lens_notes_page_deliver(inbox.get(), Locked(), &message, To(&message).put);
+            if (action == kEmpty) break;
+            if (action == kSkip) continue;
+            if (action == kDestroy) {
+                if (hwnd) DestroyWindow(hwnd);
+                continue;
+            }
             if (action) {
                 if (action == kContextMenu) Menu();
                 else if (action == HTCLOSE)
                     PostMessageW(hwnd, WM_CLOSE, 0, 0);
-                else if (!Compact() || !options.preferences.locked) {
+                else {
+                    // Ignore asynchronous drag/resize requests after pointer release.
                     POINT point{};
-                    // WebView messages are asynchronous. A released pointer
-                    // must not start a sticky native move/resize operation.
                     if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) && GetCursorPos(&point)) {
                         ReleaseCapture();
                         SendMessageW(hwnd, WM_NCLBUTTONDOWN, static_cast<WPARAM>(action), MAKELPARAM(point.x, point.y));
                     }
                 }
-                continue;
-            }
-            if (IsCloseReady(message)) {
-                if (closeRequested && hwnd)
-                    DestroyWindow(hwnd);
                 continue;
             }
             const auto handler = onMessage;
@@ -523,23 +486,11 @@ struct NotesPageWindow::State : std::enable_shared_from_this<State> {
         }
         switch (message) {
         case WM_NCHITTEST: {
-            if (self->Compact() && self->options.preferences.locked) return HTCLIENT;
             POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
             ScreenToClient(hwnd, &point);
             RECT client{};
             GetClientRect(hwnd, &client);
-            const int edge = MulDiv(8, static_cast<int>(GetDpiForWindow(hwnd)), 96);
-            const bool left = point.x < edge, right = point.x >= client.right - edge;
-            const bool top = point.y < edge, bottom = point.y >= client.bottom - edge;
-            if (top && left) return HTTOPLEFT;
-            if (top && right) return HTTOPRIGHT;
-            if (bottom && left) return HTBOTTOMLEFT;
-            if (bottom && right) return HTBOTTOMRIGHT;
-            if (left) return HTLEFT;
-            if (right) return HTRIGHT;
-            if (top) return HTTOP;
-            if (bottom) return HTBOTTOM;
-            return HTCLIENT;
+            return lens_notes_hit(self->Locked(), &point, &client, GetDpiForWindow(hwnd));
         }
         case WM_ENTERSIZEMOVE:
             self->CancelGeometry();
@@ -555,11 +506,7 @@ struct NotesPageWindow::State : std::enable_shared_from_this<State> {
             auto &bounds = *reinterpret_cast<RECT *>(lparam);
             POINT cursor{};
             if (self->moveAnchored && GetCursorPos(&cursor)) {
-                const auto width = bounds.right - bounds.left, height = bounds.bottom - bounds.top;
-                bounds.left = self->moveOrigin.left + cursor.x - self->moveCursor.x;
-                bounds.top = self->moveOrigin.top + cursor.y - self->moveCursor.y;
-                bounds.right = bounds.left + width;
-                bounds.bottom = bounds.top + height;
+                lens_notes_move(&bounds, &self->moveOrigin, &self->moveCursor, &cursor);
             }
             if (EqualRect(&bounds,&self->initialBounds)) self->snap.Clear();
             else self->snap.Move(bounds);
@@ -649,7 +596,7 @@ struct NotesPageWindow::State : std::enable_shared_from_this<State> {
             return 0;
         case WM_CLOSE:
             if (self->ready) {
-                self->closeRequested = true;
+                lens_notes_page_close(self->inbox.get(), true);
                 self->Post(L"{\"version\":1,\"type\":\"notes-close\"}");
                 return 0;
             }
@@ -678,13 +625,7 @@ struct NotesPageWindow::State : std::enable_shared_from_this<State> {
         return DefWindowProcW(hwnd, message, wparam, lparam);
     }
     void Post(const std::wstring &json) {
-        if (closeRequested) {
-            try {
-                const auto message = nlohmann::json::parse(json);
-                if (message.value("type", std::string{}) == "notes-state" &&
-                    !message.value("savedId", std::string{}).empty() && !message.value("saved", true)) closeRequested = false;
-            } catch (...) {}
-        }
+        lens_notes_page_observe(inbox.get(), Borrow(json));
         if (ready && view && !closing)
             view->PostWebMessageAsJson(json.c_str());
     }
@@ -734,14 +675,11 @@ bool NotesPageWindow::Open(HINSTANCE instance, MessageHandler onMessage, std::fu
             query(MonitorFromPoint(cursor, MONITOR_DEFAULTTOPRIMARY), 0, &dpiX, &dpiY);
         FreeLibrary(shcore);
     }
-    const auto &preferences = state->options.preferences;
-    const int width = std::min(MulDiv(state->Compact() ? preferences.width : 1100, static_cast<int>(dpiX), 96), static_cast<int>(area.right - area.left));
-    const int height = std::min(MulDiv(state->Compact() ? preferences.height : 720, static_cast<int>(dpiX), 96), static_cast<int>(area.bottom - area.top));
-    const bool placed = state->Compact() && preferences.placed;
+    RECT frame{};
+    lens_notes_frame(state->Compact(), &state->options.preferences, dpiX, &area, &frame);
     const HWND hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, wc.lpszClassName, L"Lens 便签", WS_POPUP,
-                                      placed ? std::clamp(preferences.x, static_cast<int>(area.left), static_cast<int>(area.right) - width) : area.left + (area.right - area.left - width) / 2,
-                                      placed ? std::clamp(preferences.y, static_cast<int>(area.top), static_cast<int>(area.bottom) - height) : area.top + (area.bottom - area.top - height) / 2, width, height, nullptr, nullptr,
-                                      instance, state.get());
+                                      frame.left, frame.top, frame.right - frame.left, frame.bottom - frame.top,
+                                      nullptr, nullptr, instance, state.get());
     if (!hwnd)
         return false;
     window_layer::Register(hwnd,state->Compact()&&!state->options.edit?window_layer::Kind::Desktop:window_layer::Kind::Editor);
@@ -781,7 +719,7 @@ void NotesPageWindow::RequestClose() {
 }
 void NotesPageWindow::CancelClose() {
     if (!IsOpen()) return;
-    state_->closeRequested = false;
+    lens_notes_page_close(state_->inbox.get(), false);
     MSG message{};
     while (PeekMessageW(&message, state_->hwnd, WM_CLOSE, WM_CLOSE, PM_REMOVE)) {}
 }

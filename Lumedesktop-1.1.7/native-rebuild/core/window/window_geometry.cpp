@@ -1,60 +1,32 @@
 #include "core/window/window_geometry.h"
-
-#include <algorithm>
-#include <cmath>
+#include "core/geometry_ffi.h"
 
 namespace lume::window {
-namespace {
 
-unsigned int NormalizeDpi(unsigned int dpi) noexcept {
-    return dpi == 0 ? 96U : dpi;
+int ScaleLogicalToPhysical(int pixels, unsigned dpi) {
+    return geometry::lens_logical_to_physical(pixels, dpi);
 }
 
-int Scale(int pixels, unsigned int dpi) {
-    const double scaled = static_cast<double>(pixels) * static_cast<double>(NormalizeDpi(dpi)) / 96.0;
-    return static_cast<int>(std::lround(scaled));
+int ScalePhysicalToLogical(int pixels, unsigned dpi) {
+    return geometry::lens_physical_to_logical(pixels, dpi);
 }
 
-}  // namespace
-
-int ScaleLogicalToPhysical(int logicalPixels, unsigned int dpi) {
-    return Scale(logicalPixels, dpi);
+PhysicalRect ScaleLogicalToPhysical(const LogicalRect& r, unsigned dpi) {
+    return {ScaleLogicalToPhysical(r.x, dpi), ScaleLogicalToPhysical(r.y, dpi),
+            ScaleLogicalToPhysical(r.width, dpi), ScaleLogicalToPhysical(r.height, dpi)};
 }
 
-int ScalePhysicalToLogical(int physicalPixels, unsigned int dpi) {
-    const double scaled = static_cast<double>(physicalPixels) * 96.0 / static_cast<double>(NormalizeDpi(dpi));
-    return static_cast<int>(std::lround(scaled));
+LogicalRect ScalePhysicalToLogical(const PhysicalRect& r, unsigned dpi) {
+    return {ScalePhysicalToLogical(r.x, dpi), ScalePhysicalToLogical(r.y, dpi),
+            ScalePhysicalToLogical(r.width, dpi), ScalePhysicalToLogical(r.height, dpi)};
 }
 
-PhysicalRect ScaleLogicalToPhysical(const LogicalRect& logical, unsigned int dpi) {
-    return {
-        ScaleLogicalToPhysical(logical.x, dpi),
-        ScaleLogicalToPhysical(logical.y, dpi),
-        ScaleLogicalToPhysical(logical.width, dpi),
-        ScaleLogicalToPhysical(logical.height, dpi),
-    };
-}
-
-LogicalRect ScalePhysicalToLogical(const PhysicalRect& physical, unsigned int dpi) {
-    return {
-        ScalePhysicalToLogical(physical.x, dpi),
-        ScalePhysicalToLogical(physical.y, dpi),
-        ScalePhysicalToLogical(physical.width, dpi),
-        ScalePhysicalToLogical(physical.height, dpi),
-    };
-}
-
-LogicalRect ClampToWorkArea(const LogicalRect& bounds, const WorkArea& workArea) {
-    LogicalRect result = bounds;
-    const int maxX = workArea.x + std::max(0, workArea.width - std::max(0, result.width));
-    const int maxY = workArea.y + std::max(0, workArea.height - std::max(0, result.height));
-    result.x = std::clamp(result.x, workArea.x, maxX);
-    result.y = std::clamp(result.y, workArea.y, maxY);
-    return result;
+LogicalRect ClampToWorkArea(const LogicalRect& bounds, const WorkArea& area) {
+    return geometry::lens_clamp_to_work_area(bounds, area);
 }
 
 bool Contains(const LogicalRect& bounds, int x, int y) noexcept {
-    return x >= bounds.x && y >= bounds.y && x < bounds.x + bounds.width && y < bounds.y + bounds.height;
+    return geometry::lens_contains(bounds, x, y);
 }
 
 }  // namespace lume::window

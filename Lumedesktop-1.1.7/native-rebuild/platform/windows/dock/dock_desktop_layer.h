@@ -1,6 +1,5 @@
 #pragma once
 #include <windows.h>
-#include <array>
 
 namespace lume::platform::windows {
 // Dock-only policy: no application window may be below the Dock. Other desktop
@@ -18,18 +17,13 @@ public:
     void Place();
     bool Summon(bool allowFullscreen = true);
     void Restore();
-    void Consumed() { pending_ = false; }
+    bool Consumed(WPARAM posted, bool timer);
     // True only during shared foreground fullscreen/exclusive protection.
     // Ordinary maximized/background windows just cover the resident Dock.
-    bool Summoned() const { return summoned_; }
-    bool FullscreenBypass() const { return summoned_ && summonFullscreenBypass_; }
-    bool Covered() const { return covered_; }
+    bool Summoned() const;
+    bool FullscreenBypass() const;
+    bool Covered() const;
 private:
-    void Watch(bool enabled);
-    void Request();
-    static void CALLBACK Event(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD);
-    HWND icons_ = nullptr, bar_ = nullptr;
-    std::array<HWINEVENTHOOK, 4> hooks_{};
-    bool watching_ = false, pending_ = false, covered_ = false, fallback_ = false, summoned_ = false, summonFullscreenBypass_ = false;
+    UINT_PTR token_=0;
 };
 }  // namespace lume::platform::windows

@@ -77,11 +77,5 @@ struct IslandPixelLyric {
             }
         }
     }
-    bool Draw(WidgetCanvas& canvas,WidgetRect area,unsigned color,float alpha)const{
-        const float scale=dpi/96.f;
-        const auto snap=[&](float v){return std::round(v*scale)/scale;};
-        return canvas.ImageFrame(color==Sung?sung:ink,
-            {snap(area.x),snap(area.y+(area.height-height)/2),ink->width/scale,ink->height/scale},alpha);
-    }
 };
 }

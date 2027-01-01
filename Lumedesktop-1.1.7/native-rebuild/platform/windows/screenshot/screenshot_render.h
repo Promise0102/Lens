@@ -1,5 +1,5 @@
 #pragma once
-#include "platform/windows/screenshot/screenshot_image.h"
+#include "platform/windows/screenshot/screenshot_ffi.h"
 #include <objidl.h>
 #include <gdiplus.h>
 
@@ -7,6 +7,8 @@ namespace lume::platform::windows::capture {
 // clip is the stable selection, not the repaint damage rectangle. Coordinates are image pixels.
 // Restore the previous pending bounds from the committed image before rendering a new pending stroke.
 // Bounds include filter sample halos as well as writes; scratch allocation failure may throw.
+void DrawOverlay(Gdiplus::Graphics&,const screenshot::ffi::Editor*,screenshot::Rect dirty);
+void DrawMark(Image&,const Image* original,screenshot::ffi::Mark,screenshot::Rect clip);
 void RenderAnnotation(Image&,const screenshot::Annotation&,screenshot::Rect clip);
 void RenderAnnotation(Image&,const Image& original,const screenshot::Annotation&,screenshot::Rect clip);
 screenshot::Rect AnnotationBounds(const screenshot::Annotation&,screenshot::Rect clip);

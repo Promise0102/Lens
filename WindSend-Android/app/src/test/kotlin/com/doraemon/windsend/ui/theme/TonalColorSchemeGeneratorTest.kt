@@ -6,6 +6,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import androidx.compose.ui.graphics.Color
+import kotlin.math.pow
 
 class TonalColorSchemeGeneratorTest {
     @Test
@@ -122,6 +124,30 @@ class TonalColorSchemeGeneratorTest {
         }
     }
 
+    // Keep the reference calculation independent of the production Rust palette.
+    private fun contrastRatio(foreground: Color, background: Color): Double {
+        val l1 = relativeLuminance(foreground)
+        val l2 = relativeLuminance(background)
+        val lighter = maxOf(l1, l2)
+        val darker = minOf(l1, l2)
+        return (lighter + 0.05) / (darker + 0.05)
+    }
+
+    private fun relativeLuminance(color: Color): Double {
+        val r = srgbToLinear(color.red.toDouble())
+        val g = srgbToLinear(color.green.toDouble())
+        val b = srgbToLinear(color.blue.toDouble())
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+    }
+
+    private fun srgbToLinear(channel: Double): Double {
+        return if (channel <= 0.04045) {
+            channel / 12.92
+        } else {
+            ((channel + 0.055) / 1.055).pow(2.4)
+        }
+    }
+
     private fun assertContrast(
         tag: String,
         pair: String,
@@ -129,7 +155,7 @@ class TonalColorSchemeGeneratorTest {
         bg: androidx.compose.ui.graphics.Color,
         minRatio: Double,
     ) {
-        val ratio = TonalColorSchemeGenerator.contrastRatio(fg, bg)
+        val ratio = contrastRatio(fg, bg)
         assertTrue(
             "$tag $pair contrast ratio $ratio fell below $minRatio",
             ratio >= minRatio,

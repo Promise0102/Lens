@@ -2,80 +2,34 @@
 
 namespace lume::ui {
 namespace {
-WebViewLifecycle::Action Visibility(bool visible, std::uint32_t generation) {
-    return {WebViewLifecycle::Action::Type::NotifyVisibility, generation, visible};
-}
-WebViewLifecycle::Action Simple(WebViewLifecycle::Action::Type type, std::uint32_t generation) {
-    return {type, generation, false};
-}
+enum class Effect : std::uint32_t { None, Hide, ResumeAndSync, Suspend, Resume, Trim };
+extern "C" Effect lens_webview_step(void*, std::uint32_t, std::uint32_t) noexcept;
 }
 
-std::vector<WebViewLifecycle::Action> WebViewLifecycle::OnReady() noexcept {
-    if (phase_ == Phase::Closed || phase_ != Phase::Cold) return {};
-    phase_ = Phase::Active;
-    return {};
-}
-
-std::vector<WebViewLifecycle::Action> WebViewLifecycle::OnHidden() noexcept {
-    if (phase_ == Phase::Closed || phase_ == Phase::Cold ||
-        phase_ == Phase::Cleaning || phase_ == Phase::Hidden) return {};
-    ++generation_;
-    phase_ = Phase::Cleaning;
-    suspendRequested_ = false;
-    cleanupAcknowledged_ = false;
-    suspendAttempts_ = 0;
-    return {Visibility(false, generation_)};
-}
-
-std::vector<WebViewLifecycle::Action> WebViewLifecycle::OnVisible() noexcept {
-    if (phase_ == Phase::Closed || phase_ == Phase::Cold || phase_ == Phase::Active) return {};
-    ++generation_;
-    phase_ = Phase::Active;
-    suspendRequested_ = false;
-    cleanupAcknowledged_ = false;
-    return {Simple(Action::Type::Resume, generation_),
-        Visibility(true, generation_), Simple(Action::Type::RequestStateSync, generation_)};
-}
-
-std::vector<WebViewLifecycle::Action> WebViewLifecycle::OnCleanupAcknowledged(
-    std::uint32_t generation) noexcept {
-    if (phase_ != Phase::Cleaning || generation != generation_ || suspendRequested_) return {};
-    cleanupAcknowledged_ = true;
-    if(inFlight_)return {};
-    suspendRequested_ = true;
-    inFlight_=generation_;
-    ++suspendAttempts_;
-    return {Simple(Action::Type::TrySuspend, generation_)};
-}
-std::vector<WebViewLifecycle::Action> WebViewLifecycle::OnCleanupTimeout() noexcept {
-    return OnCleanupAcknowledged(generation_);
-}
-
-std::vector<WebViewLifecycle::Action> WebViewLifecycle::OnSuspendCompleted(
-    std::uint32_t generation, bool success) noexcept {
-    if(!inFlight_||*inFlight_!=generation)return {};
-    inFlight_.reset();
-    if(phase_==Phase::Active)
-        return success?std::vector<Action>{Simple(Action::Type::Resume,generation_)}:std::vector<Action>{};
-    if(phase_!=Phase::Cleaning)return {};
-    if(generation!=generation_)
-        return cleanupAcknowledged_?OnCleanupAcknowledged(generation_):std::vector<Action>{};
-    if(!suspendRequested_)return {};
-    if(!success&&suspendAttempts_<2){
-        suspendRequested_=false;
-        return OnCleanupAcknowledged(generation_);
+std::vector<WebViewLifecycle::Action> WebViewLifecycle::Step(Event event, std::uint32_t generation) noexcept {
+    static_assert(sizeof(State) == 20 && sizeof(bool) == 1);
+    const auto effect = lens_webview_step(&state_, static_cast<std::uint32_t>(event), generation);
+    const auto id = state_.generation;
+    using Type = Action::Type;
+    switch (effect) {
+        case Effect::Hide: return {{Type::NotifyVisibility, id, false}};
+        case Effect::ResumeAndSync: return {{Type::Resume, id}, {Type::NotifyVisibility, id, true},
+                                           {Type::RequestStateSync, id}};
+        case Effect::Suspend: return {{Type::TrySuspend, id}};
+        case Effect::Resume: return {{Type::Resume, id}};
+        case Effect::Trim: return {{Type::TrimWorkingSet, id}};
+        default: return {};
     }
-    phase_ = Phase::Hidden;
-    suspendRequested_ = false;
-    cleanupAcknowledged_ = false;
-    return success ? std::vector<Action>{Simple(Action::Type::TrimWorkingSet, generation_)} : std::vector<Action>{};
 }
-
-void WebViewLifecycle::Close() noexcept {
-    phase_ = Phase::Closed;
-    suspendRequested_ = false;
-    cleanupAcknowledged_ = false;
-    inFlight_.reset();
-    ++generation_;
+std::vector<WebViewLifecycle::Action> WebViewLifecycle::OnReady() noexcept { return Step(Event::Ready); }
+std::vector<WebViewLifecycle::Action> WebViewLifecycle::OnHidden() noexcept { return Step(Event::Hidden); }
+std::vector<WebViewLifecycle::Action> WebViewLifecycle::OnVisible() noexcept { return Step(Event::Visible); }
+std::vector<WebViewLifecycle::Action> WebViewLifecycle::OnCleanupAcknowledged(std::uint32_t id) noexcept {
+    return Step(Event::Cleanup, id);
 }
+std::vector<WebViewLifecycle::Action> WebViewLifecycle::OnCleanupTimeout() noexcept { return Step(Event::Timeout); }
+std::vector<WebViewLifecycle::Action> WebViewLifecycle::OnSuspendCompleted(std::uint32_t id, bool success) noexcept {
+    return Step(success ? Event::Success : Event::Failure, id);
 }
+void WebViewLifecycle::Close() noexcept { Step(Event::Close); }
+} // namespace lume::ui

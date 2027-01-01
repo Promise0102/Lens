@@ -8,6 +8,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.unit.Velocity
+import com.doraemon.windsend.ui.rust.RustUi
 
 /**
  * Let the list own touch slop, clicks and scrolling. Only the unconsumed drag at its top
@@ -18,7 +19,6 @@ internal class ClipboardPullGesture(
     private val onArmed: () -> Unit,
     private val onSwap: () -> Unit,
 ) : NestedScrollConnection {
-    private enum class Touch { Idle, Down, Released }
 
     // Only the spring writes this object. Once a drag takes over, late animation frames
     // can no longer move the list under the finger.
@@ -30,82 +30,70 @@ internal class ClipboardPullGesture(
 
     var rebound by mutableStateOf<Rebound?>(Rebound(0f, false, 0f))
         private set
-    private var touch = Touch.Idle
-    private var travelPx by mutableFloatStateOf(0f)
-    private var freshPullPx by mutableFloatStateOf(0f)
+    private val state = floatArrayOf(0f, 0f, 0f, 0f, triggerPx, 0f, 0f, 0f)
+    private var travel by mutableFloatStateOf(0f)
+    private var fraction by mutableFloatStateOf(0f)
     var armed by mutableStateOf(false)
         private set
 
-    val progress: Float
-        get() = rebound?.progress ?: if (armed) 1f else freshPullPx / triggerPx
+    val progress: Float get() = rebound?.progress ?: fraction
+    val offsetPx: Float get() = RustUi.motion(4, rebound?.travelPx ?: travel, 0f, triggerPx)
 
-    // Unit slope at first contact, then continuous resistance through the threshold.
-    val offsetPx: Float
-        get() {
-            val travel = rebound?.travelPx ?: travelPx
-            return travel / (1f + travel / (MAX_TRAVEL * triggerPx))
-        }
+    fun down() { dispatch(DOWN) }
+    fun up() { dispatch(UP) }
+    fun cancel() { dispatch(CANCEL) }
 
-    fun down() {
-        cancel()
-        touch = Touch.Down
+    // ListView does not dispatch a fling after a slow pull. Commit on its
+    // matched finger-up only, through the same Rust release gate.
+    fun dragNative(delta: Float): Float {
+        dispatch(if (delta < 0f) PRE_SCROLL else POST_SCROLL, delta)
+        return state[6]
+    }
+    fun releaseNative() {
+        up()
+        dispatch(FLING)
     }
 
-    fun up() {
-        if (touch == Touch.Down) touch = Touch.Released
+    override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset =
+        consume(PRE_SCROLL, available, source)
+
+    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset =
+        consume(POST_SCROLL, available, source)
+
+    private fun consume(event: Int, available: Offset, source: NestedScrollSource): Offset {
+        if (source != NestedScrollSource.UserInput) return Offset.Zero
+        dispatch(event, available.y)
+        return Offset(0f, state[6])
     }
 
-    fun cancel() {
-        finish(submit = false)
-    }
+    override suspend fun onPreFling(available: Velocity): Velocity =
+        if (dispatch(FLING) and CONSUME_FLING != 0) Velocity(0f, available.y) else Velocity.Zero
 
-    override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-        if (source != NestedScrollSource.UserInput || available.y >= 0f) return Offset.Zero
-        if (touch != Touch.Down || rebound != null || travelPx == 0f) return Offset.Zero
-        val consumed = available.y.coerceAtLeast(-travelPx)
-        drag(consumed)
-        return Offset(0f, consumed)
-    }
-
-    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-        if (touch != Touch.Down || source != NestedScrollSource.UserInput || available.y <= 0f) return Offset.Zero
-        drag(available.y)
-        return Offset(0f, available.y)
-    }
-
-    private fun drag(delta: Float) {
-        // Carry the visible position across a re-grab, but never credit it toward a new swap.
-        // Bound stored travel so even a very deep pull is easy to undo.
-        travelPx = ((rebound?.travelPx ?: travelPx) + delta).coerceIn(0f, triggerPx * MAX_TRAVEL)
-        rebound = null
-        freshPullPx = (freshPullPx + delta).coerceIn(0f, travelPx)
-        // A small reversal while lifting the finger shouldn't undo the tactile cue.
-        if (!armed && freshPullPx >= triggerPx) {
-            armed = true
-            onArmed()
-        } else if (freshPullPx < triggerPx * DISARM_FRACTION) {
-            armed = false
-        }
-    }
-
-    override suspend fun onPreFling(available: Velocity): Velocity {
-        val pulled = rebound == null && travelPx > 0f
-        // Compose also dispatches a zero-velocity fling for cancelled drags.
-        finish(submit = touch == Touch.Released && armed)
-        return if (pulled) Velocity(0f, available.y) else Velocity.Zero
-    }
-
-    private fun finish(submit: Boolean) {
-        touch = Touch.Idle
-        if (rebound != null) return
-        rebound = Rebound(travelPx, submit, progress)
-        freshPullPx = 0f
-        armed = false
-        if (submit) onSwap()
+    private fun dispatch(event: Int, delta: Float = 0f): Int {
+        state[5] = rebound?.travelPx ?: -1f
+        val effects = RustUi.pull(event, delta, state)
+        travel = state[1]
+        fraction = state[7]
+        armed = state[3] != 0f
+        if (effects and DRAGGED != 0) rebound = null
+        if (effects and HAPTIC != 0) onArmed()
+        val submitted = effects and SUBMIT != 0
+        if (effects and REBOUND != 0) rebound = Rebound(travel, submitted, fraction)
+        if (submitted) onSwap()
+        return effects
     }
 
     private companion object {
-        const val MAX_TRAVEL = 2f
-        const val DISARM_FRACTION = 0.875f
+        const val DOWN = 1
+        const val UP = 2
+        const val CANCEL = 3
+        const val PRE_SCROLL = 4
+        const val POST_SCROLL = 5
+        const val FLING = 6
+        const val DRAGGED = 1
+        const val HAPTIC = 2
+        const val REBOUND = 4
+        const val SUBMIT = 8
+        const val CONSUME_FLING = 16
     }
 }

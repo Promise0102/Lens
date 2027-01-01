@@ -1,378 +1,208 @@
 package com.doraemon.windsend.ui.home
 
-import androidx.annotation.DrawableRes
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ElevatedCard
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import com.doraemon.windsend.sync.IslandFileStatus
-import com.doraemon.windsend.sync.canReceiveIslandFiles
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import android.view.View
+import android.view.ViewGroup
+import android.widget.AbsListView
+import android.widget.BaseAdapter
+import android.widget.LinearLayout
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
 import com.doraemon.windsend.R
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.transfer.ActiveTransferState
 import com.doraemon.windsend.transfer.TransferId
-import com.doraemon.windsend.ui.device.DeviceIdentity
-import com.doraemon.windsend.ui.device.TransferProgressStrip
-import kotlinx.coroutines.delay
+import com.doraemon.windsend.ui.device.deviceAddressLabel
+import com.doraemon.windsend.ui.device.transferProgress
+import com.doraemon.windsend.ui.rust.DeviceButton
+import com.doraemon.windsend.ui.rust.DeviceTree
+import com.doraemon.windsend.ui.rust.HomeTree
+import com.doraemon.windsend.ui.rust.NativeFeed
+import com.doraemon.windsend.ui.rust.PanelStyle
+import com.doraemon.windsend.ui.rust.PanelView
+import com.doraemon.windsend.ui.rust.RustUi
+import com.doraemon.windsend.ui.rust.UiAction
+import com.doraemon.windsend.ui.rust.render
 
-/**
- * Primary high-frequency interaction surface for a paired desktop peer.
- *
- * Mirrors Flutter WindSend's immediate muscle memory: expanded by default on open with centered
- * one-tap Copy, Push, and Transfer File rows, plus a quick text compose shortcut on the header
- * and long-press access to Ping, Swap Clipboard, Edit, and Delete.
- */
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-internal fun DeviceCard(
-    device: DeviceProfile,
-    isBusy: Boolean,
-    showBusyIndicator: Boolean = isBusy,
-    activeTransfer: ActiveTransferState?,
-    backgroundRequests: List<ActiveTransferState>,
-    onToggleExpanded: (Boolean) -> Unit,
-    onCopy: () -> Unit,
-    onPush: () -> Unit,
-    onTransferFile: () -> Unit,
-    onTransferMedia: () -> Unit,
-    onTransferFolder: () -> Unit,
-    onCancelTransfer: (TransferId) -> Unit,
-    onQuickText: () -> Unit,
-    onPing: () -> Unit,
-    onSyncClipboard: () -> Unit,
-    onOpenClipboardSync: () -> Unit,
-    onEdit: () -> Unit,
-    onDelete: () -> Unit,
-    islandStatus: IslandFileStatus? = null,
-    onIslandSelect: (String?) -> Unit = {},
-) {
-    var showContextMenu by remember { mutableStateOf(false) }
-    val haptic = LocalHapticFeedback.current
-    // Keep lightweight clipboard actions responsive while a background file transfer runs;
-    // only gate overlapping file/folder transfers to respect per-device transfer exclusivity.
-    val clipboardActionsEnabled = !isBusy
-    val transferActionsEnabled = !isBusy && activeTransfer == null
+internal class DeviceViewport(val scroll: IntArray) {
+    var width by mutableIntStateOf(0)
+    var free by mutableIntStateOf(-1)
+}
 
-    // Delay the indeterminate busy bar so fast 20-50ms LAN Copy/Push actions never flash or
-    // jitter, and overlay it on the header bottom edge so action rows never shift vertically.
-    var showDelayedBusyBar by remember { mutableStateOf(false) }
-    LaunchedEffect(showBusyIndicator, activeTransfer != null) {
-        if (showBusyIndicator && activeTransfer == null) {
-            delay(BUSY_INDICATOR_DELAY_MS)
-            showDelayedBusyBar = true
-        } else {
-            showDelayedBusyBar = false
+/** No device, credential or transfer identifier crosses the native boundary.
+ * Byte progress updates do not change this plan. */
+internal class TransferSlots(peers: List<String>, recipients: List<String>) {
+    private val rows: List<IntArray>
+    init {
+        val positions = peers.withIndex().associate { it.value to it.index }
+        val plan = RustUi.page(73, intArrayOf(peers.size) + recipients.map { positions[it] ?: -1 })
+        var at = 0
+        rows = List(peers.size) { IntArray(plan[at++]) { plan[at++] } }
+        check(at == plan.size)
+    }
+    operator fun get(index: Int) = rows[index]
+}
+
+/** Reordering and expanding preserve a card. Replacing the destination or
+ * re-adding a removed peer invalidates pending presses and accessibility focus. */
+internal class PeerOwners {
+    private class Owner(val profile: DeviceProfile, val token: Long)
+    private var entries = emptyMap<String, Owner>()
+    private var next = 1L
+    fun update(peers: List<DeviceProfile>) {
+        entries = peers.associate { peer ->
+            val old = entries[peer.id]
+            peer.id to (old?.takeIf { it.profile === peer || it.profile.copy(unfolded = peer.unfolded) == peer }
+                ?: Owner(peer, next++))
         }
     }
-    var lastRenderedTransfer by remember { mutableStateOf<ActiveTransferState?>(null) }
-    if (activeTransfer != null) {
-        lastRenderedTransfer = activeTransfer
+    fun token(id: String) = entries.getValue(id).token
+    fun current(id: String, token: Long) = entries[id]?.token == token
+}
+
+internal class DeviceList(
+    private val feed: NativeFeed,
+    private val theme: PanelStyle,
+    private val viewport: DeviceViewport,
+) : PullList(feed.context) {
+    private val res = feed.res
+    private val owners = PeerOwners()
+    private var devices = emptyList<DeviceProfile>()
+    private lateinit var tree: HomeTree
+    private lateinit var slots: TransferSlots
+    private var transfers = emptyList<ActiveTransferState>()
+    private lateinit var click: (DeviceProfile, DeviceButton, Boolean) -> Unit
+    private lateinit var cancel: (TransferId) -> Unit
+    private val rows = object : BaseAdapter() {
+        override fun getCount() = devices.size
+        override fun getItem(position: Int) = devices[position]
+        override fun hasStableIds() = true
+        override fun getItemId(position: Int) = owners.token(devices[position].id)
+        override fun getView(position: Int, reusable: View?, parent: ViewGroup): View =
+            (reusable as? Card ?: Card()).apply { show(position, getItemId(position)) }
     }
 
-    // Use ElevatedCard (surfaceContainerLow + subtle elevation) matching Flutter M3 Card tone,
-    // instead of filled Card's heavy surfaceContainerHighest gray fill.
-    ElevatedCard(
-        modifier = Modifier.fillMaxWidth(),
-        elevation = CardDefaults.elevatedCardElevation(defaultElevation = 2.dp),
+    init {
+        layoutDirection = res.configuration.layoutDirection
+        adapter = rows
+        setOnScrollListener(object : AbsListView.OnScrollListener {
+            override fun onScrollStateChanged(view: AbsListView, scrollState: Int) = Unit
+            override fun onScroll(view: AbsListView, first: Int, count: Int, total: Int) {
+                if (!active || count == 0) return
+                viewport.scroll[0] = first
+                viewport.scroll[1] = getChildAt(0).top - paddingTop
+                viewport.width = width
+                viewport.free = if (first + count == total) height - paddingBottom - getChildAt(count - 1).bottom else -1
+            }
+        })
+    }
+
+    fun bind(
+        peers: List<DeviceProfile>, layout: HomeTree, requests: List<ActiveTransferState>, order: TransferSlots,
+        bottom: Int, visible: Boolean, gesture: ClipboardPullGesture?,
+        onCancel: (TransferId) -> Unit, onClick: (DeviceProfile, DeviceButton, Boolean) -> Unit,
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Box(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .combinedClickable(
-                            onClick = { onToggleExpanded(!device.unfolded) },
-                            onLongClickLabel = stringResource(R.string.home_more_options),
-                            onLongClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                showContextMenu = true
-                            },
-                        )
-                        .padding(start = 16.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    DeviceIdentity(device)
-                    IconButton(
-                        onClick = onQuickText,
-                        enabled = clipboardActionsEnabled,
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_edit_note),
-                            contentDescription = stringResource(R.string.device_action_quick_text),
-                            tint = if (clipboardActionsEnabled) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
-                            },
-                        )
-                    }
-                    val expandArrowRotation by animateFloatAsState(
-                        targetValue = if (device.unfolded) 180f else 0f,
-                        animationSpec = tween(durationMillis = EXPAND_CHEVRON_ANIM_MS, easing = FastOutSlowInEasing),
-                        label = "deviceCardExpandArrow",
-                    )
-                    IconButton(onClick = { onToggleExpanded(!device.unfolded) }) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_expand_more),
-                            contentDescription = stringResource(
-                                if (device.unfolded) R.string.device_action_collapse else R.string.device_action_expand,
-                            ),
-                            modifier = Modifier.graphicsLayer { rotationZ = expandArrowRotation },
-                        )
-                    }
-                }
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = showDelayedBusyBar && activeTransfer == null,
-                    enter = fadeIn(animationSpec = tween(durationMillis = BUSY_BAR_FADE_MS)),
-                    exit = fadeOut(animationSpec = tween(durationMillis = BUSY_BAR_FADE_MS)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .align(Alignment.BottomCenter),
-                ) {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                }
-            }
+        val first = !::tree.isInitialized
+        val changed = first || tree !== layout || devices !== peers || slots !== order || transfers != requests || active != visible
+        bindPull(gesture, visible)
+        cancel = onCancel
+        click = onClick
+        setPadding(paddingLeft, feed.px(layout.top.value.toInt()), paddingRight, bottom)
+        if (!changed) return
+        if (devices !== peers) owners.update(peers)
+        tree = layout
+        slots = order
+        transfers = requests
+        devices = peers
+        dividerHeight = feed.px(layout.gap.value.toInt())
+        rows.notifyDataSetChanged()
+        if (first) setSelectionFromTop(viewport.scroll[0].coerceIn(0, peers.lastIndex), viewport.scroll[1])
+    }
 
-            if (islandStatus != null && device.canReceiveIslandFiles()) {
-                val selected = islandStatus.id == device.id
-                val connected = selected && islandStatus.connected
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            when {
-                                connected -> "灵动岛已连接"
-                                selected && islandStatus.retrying -> "等待电脑互联 · 正在重试"
-                                selected -> "正在连接灵动岛"
-                                islandStatus.background -> "其他电脑正在后台互联"
-                                else -> "接收灵动岛文件"
-                            },
-                            color = if (connected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                            style = MaterialTheme.typography.labelLarge,
-                        )
-                        Text(
-                            when {
-                                islandStatus.background -> "后台互联可在连续剪贴板同步页管理"
-                                selected && islandStatus.retrying -> "请确认电脑已开启互联，端口 6780 可用"
-                                selected -> "仅在应用前台接收文件，不同步剪贴板"
-                                else -> "点连接以选择这台电脑"
-                            },
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                    if (!islandStatus.background) {
-                        if (selected && islandStatus.retrying) {
-                            TextButton(onClick = { onIslandSelect(device.id) }) { Text("重试") }
-                        }
-                        TextButton(onClick = { onIslandSelect(if (selected) null else device.id) }) {
-                            Text(if (selected) "暂停" else "连接")
-                        }
-                    }
-                }
-            }
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        if (::tree.isInitialized) {
+            val width = MeasureSpec.getSize(widthMeasureSpec)
+            val inset = maxOf(feed.px(tree.side.value.toInt()), (width - feed.px(tree.maxWidth.value.toInt())) / 2)
+            setPadding(inset, paddingTop, inset, paddingBottom)
+        }
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    }
 
-            for (request in backgroundRequests) {
-                key(request.transferId) {
-                    TransferProgressStrip(request) { onCancelTransfer(request.transferId) }
-                }
+    private inner class Card : LinearLayout(context) {
+        private val main = PanelView(context)
+        private var tasks = emptyList<TransferId>()
+        init {
+            orientation = VERTICAL
+            addView(main, LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+        }
+        fun show(position: Int, token: Long) {
+            val device = devices[position]
+            fun live() = active && isShown && owners.current(device.id, token)
+            main.owner(token)
+            main.deviceCard(res, theme, device, tree.rows[position], active) { role, held ->
+                if (live()) click(device, role, held)
             }
-            AnimatedVisibility(
-                visible = activeTransfer != null,
-                enter = expandVertically(
-                    animationSpec = tween(durationMillis = TRANSFER_STRIP_ENTER_MS, easing = FastOutSlowInEasing),
-                ) + fadeIn(animationSpec = tween(durationMillis = TRANSFER_STRIP_ENTER_MS)),
-                exit = shrinkVertically(
-                    animationSpec = tween(durationMillis = TRANSFER_STRIP_EXIT_MS, easing = FastOutSlowInEasing),
-                ) + fadeOut(animationSpec = tween(durationMillis = TRANSFER_STRIP_EXIT_MS)),
-            ) {
-                val transfer = activeTransfer ?: lastRenderedTransfer
-                if (transfer != null) {
-                    TransferProgressStrip(
-                        transfer = transfer,
-                        onCancel = { onCancelTransfer(transfer.transferId) },
-                    )
-                }
+            val queue = slots[position]
+            val ids = queue.map { transfers[it].transferId }
+            if (ids != tasks) {
+                removeViews(1, childCount - 1)
+                tasks = ids
+                for (id in ids) addView(PanelView(context), LayoutParams(LayoutParams.MATCH_PARENT,
+                    LayoutParams.WRAP_CONTENT).apply { topMargin = feed.px(tree.transferGap.value.toInt()) })
             }
-
-            AnimatedVisibility(
-                visible = device.unfolded,
-                enter = expandVertically(
-                    animationSpec = tween(durationMillis = EXPAND_CHEVRON_ANIM_MS, easing = FastOutSlowInEasing),
-                ) + fadeIn(animationSpec = tween(durationMillis = EXPAND_CHEVRON_ANIM_MS)),
-                exit = shrinkVertically(
-                    animationSpec = tween(durationMillis = EXPAND_CHEVRON_ANIM_MS, easing = FastOutSlowInEasing),
-                ) + fadeOut(animationSpec = tween(durationMillis = EXPAND_CHEVRON_ANIM_MS)),
-            ) {
-                val copyLabel = stringResource(R.string.device_action_copy)
-                val pushLabel = stringResource(R.string.device_action_push)
-                val transferFileLabel = stringResource(R.string.device_action_transfer_file)
-                val actionLabelStyle = MaterialTheme.typography.bodyLarge
-                val textMeasurer = rememberTextMeasurer()
-                val density = LocalDensity.current
-                val alignedLabelWidth = remember(copyLabel, pushLabel, transferFileLabel, actionLabelStyle, density) {
-                    val maxWidthPx = listOf(copyLabel, pushLabel, transferFileLabel).maxOf { text ->
-                        textMeasurer.measure(text = text, style = actionLabelStyle, maxLines = 1).size.width
-                    }
-                    with(density) { maxWidthPx.toDp() }
-                }
-
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                    if (device.actionCopy) {
-                        DeviceActionRow(
-                            iconRes = R.drawable.ic_content_copy,
-                            label = copyLabel,
-                            labelWidth = alignedLabelWidth,
-                            enabled = clipboardActionsEnabled,
-                            onClick = onCopy,
-                        )
-                    }
-                    if (device.actionPasteText) {
-                        DeviceActionRow(
-                            iconRes = R.drawable.ic_content_paste,
-                            label = pushLabel,
-                            labelWidth = alignedLabelWidth,
-                            enabled = clipboardActionsEnabled,
-                            onClick = onPush,
-                        )
-                    }
-                    if (device.actionPasteFile) {
-                        DeviceActionRow(
-                            iconRes = R.drawable.ic_file_present,
-                            label = transferFileLabel,
-                            labelWidth = alignedLabelWidth,
-                            enabled = transferActionsEnabled,
-                            onClick = onTransferFile,
-                            onLongClickLabel = stringResource(R.string.device_menu_send_folder),
-                            onLongClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                onTransferFolder()
-                            },
-                        )
-                    }
+            queue.forEachIndexed { index, at ->
+                val item = transfers[at]
+                (getChildAt(index + 1) as PanelView).transferProgress(res, theme, item) {
+                    if (live() && tasks.getOrNull(index) == item.transferId &&
+                        transfers.any { it.transferId == item.transferId && it.deviceId == device.id }) cancel(item.transferId)
                 }
             }
         }
     }
-
-    if (showContextMenu) {
-        DeviceActionsDialog(
-            device = device,
-            clipboardActionsEnabled = clipboardActionsEnabled,
-            transferActionsEnabled = transferActionsEnabled,
-            onTransferFolder = onTransferFolder,
-            onTransferMedia = onTransferMedia,
-            onPing = onPing,
-            onSyncClipboard = onSyncClipboard,
-            onOpenClipboardSync = onOpenClipboardSync,
-            onEdit = onEdit,
-            onDelete = onDelete,
-            onDismiss = { showContextMenu = false },
-        )
-    }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun DeviceActionRow(
-    @DrawableRes iconRes: Int,
-    label: String,
-    labelWidth: Dp,
-    enabled: Boolean,
-    onClick: () -> Unit,
-    onLongClickLabel: String? = null,
-    onLongClick: (() -> Unit)? = null,
+private fun PanelView.deviceCard(
+    res: android.content.res.Resources, theme: PanelStyle, device: DeviceProfile, tree: DeviceTree,
+    active: Boolean, click: (DeviceButton, Boolean) -> Unit,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = ACTION_ROW_MIN_HEIGHT_DP)
-            .combinedClickable(
-                enabled = enabled,
-                onClick = onClick,
-                onLongClickLabel = onLongClickLabel,
-                onLongClick = onLongClick,
-            )
-            .padding(horizontal = 20.dp, vertical = 12.dp),
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(
-            painter = painterResource(iconRes),
-            contentDescription = null,
-            modifier = Modifier.size(20.dp),
-            tint = if (enabled) {
-                MaterialTheme.colorScheme.onSurface
-            } else {
-                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
-            },
-        )
-        Spacer(modifier = Modifier.width(12.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyLarge,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            color = if (enabled) {
-                MaterialTheme.colorScheme.onSurface
-            } else {
-                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
-            },
-            modifier = Modifier.width(labelWidth),
-        )
+    val state = when (tree.state) {
+        1 -> "灵动岛已连接"
+        2 -> "等待电脑互联 · 正在重试"
+        3 -> "正在连接灵动岛"
+        4 -> "其他电脑正在后台互联"
+        5 -> "接收灵动岛文件"
+        else -> ""
     }
+    val note = when (tree.hint) {
+        1, 3 -> "仅在应用前台接收文件，不同步剪贴板"
+        2 -> "请确认电脑已开启互联，端口 6780 可用"
+        4 -> "后台互联可在连续剪贴板同步页管理"
+        5 -> "点连接以选择这台电脑"
+        else -> ""
+    }
+    val more = res.getString(R.string.home_more_options)
+    val folder = res.getString(R.string.device_menu_send_folder)
+    val buttons = tree.buttons.map { (button, enabled) ->
+        val (role, label) = when (button) {
+            DeviceButton.Header -> "open" to ""
+            DeviceButton.Compose -> "text" to res.getString(R.string.device_action_quick_text)
+            DeviceButton.More -> "more" to more
+            DeviceButton.Retry -> "retry" to "重试"
+            DeviceButton.Connect -> "connect" to if (tree.selected) "暂停" else "连接"
+            DeviceButton.Copy -> "copy" to res.getString(R.string.device_action_copy)
+            DeviceButton.Push -> "push" to res.getString(R.string.device_action_push)
+            DeviceButton.Files -> "files" to res.getString(R.string.device_action_transfer_file)
+        }
+        val longLabel = when (button) {
+            DeviceButton.Header -> more
+            DeviceButton.Files -> folder
+            else -> null
+        }
+        UiAction(role, label, active && enabled, longLabel?.let { { click(button, true) } }) {
+            click(button, false)
+        }.apply { holdLabel = longLabel }
+    }
+    render(theme, "device", device.name, deviceAddressLabel(res, device), status = state, hint = note,
+        connected = tree.connected, open = device.unfolded, busyDelay = tree.busyDelay,
+        relay = device.isRelayOnly, actions = buttons)
 }
-
-private const val EXPAND_CHEVRON_ANIM_MS: Int = 200
-private const val BUSY_INDICATOR_DELAY_MS: Long = 140L
-private const val BUSY_BAR_FADE_MS: Int = 120
-private const val TRANSFER_STRIP_ENTER_MS: Int = 180
-private const val TRANSFER_STRIP_EXIT_MS: Int = 150
-private val ACTION_ROW_MIN_HEIGHT_DP = 52.dp

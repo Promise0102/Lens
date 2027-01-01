@@ -1,4 +1,5 @@
 #include "core/ui/music_preferences_protocol.h"
+#include "core/ui/page_wire.h"
 
 #include <stdexcept>
 #include <utility>
@@ -6,37 +7,48 @@
 namespace lume::ui {
 using Json = nlohmann::json;
 
-std::optional<MusicPreferencesCommand> DecodeMusicPreferencesCommand(const Json& json, std::string* error) {
-    if (error) *error = "invalid";
-    try {
-        if (!json.is_object() || !json.at("version").is_number_integer() || json.at("version") != 1 ||
-            json.at("scope") != "music-preferences" || !json.at("action").is_string()) return {};
-        MusicPreferencesCommand command;
-        const auto& action = json.at("action").get_ref<const std::string&>();
-        if (action == "snapshot") {
-            if (!music::detail::MusicPreferencesKeys(json, {"version", "scope", "action"})) return {};
-        } else {
-            if (action == "apply") {
-                if (!music::detail::MusicPreferencesKeys(json, {"version", "scope", "action", "request", "revision", "preferences"})) return {};
-                command.action = MusicPreferencesAction::Apply;
-                music::MusicPreferences next;
-                if (!music::DecodeMusicPreferences(json.at("preferences"), next)) return {};
-                command.preferences = std::move(next);
-            } else if (action == "reset") {
-                if (!music::detail::MusicPreferencesKeys(json, {"version", "scope", "action", "request", "revision"})) return {};
-                command.action = MusicPreferencesAction::Reset;
-            } else return {};
-            if (!music::detail::MusicPreferencesInteger(json.at("request"), command.request, true) ||
-                !music::detail::MusicPreferencesInteger(json.at("revision"), command.revision)) return {};
-        }
-        if (error) error->clear();
-        return command;
-    } catch (...) { return {}; }
+namespace {
+struct Preferences {
+    MusicPreferencesAction action;
+    std::uint64_t request, revision;
+    wire::Text<16> mode, effect, subtitle;
+    wire::Text<128> family;
+    wire::Text<8> intensity;
+    wire::Text<7> colors[5];
+};
+static_assert(music::kMusicPreferencesMaxBytes == 4096 && music::kMusicPreferencesMaxFontBytes == 128);
+extern "C" bool lens_page_preferences(wire::Input, Preferences*) noexcept;
 }
 
 std::optional<MusicPreferencesCommand> ParseMusicPreferencesPageJson(std::wstring_view input) noexcept {
-    try { return DecodeMusicPreferencesCommand(music::detail::ParseMusicPreferencesJson(input)); }
-    catch (...) { return {}; }
+    Preferences result;
+    if (!lens_page_preferences(input, &result)) return {};
+    try {
+        MusicPreferencesCommand command{result.action, result.request, result.revision, {}};
+        if (command.action == MusicPreferencesAction::Apply) {
+            auto& next = command.preferences.emplace();
+            next.mode = result.mode.str();
+            next.effectMode = result.effect.str();
+            next.subtitleContentMode = result.subtitle.str();
+            next.fontFamily = result.family.str();
+            next.animationIntensity = result.intensity.str();
+            next.lyricsFontColor = result.colors[0].str();
+            next.lyricsKaraokeFillColor = result.colors[1].str();
+            next.sonnetLyricsFontColor = result.colors[2].str();
+            next.sonnetKaraokeFillColor = result.colors[3].str();
+            next.sonnetGlowColor = result.colors[4].str();
+        }
+        return command;
+    } catch (...) { return {}; }
+}
+std::optional<MusicPreferencesCommand> DecodeMusicPreferencesCommand(const Json& json, std::string* error) {
+    if (error) *error = "invalid";
+    try {
+        const auto text = json.dump(-1, ' ', true);
+        const auto result = ParseMusicPreferencesPageJson(std::wstring(text.begin(), text.end()));
+        if (result && error) error->clear();
+        return result;
+    } catch (...) { return {}; }
 }
 
 Json EncodeMusicPreferencesMessage(const MusicPreferencesMessage& message) {

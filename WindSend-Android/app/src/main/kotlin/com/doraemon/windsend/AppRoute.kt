@@ -2,6 +2,7 @@ package com.doraemon.windsend
 
 import com.doraemon.windsend.sync.SyncDestination
 import com.doraemon.windsend.sync.SyncPlacement
+import com.doraemon.windsend.ui.rust.RustUi
 
 /** A task has one working page. History and diagnostics can each cover it once. */
 internal sealed interface AppRoute {
@@ -31,88 +32,78 @@ internal sealed interface AppRoute {
             SyncDestination(it.deviceId, if (this is ClipboardSync) SyncPlacement.CURRENT else SyncPlacement.COVERED)
         }
 
-    // Bring the requested screen to the front, preserving the other screen as a return
-    // destination. A pending lookup belongs only to the visible screen, never its parent.
-    fun openHistory(opId: String? = null): TransferHistory {
-        val parent = when (this) {
-            is Page -> this
-            is TransferHistory -> returnRoute
-            is Diagnostics -> Diagnostics(page)
-        }
-        return TransferHistory(parent, opId)
-    }
+    fun openHistory(opId: String? = null) = change(HISTORY, opId) as TransferHistory
+    fun openDiagnostics(query: String? = "") = change(DIAGNOSTICS, query) as Diagnostics
+    fun parent(): AppRoute = change(BACK, null)
+    fun depth(): Int = RustUi.navigate(STACK or stack(), DEPTH)
 
-    fun openDiagnostics(query: String? = ""): Diagnostics {
-        val parent = when (this) {
-            is Page -> this
-            is Diagnostics -> returnRoute
-            is TransferHistory -> TransferHistory(page)
-        }
-        return Diagnostics(parent, query)
-    }
-
-    fun parent(): AppRoute = when (this) {
-        is Backup -> returnPage
-        is CertificateDetail -> DeviceSettings(deviceId)
-        is Page -> Home
-        is TransferHistory -> returnRoute
-        is Diagnostics -> returnRoute
-    }
-
-    fun depth(): Int = when (this) {
+    // Only screen tags cross JNI. Device IDs and pending requests remain with
+    // the Android saved-state owner, including empty requests and embedded ':'.
+    fun stack(): Int = when (this) {
         Home -> 0
-        is Backup -> returnPage.depth() + 1
-        is CertificateDetail -> 2
-        is Page -> 1
-        is TransferHistory -> returnRoute.depth() + 1
-        is Diagnostics -> returnRoute.depth() + 1
+        Settings -> 1
+        is Backup -> if (returnPage == Home) 2 else 3
+        DeviceSort -> 4
+        is DeviceSettings -> 5
+        is CertificateDetail -> 6
+        is TextComposer -> 7
+        is ClipboardSync -> 8
+        is TransferHistory -> (returnRoute.stack() shl 4) or 9
+        is Diagnostics -> (returnRoute.stack() shl 4) or 10
     }
 
-    fun stateKey(): String = when (this) {
-        Home -> "home"
-        Settings -> "settings"
-        is Backup -> if (returnPage == Home) "backup:home" else "backup"
-        DeviceSort -> "device_sort"
-        is TransferHistory -> "transfer_history"
-        is DeviceSettings -> "device_settings:$deviceId"
-        is CertificateDetail -> "cert_detail:$deviceId"
-        is TextComposer -> "text_composer:$deviceId"
-        is ClipboardSync -> "clipboard_sync:$deviceId"
-        is Diagnostics -> "diagnostics"
+    private fun change(action: Int, request: String?): AppRoute =
+        bind(RustUi.navigate(STACK or stack(), action), device(page), request)
+
+    private fun device(route: AppRoute = this) = when (route) {
+        is DeviceSettings -> route.deviceId
+        is CertificateDetail -> route.deviceId
+        is TextComposer -> route.deviceId
+        is ClipboardSync -> route.deviceId
+        else -> null
     }
 
-    // Only save an unconsumed request. Once displayed, the screen owns its query/selection.
+    fun stateKey() = KEYS[stack() and 15] + (device()?.let { ":$it" } ?: "")
+
     fun save(): List<String> = when (this) {
         is Page -> listOf(stateKey())
         is TransferHistory -> returnRoute.save() + savedScreen(incomingOpId)
         is Diagnostics -> returnRoute.save() + savedScreen(pendingQuery)
     }
 
-    private fun savedScreen(request: String?): String =
-        if (request == null) stateKey() else "${stateKey()}:$request"
+    private fun savedScreen(request: String?) = stateKey() + (request?.let { ":$it" } ?: "")
 
     companion object {
+        private val KEYS = listOf("home", "settings", "backup:home", "backup", "device_sort",
+            "device_settings", "cert_detail", "text_composer", "clipboard_sync", "transfer_history", "diagnostics")
+
         fun restore(saved: List<String>): AppRoute {
-            val key = saved.firstOrNull() ?: return Home
-            val id = key.substringAfter(':', "")
-            val page = when (key.substringBefore(':')) {
-                "settings" -> Settings
-                "backup" -> if (id == "home") Backup(Home) else Backup(Settings)
-                "device_sort" -> DeviceSort
-                "device_settings" -> DeviceSettings(id)
-                "cert_detail" -> CertificateDetail(id)
-                "text_composer" -> TextComposer(id)
-                "clipboard_sync" -> ClipboardSync(id)
-                else -> Home
-            }
-            return saved.drop(1).fold<String, AppRoute>(page) { route, screen ->
-                val request = if (':' in screen) screen.substringAfter(':') else null
-                when (screen.substringBefore(':')) {
-                    "transfer_history" -> route.openHistory(request)
-                    "diagnostics" -> route.openDiagnostics(request)
-                    else -> route
-                }
-            }
+            val path = RustUi.page(54, IntArray(saved.size) { index ->
+                val key = saved[index]
+                KEYS.indexOf(if (key == "backup:home") key else key.substringBefore(':'))
+            })
+            val request = saved.getOrNull(path[1])?.takeIf { ':' in it }?.substringAfter(':')
+            return bind(path[0], saved.firstOrNull()?.substringAfter(':', ""), request)
+        }
+
+        private fun bind(path: Int, device: String?, request: String?): AppRoute = when (path and 15) {
+            1 -> Settings
+            2 -> Backup(Home)
+            3 -> Backup(Settings)
+            4 -> DeviceSort
+            5 -> DeviceSettings(device.orEmpty())
+            6 -> CertificateDetail(device.orEmpty())
+            7 -> TextComposer(device.orEmpty())
+            8 -> ClipboardSync(device.orEmpty())
+            9 -> TransferHistory(bind(path ushr 4, device, null), request)
+            10 -> Diagnostics(bind(path ushr 4, device, null), request)
+            else -> Home
         }
     }
 }
+
+private const val BACK = 0
+private const val HISTORY = 3
+private const val DIAGNOSTICS = 4
+private const val DEPTH = 7
+private const val STACK = 0x1000

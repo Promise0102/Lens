@@ -1,7 +1,7 @@
 #define LENS_SYNTHETIC_PLAYER_ICON
 #include "platform/windows/dynamic_island/player_app_icon.h"
 #include "platform/windows/dynamic_island/album_palette.h"
-#include "platform/windows/widget_ui/text_fit.h"
+#include "platform/windows/dynamic_island/island_media_paint.h"
 #include "core/dynamic_island/island_model.h"
 #include <objbase.h>
 #include <gdiplus.h>
@@ -68,14 +68,25 @@ struct Renderer{
     player_icon::Cache playerIcon;
     player_icon::Bitmap cover;
     struct View { dynamic_island::Media media; } view;
-#include "draw.inl"
     void Draw(const std::filesystem::path& file){
         Expect(canvas->Begin(264,36,192),"begin simulation");
         canvas->Rounded({0,0,264,36},18,0x000000);
-        PlayerBadge({8,6,24,24},1);
-        CompactTitle({40,7,184,22},1);
-        constexpr float levels[]{5,12,8,16,6};
-        for(unsigned i=0;i<5;++i)canvas->Rounded({232+i*4.3f,(36-levels[i])/2,2.5f,levels[i]},1.2f,0xc5a5fb);
+        island_paint::Media m{};
+        m.title=island_paint::View(view.media.title);
+        m.artist=island_paint::View(view.media.artist);
+        m.icon=island_paint::Image(playerIcon.Image());
+        m.cover=island_paint::Image(cover);
+        m.available=m.playing=true;
+        m.track=1.f;
+        m.accent=AlbumAccent(cover);
+        m.spectrum={.3f,.7f,.55f,.8f,.4f,.3f,.55f};
+        island_paint::Compact style{};
+        style.w=264; style.h=36; style.media=style.alpha=1; style.mediaLane=true;
+        const auto paint=island_paint::Paint(*canvas);
+        const auto lane=island_paint::lens_island_compact(paint,&m,style);
+        Expect(lane.alpha>0&&lane.single&&lane.area.width>0,"production badge and single line");
+        const island_paint::Lyrics lyrics{};
+        island_paint::lens_island_lane(paint,&m,&lyrics,lane,1);
         WidgetBitmap pixels;Expect(canvas->Finish(pixels),"native render");
         const CLSID png{0x557cf406,0x1a04,0x11d3,{0x9a,0x73,0x00,0x00,0xf8,0x1e,0xf3,0x2e}};
         Gdiplus::Bitmap image(pixels.width,pixels.height,static_cast<INT>(pixels.width*4),PixelFormat32bppPARGB,

@@ -5,6 +5,7 @@
 namespace lume::platform::windows {
 enum class TodayTodoAction { None, Toggle };
 // A day-filtered value view. It owns no repository, preference file or window.
+struct TodayLayout{float width=320,height=152,offset=0;int hover=-1;};
 class TodayTodoView final {
 public:
     void Update(todo::RepositorySnapshot,const todo::ILocalTimePort&,todo::Millis);
@@ -12,9 +13,9 @@ public:
     int Hit(float x,float y) const; // -1 background, otherwise the row under the pointer
     TodayTodoAction ActionAt(float x,float y) const;
     bool Scroll(float delta,bool absolute=false);
-    float ScrollOffset()const{return scroll_;}
+    float ScrollOffset()const{return layout_.offset;}
     float MaximumScroll()const;
-    float VisibleHeight()const{return std::max(0.f,height_-68);}
+    float VisibleHeight()const;
     std::optional<todo::TaskView> TaskAt(int hit) const;
     const todo::Scope& Scope() const {return todos_.Snapshot().scope;}
     bool Writable() const {return todos_.Snapshot().writable;}
@@ -23,10 +24,10 @@ public:
     std::size_t Completed() const;
     void SetError(std::wstring error){error_=std::move(error);}
     // Row under the pointer, highlighted like the dynamic island; true when it changed.
-    bool SetHover(int row){if(row==hover_)return false;hover_=row;return true;}
+    bool SetHover(int row){if(row==layout_.hover)return false;layout_.hover=row;return true;}
 private:
     CalendarTodoView todos_;calendar::Date date_{};
-    std::vector<std::size_t> rows_;float scroll_=0;
-    float width_=320,height_=152;std::wstring error_;int hover_=-1;
+    std::vector<std::size_t> rows_;
+    TodayLayout layout_;std::wstring error_;
 };
 }

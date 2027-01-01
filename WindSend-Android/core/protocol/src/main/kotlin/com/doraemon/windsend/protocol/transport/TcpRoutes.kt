@@ -5,7 +5,7 @@ import com.doraemon.windsend.protocol.transfer.ConnectionMode
 import kotlinx.coroutines.withTimeoutOrNull
 import java.net.InetAddress
 import java.net.Socket
-import java.util.concurrent.TimeUnit
+import com.doraemon.windsend.protocol.RustProtocol
 
 interface SocketRoute {
     val name: String
@@ -38,37 +38,18 @@ class RouteHint internal constructor(internal val key: RouteKey, internal val pa
 
 internal enum class RouteSource { DISCOVERY_HINT, VERIFIED_CACHE, BYPASS_POLICY }
 
-internal data class RoutePlan(val key: RouteKey, private val hinted: Path?, private val verifiedPath: Path?) {
-    // A discovery hint takes precedence but only a matching cached verification earns a longer lead.
-    val first = hinted ?: verifiedPath ?: Path.PHYSICAL
-    val verified get() = first == verifiedPath
-    val firstSource get() = when {
-        hinted != null -> RouteSource.DISCOVERY_HINT
-        verifiedPath != null -> RouteSource.VERIFIED_CACHE
-        else -> RouteSource.BYPASS_POLICY
-    }
-
+internal data class RoutePlan(
+    val key: RouteKey,
+    val first: Path,
+    val verified: Boolean,
+    val firstSource: RouteSource,
+    val fallback: Path,
+) {
     val systemFirst get() = first == Path.SYSTEM
-    val fallback get() = if (systemFirst) Path.PHYSICAL else Path.SYSTEM
     fun route(path: Path) = if (path == Path.SYSTEM) null else requireNotNull(key.identity.physical)
 
-    // Android bypasses direct traffic only for local IPv4 literals. A verified relay may
-    // need network-specific DNS, and a faster TCP listener can still fail its handshake.
-    // Reserve at least a quarter of short budgets for a backup under the same deadline.
-    fun fallbackDelayMs(remainingMs: Int): Long {
-        if (!verified) return minOf(INITIAL_LEAD_MS, remainingMs / 2L)
-        val limit = when (key.mode) {
-            ConnectionMode.DIRECT -> VERIFIED_LAN_LEAD_MS
-            ConnectionMode.RELAY -> VERIFIED_RELAY_LEAD_MS
-        }
-        return minOf(limit, remainingMs * 3L / 4)
-    }
-
-    private companion object {
-        const val INITIAL_LEAD_MS = 250L
-        const val VERIFIED_LAN_LEAD_MS = 500L
-        const val VERIFIED_RELAY_LEAD_MS = 1_000L
-    }
+    fun fallbackDelayMs(remainingMs: Int): Long =
+        RustProtocol.tcpLead(verified, key.mode == ConnectionMode.RELAY, remainingMs)
 }
 
 internal enum class RouteOutcome { VERIFIED, FAILED, INCONCLUSIVE }
@@ -77,22 +58,7 @@ class TcpRoutes(
     private val selector: SocketRouteSelector = SocketRouteSelector.System,
     private val nowNanos: () -> Long = System::nanoTime,
 ) {
-    private sealed interface Preference {
-        val path: Path
-        fun validAt(now: Long): Boolean
-
-        // Freshness slides with each verified physical dial so continuous traffic keeps its lead.
-        data class VerifiedPhysical(val lastVerifiedAt: Long) : Preference {
-            override val path get() = Path.PHYSICAL
-            override fun validAt(now: Long) = now - lastVerifiedAt < PHYSICAL_FRESHNESS_NANOS
-        }
-
-        // Fixed retry window so repeated system successes do not suppress a recovered physical path forever.
-        data class SystemFallback(val startedAt: Long) : Preference {
-            override val path get() = Path.SYSTEM
-            override fun validAt(now: Long) = now - startedAt < SYSTEM_FALLBACK_COOLDOWN_NANOS
-        }
-    }
+    private data class Preference(val path: Path, val since: Long)
 
     private val preferences = object : LinkedHashMap<RouteKey, Preference>() {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<RouteKey, Preference>) =
@@ -119,10 +85,17 @@ class TcpRoutes(
     ): RoutePlan? {
         if (identity.physical == null) return null
         val key = RouteKey(endpoint, mode, identity)
-        val cached = synchronized(preferences) {
-            preferences[key]?.takeIf { it.validAt(nowNanos()) }
+        val hinted = hint?.takeIf { it.key == key }?.path
+        val decision = synchronized(preferences) {
+            val cached = preferences[key]
+            RustProtocol.tcpPlan(
+                hinted?.ordinal ?: -1, cached?.path?.ordinal ?: -1, cached?.let { nowNanos() - it.since } ?: 0L,
+            )
         }
-        return RoutePlan(key, hint?.takeIf { it.key == key }?.path, cached?.path)
+        return RoutePlan(
+            key, Path.entries[decision[0]], decision[1] != 0,
+            RouteSource.entries[decision[2]], Path.entries[decision[3]],
+        )
     }
 
     internal fun current(plan: RoutePlan): Boolean =
@@ -132,23 +105,20 @@ class TcpRoutes(
         if (outcome == RouteOutcome.INCONCLUSIVE || !current(plan)) return
         synchronized(preferences) {
             val previous = preferences[plan.key]
-            if (outcome == RouteOutcome.FAILED) {
-                if (previous?.path == path) preferences.remove(plan.key)
-                return
-            }
-            val now = nowNanos()
-            when (path) {
-                Path.PHYSICAL -> preferences[plan.key] = Preference.VerifiedPhysical(lastVerifiedAt = now)
-                Path.SYSTEM -> if (previous !is Preference.SystemFallback || !previous.validAt(now)) {
-                    preferences[plan.key] = Preference.SystemFallback(startedAt = now)
-                }
+            val failed = outcome == RouteOutcome.FAILED
+            val now = if (failed) 0L else nowNanos()
+            when (RustProtocol.tcpRecord(
+                path.ordinal, failed, previous?.path?.ordinal ?: -1, now - (previous?.since ?: 0L),
+            )) {
+                -1 -> preferences.remove(plan.key)
+                1 -> preferences[plan.key] = Preference(path, now)
+                0 -> Unit
+                else -> error("Invalid route observation")
             }
         }
     }
 
     private companion object {
         const val MAX_RECENT_ROUTES = 128
-        val PHYSICAL_FRESHNESS_NANOS = TimeUnit.SECONDS.toNanos(30)
-        val SYSTEM_FALLBACK_COOLDOWN_NANOS = TimeUnit.SECONDS.toNanos(30)
     }
 }

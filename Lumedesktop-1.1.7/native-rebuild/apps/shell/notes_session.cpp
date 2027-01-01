@@ -1,598 +1,247 @@
 #include "apps/shell/notes_session.h"
-#include "core/widget/widget_preferences_store.h"
+#include "core/todo/file_port.h"
+#include "core/widget/widget_bridge.h"
 #include "platform/windows/local_settings_file_store.h"
 #include "platform/windows/notes/notes_page_window.h"
 #include "platform/windows/widget_ui/LumeWidgetMenu.h"
-#include "vendor/nlohmann/json.hpp"
-#include <algorithm>
-#include <set>
+#include "platform/windows/widget_ui/widget_paint.h"
 #include <map>
 #include <utility>
 
 namespace lume::shell {
 using namespace platform::windows;
 namespace {
-using Json = nlohmann::json;
-constexpr auto Limits = notes::DesktopLimits;
-// One save is sent in parts so each web message stays below the host's 8 KB limit.
-constexpr int MaxParts = 2000;
+using storage::Text;
+using storage::Slice;
+using Replies = std::vector<std::wstring>;
+using Output = bool (*)(void*, Text);
+using Preferences = widget::Preferences;
 
+struct Session;
+enum class Operation { Open, RequestClose, Close };
+struct Status { bool running, page; };
+struct Row {
+    Text id, title, body;
+    notes::Millis created, updated;
+};
+struct Position { Text id; Preferences window; };
+struct Host {
+    void* ctx;
+    storage::Files files;
+    notes::Millis (*now)(void*);
+    void (*cursor)(int*, int*);
+    void (*loadWidget)(void*, Preferences*);
+    bool (*saveWidget)(void*, const Preferences*);
+    Status (*status)(void*);
+    bool (*window)(void*, Text, Operation, const Preferences*, bool);
+    void (*post)(void*, Text, Text);
+    void (*notify)(void*, Text);
+    void (*mirror)(void*);
+    bool (*material)(void*, Text, bool, bool);
+};
+static_assert(sizeof(Row) == 64 && sizeof(Position) == 48 && sizeof(Status) == 2 && sizeof(Host) == 136);
+static_assert(LumeWidgetMenu::AcrylicCommand == 1461);
+using CopySnapshot = void (*)(notes::NotesState*, Slice<Row>, Text, Slice<Position>, bool);
+extern "C" {
+Session* lens_notes_session_new(Host, Text, widget::Limits, bool);
+void lens_notes_session_drop(Session*);
+bool lens_notes_restore(Session*, storage::Files*);
+void lens_notes_snapshot(Session*, notes::NotesState*, CopySnapshot);
+void lens_notes_state(Session*, void*, Output);
+bool lens_notes_open(Session*);
+bool lens_notes_dispatch(Session*, Text, widget_paint::Wide, void*, Output);
+void lens_notes_closed(Session*, Text);
+void lens_notes_bounds(Session*, Text, const Preferences*);
+void lens_notes_menu(Session*, Text, UINT, const Preferences*);
+bool lens_notes_material(Session*, Text, bool, bool);
+void lens_notes_shutdown(Session*);
+}
+std::wstring Wide(Text json) {
+    return json.size ? std::wstring(json.data, json.data + json.size) : std::wstring{};
+}
 notes::Millis SystemNow() {
     FILETIME file{};
     GetSystemTimeAsFileTime(&file);
     const auto ticks = (static_cast<std::uint64_t>(file.dwHighDateTime) << 32) | file.dwLowDateTime;
     return static_cast<notes::Millis>(ticks / 10000ULL - 11644473600000ULL);
 }
-std::wstring Ascii(const std::string &json) { return {json.begin(), json.end()}; }
-struct Message {
-    std::string action, id, title, part;
-    int index = 0, count = 0;
-    bool value = false;
-    std::optional<notes::Millis> baseUpdatedAt;
-};
-std::optional<Message> Parse(const std::wstring &input) {
-    if (input.empty() || input.size() > 8192 || input.find(L'\0') != std::wstring::npos)
-        return {};
-    try {
-        struct Invalid {};
-        const auto json = Json::parse(input.begin(), input.end(), [](int depth, Json::parse_event_t event, Json &) {
-            if (event == Json::parse_event_t::array_start ||
-                (event == Json::parse_event_t::object_start && depth != 0))
-                throw Invalid{};
-            return true;
-        });
-        if (!json.is_object() || json.value("version", 0) != 1 || json.value("scope", std::string{}) != "notes" ||
-            !json.contains("action") || !json["action"].is_string())
-            return {};
-        Message m;
-        m.action = json["action"].get<std::string>();
-        const auto exact = [&](std::initializer_list<const char *> keys) {
-            if (json.size() != keys.size() + 3)
-                return false;
-            for (const auto *key : keys)
-                if (!json.contains(key))
-                    return false;
-            return true;
-        };
-        const auto text = [&](const char *key, std::string &out) {
-            if (!json[key].is_string())
-                return false;
-            out = json[key].get<std::string>();
-            return true;
-        };
-        if (m.action == "snapshot" || m.action == "create" || m.action == "createDesktop" || m.action == "openWindow")
-            return exact({}) ? std::optional<Message>(m) : std::nullopt;
-        if (m.action == "open" || m.action == "delete")
-            return exact({"id"}) && text("id", m.id) && notes::ValidId(m.id) ? std::optional<Message>(m)
-                                                                                : std::nullopt;
-        if (m.action == "pin")
-            return exact({"id", "value"}) && text("id", m.id) && notes::ValidId(m.id) && json["value"].is_boolean() &&
-                           ((m.value = json["value"].get<bool>()), true)
-                       ? std::optional<Message>(m)
-                       : std::nullopt;
-        if (m.action == "setEnabled" || m.action == "setActive")
-            return exact({"value"}) && json["value"].is_boolean() && ((m.value = json["value"].get<bool>()), true)
-                       ? std::optional<Message>(m)
-                       : std::nullopt;
-        if (m.action == "save") {
-            const bool hasBase = json.contains("baseUpdatedAt");
-            if (!(hasBase ? exact({"id", "title", "part", "index", "count", "baseUpdatedAt"}) : exact({"id", "title", "part", "index", "count"})) || !text("id", m.id) || !notes::ValidId(m.id) ||
-                !text("title", m.title) || !text("part", m.part) || !json["index"].is_number_integer() ||
-                !json["count"].is_number_integer())
-                return {};
-            if (hasBase) {
-                if (!json["baseUpdatedAt"].is_number_integer()) return {};
-                m.baseUpdatedAt = json["baseUpdatedAt"].get<notes::Millis>();
-                if (*m.baseUpdatedAt < 0 || *m.baseUpdatedAt > 253402300799999LL) return {};
-            }
-            m.index = json["index"].get<int>();
-            m.count = json["count"].get<int>();
-            if (m.count < 1 || m.count > MaxParts || m.index < 0 || m.index >= m.count)
-                return {};
-            return m;
-        }
-    } catch (...) {
-    }
-    return {};
-}
 } // namespace
 
 struct NotesSession::Impl {
-    Impl(HINSTANCE instance, NotesSessionOptions value)
-        : instance(instance), options(std::move(value)),
-          files(options.files ? *options.files : localFiles), store(files, options.notesPath),
-          widgetStore(files, Limits), now(options.now ? options.now : std::function<notes::Millis()>(SystemNow)) {}
-    ~Impl() {
-        options.notify = {};
-        Shutdown();
-    }
-
-    void Notify() {
-        if (stopped || applying || !options.notify)
-            return;
-        const auto callback = options.notify;
-        try {
-            callback(State());
-        } catch (...) {
-        }
-    }
-    struct DesktopWindow {
-        NotesPageWindow window;
-        bool preserve = false;
-    };
-    std::map<std::string, std::unique_ptr<DesktopWindow>> desktops;
-    void Broadcast(const std::string &source = {}, const notes::Note *changed = nullptr) {
-        const auto snapshot = State();
-        const auto update = changed ? NoteMessage(*changed, "notes-update") : std::wstring{};
-        if (source != "manager") { page.Post(snapshot); if (changed) page.Post(update); }
-        for (auto &[id, entry] : desktops) if (source != id) {
-            entry->window.Post(snapshot);
-            if (changed && id == changed->id) entry->window.Post(update);
-        }
-        Notify();
-    }
-    void Dispatch(const std::wstring &input, const std::string &source, NotesPageWindow &target) {
-        if (const auto replies = HandleMessage(input, source)) {
-            for (const auto &reply : *replies) target.Post(reply);
-            const auto message = Parse(input);
-            const auto note = message && message->action == "save" && !replies->empty() &&
-                Json::parse(replies->back()).value("saved", false) ? notes::Find(state, message->id) : nullptr;
-            Broadcast(source, note);
-        }
-    }
-    void DesktopClosed(const std::string &id) {
-        auto found = desktops.find(id);
-        if (stopped || applying || found == desktops.end()) return;
-        if (found->second->preserve) { Broadcast(); return; }
-        // Keep the host entry alive until the next session teardown; its callback
-        // is currently executing. A later pin can safely reopen the same host.
-        auto candidate = state;
-        auto &items = candidate.desktopNotes;
-        items.erase(std::remove_if(items.begin(), items.end(), [&](const auto &item) { return item.id == id; }), items.end());
-        candidate.pinnedId = items.empty() ? std::string{} : items.back().id;
-        Commit(std::move(candidate));
-        if (state.desktopNotes.empty()) { auto next = prefs; next.enabled = false; Apply(next); }
-        Broadcast();
-    }
-    void DesktopPreferences(const std::string &id, widget::Preferences value) {
-        if (stopped || applying || !widget::Valid(value, Limits)) return;
-        auto candidate = state;
-        auto found = std::find_if(candidate.desktopNotes.begin(), candidate.desktopNotes.end(), [&](const auto &item) { return item.id == id; });
-        if (found == candidate.desktopNotes.end()) return;
-        found->preferences = value;
-        if (Commit(std::move(candidate))) Runtime(prefs);
-        Broadcast();
-    }
-    void DesktopMenu(const std::string &id, UINT command) {
-        auto found = desktops.find(id);
-        if (stopped || applying || found == desktops.end()) return;
-        if (command == 1) { found->second->window.RequestClose(); return; }
-        if (command == 11) { OpenWindow(); return; }
-        if (command == 3) {
-            HandleMessage(L"{\"version\":1,\"scope\":\"notes\",\"action\":\"createDesktop\"}", id);
-            Broadcast(); return;
-        }
-        const auto request = materialSelection;
-        const bool acrylic = command == LumeWidgetMenu::AcrylicCommand;
-        if (request && (command == 8 || command == 9 || acrylic)) {
-            request({NativeMaterialTarget::Note, command == 9, id, found->second->window.Handle(), acrylic});
-            return;
-        }
-        auto value = found->second->window.Bounds();
-        if (command == 8 || command == 9 || acrylic) {
-            value.frosted = command == 9;
-            value.acrylic = acrylic;
-        }
-        else if (command == 12) value.locked = !value.locked;
-        else if (command == 10) {
-            const auto x = value.x, y = value.y;
-            value = widget::Defaults(Limits); value.enabled = true; value.placed = true; value.x = x; value.y = y;
-        } else return;
-        DesktopPreferences(id, value);
-    }
-    std::optional<std::wstring> HandleMaterialSelection(const NativeMaterialRequest &request) {
-        if (stopped || applying || !restored || request.target != NativeMaterialTarget::Note ||
-            !request.source || !IsWindow(request.source)) return {};
-        const auto entry = desktops.find(request.id);
-        if (entry == desktops.end() || !entry->second->window.IsOpen() ||
-            entry->second->window.Handle() != request.source) return {};
-        const auto item = std::find_if(state.desktopNotes.begin(), state.desktopNotes.end(),
-            [&](const auto &note) { return note.id == request.id; });
-        if (item == state.desktopNotes.end()) return {};
-        // Geometry/lock may change while Windows consent is open. Only change
-        // the requested material on the latest committed note preferences.
-        auto value = item->preferences;
-        value.frosted = request.frosted;
-        value.acrylic = request.acrylic;
-        DesktopPreferences(request.id, value);
-        return State();
-    }
-    bool Runtime(const widget::Preferences &value, const std::string &editId = {}) {
-        bool ok = true;
-        for (auto &[id, entry] : desktops) {
-            const auto found = std::find_if(state.desktopNotes.begin(), state.desktopNotes.end(), [&](const auto &item) { return item.id == id; });
-            if (found == state.desktopNotes.end()) {
-                entry->preserve = true;
-                if (notes::Find(state, id)) entry->window.RequestClose(); else entry->window.Close();
-            }
-            else if (!value.enabled || options.verification) { entry->preserve = true; entry->window.RequestClose(); }
-        }
-        if (!value.enabled || options.verification) return true;
-        // Opening a WebView can pump messages; iterate a stable layout copy.
-        const auto layout = state.desktopNotes;
-        for (const auto &item : layout) {
-            auto &entry = desktops[item.id];
-            if (!entry) entry = std::make_unique<DesktopWindow>();
-            entry->preserve = false;
-            if (entry->window.IsOpen()) { entry->window.CancelClose(); entry->window.Configure(item.preferences); continue; }
-            NotesPageOptions config;
-            config.noteId = item.id; config.preferences = item.preferences; config.edit = item.id == editId || item.id == editOnOpen;
-            config.menu = [this, id = item.id](UINT command) { DesktopMenu(id, command); };
-            config.boundsChanged = [this, id = item.id](widget::Preferences bounds) { DesktopPreferences(id, bounds); };
-            auto *host = &entry->window;
-            ok = host->Open(instance, [this, id = item.id, host](const std::wstring &message) { Dispatch(message, id, *host); },
-                            [this, id = item.id] { DesktopClosed(id); }, options.webviewProfile, std::move(config)) && ok;
-        }
-        return ok;
-    }
-    bool Restore() {
-        if (stopped)
-            return false;
-        if (restored)
-            return restoreOk;
-        restored = true;
-        load = store.Load(state);
-        if (load == notes::LoadStatus::Failed) {
-            state = {};
-            error = "load";
-        }
-        const auto loaded = widgetStore.Load(options.widgetPath);
-        prefs = loaded.value;
-        if (!state.desktopLayoutKnown && load != notes::LoadStatus::Failed) {
-            if (prefs.enabled) if (const auto shown = notes::Shown(state)) state.desktopNotes.push_back({shown->id, prefs});
-            state.desktopLayoutKnown = true;
-        }
-        applying = true;
-        const bool runtime = Runtime(prefs);
-        applying = false;
-        if (!runtime) {
-            for (auto &[id, entry] : desktops) entry->window.Close();
-            if (error.empty())
-                error = "runtime";
-        }
-        restoreOk = load != notes::LoadStatus::Failed && runtime;
-        return restoreOk;
-    }
-    bool Apply(widget::Preferences next) {
-        if (stopped || applying || !restored)
-            return false;
-        applying = true;
-        const auto previous = prefs;
-        bool ok = widget::Valid(next, Limits) && Runtime(next);
-
-        if (ok && !widgetStore.Save(options.widgetPath, next)) {
-            ok = false;
-            error = "save";
-        }
-        if (!ok) {
-            Runtime(previous);
-            if (error.empty())
-                error = "runtime";
-        } else {
-            prefs = next;
-            if (error == "runtime" || error == "save")
-                error.clear();
-        }
-        applying = false;
-        return ok;
-    }
-    std::wstring State(const char *result = "snapshot", const std::string &savedId = {}, bool saved = false) const {
-        Json list = Json::array();
-        for (const auto &note : state.notes)
-            list.push_back({{"id", note.id},
-                            {"title", note.title},
-                            {"preview", notes::Preview(note.body, 80)},
-                            {"createdAt", note.createdAt},
-                            {"updatedAt", note.updatedAt},
-                            {"chars", notes::CharacterCount(note.body)},
-                            {"bytes", note.body.size()}});
-        const char *loadStatus = !restored                               ? "not-restored"
-                                 : load == notes::LoadStatus::Failed ? "failed"
-                                 : load == notes::LoadStatus::Fresh  ? "fresh"
-                                                                     : "loaded";
-        Json desktopIds = Json::array();
-        for (const auto &item : state.desktopNotes) desktopIds.push_back(item.id);
-        return Ascii(Json{{"version", 1},
-                          {"type", "notes-state"},
-                          {"enabled", prefs.enabled},
-                          {"running", Running()},
-                          {"windowOpen", page.IsOpen()},
-                          {"locked", prefs.locked},
-                          {"material", prefs.frosted ? "frosted-glass" : "liquid-glass"},
-                          {"loadStatus", loadStatus},
-                          {"error", error},
-                          {"pinnedId", state.pinnedId},
-                          {"desktopIds", std::move(desktopIds)},
-                          {"notes", std::move(list)},
-                          {"result", result},
-                          {"savedId", savedId},
-                          {"saved", saved}}
-                         .dump(-1, ' ', true));
-    }
-    std::wstring NoteMessage(const notes::Note &note, const char *type = "notes-note") const {
-        return Ascii(Json{{"version", 1},
-                          {"type", type},
-                          {"id", note.id},
-                          {"title", note.title},
-                          {"body", note.body},
-                          {"createdAt", note.createdAt},
-                          {"updatedAt", note.updatedAt}}
-                         .dump(-1, ' ', true));
-    }
-    // Persist candidate; on failure keep the committed state and report "save".
-    bool Commit(notes::NotesState candidate) {
-        if (load == notes::LoadStatus::Failed) {
-            error = "load";
-            return false;
-        }
-        notes::SortByRecent(candidate);
-        if (!store.Save(candidate)) {
-            error = "save";
-            return false;
-        }
-        state = std::move(candidate);
-        if (error == "save" || error == "limit" || error == "not-found" || error == "conflict" || error == "invalid")
-            error.clear();
-        return true;
-    }
-    std::string NewId() {
-        char text[48]{};
-        for (;;) {
-            snprintf(text, sizeof text, "n-%llx-%x", static_cast<unsigned long long>(now()), ++counter);
-            if (!notes::Find(state, text))
-                return text;
-        }
-    }
-    std::optional<std::vector<std::wstring>> HandleMessage(const std::wstring &input, const std::string &source = "external") {
-        const auto message = Parse(input);
-        if (!message)
-            return {};
-        std::vector<std::wstring> out;
-        if (stopped || !restored) {
-            out.push_back(State());
-            return out;
-        }
-        const auto &m = *message;
-        if (m.action == "snapshot") {
-            out.push_back(State());
-        } else if (m.action == "open") {
-            if (const auto note = notes::Find(state, m.id))
-                out.push_back(NoteMessage(*note));
-            else {
-                error = "not-found";
-                out.push_back(State("applied"));
-            }
-        } else if (m.action == "create") {
-            if (state.notes.size() >= notes::MaxNotes) {
-                error = "limit";
-                out.push_back(State("applied"));
-                return out;
-            }
-            auto candidate = state;
-            notes::Note note;
-            note.id = NewId();
-            note.createdAt = note.updatedAt = now();
-            candidate.notes.push_back(note);
-            const bool ok = Commit(std::move(candidate));
-            if (ok)
-                out.push_back(NoteMessage(note));
-            out.push_back(State("applied", ok ? note.id : std::string{}, ok));
-        } else if (m.action == "createDesktop") {
-            if (state.notes.size() >= notes::MaxNotes) {
-                error = "limit";
-                out.push_back(State("applied"));
-                return out;
-            }
-            auto candidate = state;
-            notes::Note note;
-            note.id = NewId();
-            note.createdAt = note.updatedAt = now();
-            candidate.notes.push_back(note);
-            candidate.desktopLayoutKnown = true;
-            auto desktop = widget::Defaults(Limits);
-            desktop.enabled = true;
-            desktop.placed = false;
-            POINT cursor{}; GetCursorPos(&cursor);
-            desktop.x = cursor.x + 24; desktop.y = cursor.y + 24; desktop.placed = true;
-            candidate.desktopNotes.push_back({note.id, desktop});
-            candidate.pinnedId = note.id;
-            const bool ok = Commit(std::move(candidate));
-            if (ok) {
-                editOnOpen = note.id;
-                auto next = prefs; next.enabled = true; Apply(next);
-                editOnOpen.clear();
-                out.push_back(NoteMessage(note));
-            }
-            out.push_back(State("applied", ok ? note.id : std::string{}, ok));
-        } else if (m.action == "delete") {
-            auto candidate = state;
-            const auto before = candidate.notes.size();
-            candidate.notes.erase(std::remove_if(candidate.notes.begin(), candidate.notes.end(),
-                                                 [&](const auto &note) { return note.id == m.id; }),
-                                  candidate.notes.end());
-            if (candidate.pinnedId == m.id)
-                candidate.pinnedId.clear();
-            candidate.desktopNotes.erase(std::remove_if(candidate.desktopNotes.begin(), candidate.desktopNotes.end(),
-                [&](const auto &item) { return item.id == m.id; }), candidate.desktopNotes.end());
-            const bool ok = candidate.notes.size() != before && Commit(std::move(candidate));
-            if (ok) Runtime(prefs);
-            out.push_back(State("applied", {}, ok));
-        } else if (m.action == "pin") {
-            auto candidate = state;
-            if (!notes::Find(candidate, m.id)) {
-                error = "not-found";
-                out.push_back(State("applied"));
-                return out;
-            }
-            candidate.desktopLayoutKnown = true;
-            candidate.desktopNotes.erase(std::remove_if(candidate.desktopNotes.begin(), candidate.desktopNotes.end(),
-                                                        [&](const auto &desktop) { return desktop.id == m.id; }),
-                                                        candidate.desktopNotes.end());
-            if (m.value) { auto geometry = prefs; geometry.enabled = true; candidate.desktopNotes.push_back({m.id, geometry}); }
-            candidate.pinnedId = candidate.desktopNotes.empty() ? std::string{} : candidate.desktopNotes.back().id;
-            const bool ok = Commit(std::move(candidate));
-            if (ok) { auto next = prefs; next.enabled = !state.desktopNotes.empty(); Apply(next); }
-            out.push_back(State("applied", {}, ok));
-        } else if (m.action == "openWindow") {
-            out.push_back(State("applied", {}, OpenWindow()));
-        } else if (m.action == "setEnabled" || m.action == "setActive") {
-            bool ok = true;
-            if (m.value && state.desktopNotes.empty()) {
-                if (const auto shown = notes::Shown(state)) {
-                    auto candidate = state; auto geometry = prefs; geometry.enabled = true;
-                    candidate.desktopNotes.push_back({shown->id, geometry}); candidate.desktopLayoutKnown = true;
-                    candidate.pinnedId = shown->id; ok = Commit(std::move(candidate));
-                } else return HandleMessage(L"{\"version\":1,\"scope\":\"notes\",\"action\":\"createDesktop\"}", source);
-            }
-            if (!m.value) page.RequestClose();
-            auto next = prefs; next.enabled = m.value;
-            ok = ok && Apply(next);
-            out.push_back(State("applied", {}, ok));
-        } else if (m.action == "save") {
-            if (!notes::Find(state, m.id)) {
-                error = "not-found";
-                out.push_back(State("applied", m.id, false));
-                return out;
-            }
-            auto &pending = pendings[source + ":" + m.id];
-            if (m.index == 0)
-                pending = Pending{m.id, m.title, m.count, 0, {}, m.baseUpdatedAt};
-            if (!pending || pending->id != m.id || pending->count != m.count || pending->next != m.index ||
-                pending->title != m.title || pending->baseUpdatedAt != m.baseUpdatedAt) {
-                pending.reset();
-                error = "invalid";
-                out.push_back(State("applied", m.id, false));
-                return out;
-            }
-            pending->body += m.part;
-            ++pending->next;
-            if (pending->body.size() > notes::MaxBodyBytes) {
-                pending.reset();
-                error = "limit";
-                out.push_back(State("applied", m.id, false));
-                return out;
-            }
-            if (pending->next < pending->count) {
-                out.push_back(Ascii(Json{{"version", 1}, {"type", "notes-chunk"}, {"id", m.id}, {"index", m.index}}
-                                        .dump(-1, ' ', true)));
-                return out;
-            }
-            auto finished = std::move(*pending);
-            pending.reset();
-            auto candidate = state;
-            auto found = std::find_if(candidate.notes.begin(), candidate.notes.end(),
-                                      [&](const auto &note) { return note.id == finished.id; });
-            if (found == candidate.notes.end()) {
-                error = "not-found";
-                out.push_back(State("applied", m.id, false));
-                return out;
-            }
-            notes::Note next = *found;
-            if (finished.baseUpdatedAt && *finished.baseUpdatedAt != found->updatedAt) {
-                error = "conflict";
-                out.push_back(State("saved", m.id, false));
-                return out;
-            }
-            next.title = finished.title;
-            next.body = std::move(finished.body);
-            if (!notes::ValidNote(next)) {
-                error = next.title.size() > notes::MaxTitleBytes ? "limit" : "invalid";
-                out.push_back(State("applied", m.id, false));
-                return out;
-            }
-            bool ok = true;
-            if (error == "conflict" || error == "invalid") error.clear();
-            if (next.title != found->title || next.body != found->body) {
-                next.updatedAt = std::max(now(), found->updatedAt + 1);
-                *found = std::move(next);
-                ok = Commit(std::move(candidate));
-            }
-            out.push_back(State("saved", m.id, ok));
-        }
-        return out;
-    }
-    bool Running() const {
-        return !stopped && std::any_of(desktops.begin(), desktops.end(), [](const auto &item) { return item.second->window.IsOpen(); });
-    }
-    HWND Handle() const {
-        for (const auto &[id, entry] : desktops) if (entry->window.IsOpen()) return entry->window.Handle();
-        return nullptr;
-    }
-    bool OpenWindow() {
-        if (stopped || options.verification)
-            return false;
-        return page.Open(
-            instance,
-            [this](const std::wstring &message) {
-                Dispatch(message, "manager", page);
-            },
-            [this] { Notify(); }, options.webviewProfile);
-    }
-    void Shutdown() {
-        if (stopped)
-            return;
-        stopped = true;
-        page.Close();
-        for (auto &[id, entry] : desktops) entry->window.Close();
-    }
-
-    struct Pending {
-        std::string id, title;
-        int count = 0, next = 0;
-        std::string body;
-        std::optional<notes::Millis> baseUpdatedAt;
-    };
-    HINSTANCE instance = nullptr;
+    HINSTANCE instance;
     NotesSessionOptions options;
     NativeMaterialSelectionHandler materialSelection;
     LocalSettingsFileStore localFiles;
-    settings::IFileStore &files;
-    notes::NotesStore store;
+    storage::FileBuffer buffer;
     widget::PreferencesStore widgetStore;
-    std::function<notes::Millis()> now;
-    notes::NotesState state;
-    notes::LoadStatus load = notes::LoadStatus::Fresh;
-    widget::Preferences prefs = widget::Defaults(Limits);
-    std::map<std::string, std::optional<Pending>> pendings;
-    std::string editOnOpen;
-    std::string error;
-    unsigned counter = 0;
-    bool stopped = false, applying = false, restored = false, restoreOk = false;
     NotesPageWindow page;
+    // Stable addresses keep callbacks valid through close and subsequent reopen.
+    std::map<std::string, NotesPageWindow> desktops;
+    std::optional<notes::NotesState> snapshot;
+    Session* session;
+
+    Impl(HINSTANCE h, NotesSessionOptions value)
+        : instance(h), options(std::move(value)), buffer{options.files ? *options.files : localFiles, {}},
+          widgetStore(buffer.files, notes::DesktopLimits),
+          session(lens_notes_session_new(Port(), Text(options.notesPath), notes::DesktopLimits, options.verification)) {}
+    ~Impl() {
+        lens_notes_shutdown(session);
+        lens_notes_session_drop(session);
+    }
+    HWND Handle() const {
+        for (const auto& entry : desktops)
+            if (entry.second.IsOpen()) return entry.second.Handle();
+        return nullptr;
+    }
+    // Only materialize the C++ compatibility snapshot if a caller requested it.
+    void Copy() {
+        lens_notes_snapshot(session, &*snapshot, [](notes::NotesState* out, Slice<Row> rows, Text pinned,
+                                                   Slice<Position> layout, bool known) noexcept {
+            try {
+                notes::NotesState next;
+                next.desktopLayoutKnown = known;
+                next.pinnedId = pinned.Copy();
+                next.notes.reserve(rows.count);
+                for (std::size_t i = 0; i < rows.count; ++i) {
+                    const auto& row = rows.data[i];
+                    next.notes.push_back({row.id.Copy(), row.title.Copy(), row.body.Copy(), row.created, row.updated});
+                }
+                for (std::size_t i = 0; i < layout.count; ++i)
+                    next.desktopNotes.push_back({layout.data[i].id.Copy(), layout.data[i].window});
+                *out = std::move(next);
+            } catch (...) {}
+        });
+    }
+    void Dispatch(NotesPageWindow& target, const std::string& source, const std::wstring& input) {
+        lens_notes_dispatch(session, Text(source), widget_paint::Borrow(input), &target, [](void* ctx, Text text) noexcept {
+            try { static_cast<NotesPageWindow*>(ctx)->Post(Wide(text)); return true; }
+            catch (...) { return false; }
+        });
+    }
+    bool Window(const std::string& id, Operation operation, const Preferences* prefs, bool edit) {
+        auto& host = id.empty() ? page : desktops[id];
+        if (operation == Operation::RequestClose) { host.RequestClose(); return true; }
+        if (operation == Operation::Close) { host.Close(); return true; }
+        if (id.empty())
+            return page.Open(instance, [this](const auto& text) { Dispatch(page, "manager", text); },
+                             [this] { lens_notes_closed(session, {}); }, options.webviewProfile);
+        if (host.IsOpen()) {
+            host.CancelClose();
+            host.Configure(*prefs);
+            return true;
+        }
+        NotesPageOptions config;
+        config.noteId = id;
+        config.preferences = *prefs;
+        config.edit = edit;
+        config.menu = [this, id, &host](UINT command) {
+            const auto bounds = host.Bounds();
+            lens_notes_menu(session, Text(id), command, &bounds);
+        };
+        config.boundsChanged = [this, id](Preferences bounds) { lens_notes_bounds(session, Text(id), &bounds); };
+        return host.Open(instance, [this, id, &host](const auto& text) { Dispatch(host, id, text); },
+                         [this, id] { lens_notes_closed(session, Text(id)); }, options.webviewProfile, std::move(config));
+    }
+    Host Port() {
+        return {this, storage::Files{&buffer},
+            [](void* ctx) noexcept {
+                const auto& now = static_cast<Impl*>(ctx)->options.now;
+                try { if (now) return now(); } catch (...) {}
+                return SystemNow();
+            },
+            [](int* x, int* y) noexcept {
+                POINT point{};
+                GetCursorPos(&point);
+                *x = point.x;
+                *y = point.y;
+            },
+            [](void* ctx, Preferences* out) noexcept {
+                auto& self = *static_cast<Impl*>(ctx);
+                try { *out = self.widgetStore.Load(self.options.widgetPath).value; } catch (...) {}
+            },
+            [](void* ctx, const Preferences* value) noexcept {
+                auto& self = *static_cast<Impl*>(ctx);
+                try { return self.widgetStore.Save(self.options.widgetPath, *value); } catch (...) { return false; }
+            },
+            [](void* ctx) noexcept {
+                auto& self = *static_cast<Impl*>(ctx);
+                return Status{self.Handle() != nullptr, self.page.IsOpen()};
+            },
+            [](void* ctx, Text key, Operation op, const Preferences* prefs, bool edit) noexcept {
+                try { return static_cast<Impl*>(ctx)->Window(key.Copy(), op, prefs, edit); } catch (...) { return false; }
+            },
+            [](void* ctx, Text key, Text json) noexcept {
+                auto& self = *static_cast<Impl*>(ctx);
+                try { (key.size ? self.desktops.at(key.Copy()) : self.page).Post(Wide(json)); } catch (...) {}
+            },
+            [](void* ctx, Text json) noexcept {
+                try {
+                    const auto callback = static_cast<Impl*>(ctx)->options.notify;
+                    if (callback) callback(Wide(json));
+                } catch (...) {}
+            },
+            [](void* ctx) noexcept {
+                auto& self = *static_cast<Impl*>(ctx);
+                if (self.snapshot) self.Copy();
+            },
+            [](void* ctx, Text key, bool frosted, bool acrylic) noexcept {
+                auto& self = *static_cast<Impl*>(ctx);
+                if (!self.materialSelection) return false;
+                try {
+                    const auto request = self.materialSelection;
+                    auto id = key.Copy();
+                    request({NativeMaterialTarget::Note, frosted, id, self.desktops.at(id).Handle(), acrylic});
+                } catch (...) {}
+                return true;
+            }};
+    }
 };
 
 NotesSession::NotesSession(HINSTANCE instance, NotesSessionOptions options)
     : impl_(std::make_unique<Impl>(instance, std::move(options))) {}
 NotesSession::~NotesSession() = default;
-bool NotesSession::Restore() { return impl_->Restore(); }
-void NotesSession::SetMaterialSelectionHandler(NativeMaterialSelectionHandler handler) { impl_->materialSelection = std::move(handler); }
-std::optional<std::wstring> NotesSession::HandleMaterialSelection(const NativeMaterialRequest &request) { return impl_->HandleMaterialSelection(request); }
-std::optional<std::vector<std::wstring>> NotesSession::HandleMessage(const std::wstring &message) {
-    auto replies = impl_->HandleMessage(message);
-    // Keep an open notes window current with changes made from the manager.
-    if (replies) {
-        const auto parsed = Parse(message);
-        const auto note = parsed && parsed->action == "save" && !replies->empty() && Json::parse(replies->back()).value("saved", false)
-            ? notes::Find(impl_->state, parsed->id) : nullptr;
-        impl_->Broadcast("external", note);
-    }
+bool NotesSession::Restore() {
+    storage::FileBuffer buffer{impl_->buffer.files, {}};
+    storage::Files files{&buffer};
+    return lens_notes_restore(impl_->session, &files);
+}
+void NotesSession::SetMaterialSelectionHandler(NativeMaterialSelectionHandler handler) {
+    impl_->materialSelection = std::move(handler);
+}
+std::optional<std::wstring> NotesSession::HandleMaterialSelection(const NativeMaterialRequest& request) {
+    if (request.target != NativeMaterialTarget::Note || !request.source || !IsWindow(request.source)) return {};
+    const auto entry = impl_->desktops.find(request.id);
+    if (entry == impl_->desktops.end() || !entry->second.IsOpen() || entry->second.Handle() != request.source) return {};
+    if (!lens_notes_material(impl_->session, Text(request.id), request.frosted, request.acrylic)) return {};
+    return State();
+}
+std::optional<Replies> NotesSession::HandleMessage(const std::wstring& message) {
+    Replies replies;
+    if (!lens_notes_dispatch(impl_->session, Text("external"), widget_paint::Borrow(message), &replies,
+                             [](void* ctx, Text text) noexcept {
+                                 try { static_cast<Replies*>(ctx)->push_back(Wide(text)); return true; }
+                                 catch (...) { return false; }
+                             })) return {};
     return replies;
 }
-bool NotesSession::Active() const { return impl_->Running() || impl_->page.IsOpen(); }
-bool NotesSession::OpenWindow() { return impl_->OpenWindow(); }
-std::wstring NotesSession::State() const { return impl_->State(); }
-bool NotesSession::Running() const { return impl_->Running(); }
+bool NotesSession::Active() const { return Running() || impl_->page.IsOpen(); }
+bool NotesSession::OpenWindow() { return lens_notes_open(impl_->session); }
+std::wstring NotesSession::State() const {
+    std::wstring result;
+    lens_notes_state(impl_->session, &result, [](void* ctx, Text text) noexcept {
+        try { *static_cast<std::wstring*>(ctx) = Wide(text); return true; }
+        catch (...) { return false; }
+    });
+    return result;
+}
+bool NotesSession::Running() const { return Handle() != nullptr; }
 HWND NotesSession::Handle() const { return impl_->Handle(); }
-const notes::NotesState &NotesSession::Snapshot() const { return impl_->state; }
-void NotesSession::Shutdown() { impl_->Shutdown(); }
+const notes::NotesState& NotesSession::Snapshot() const {
+    if (!impl_->snapshot) {
+        impl_->snapshot.emplace();
+        impl_->Copy();
+    }
+    return *impl_->snapshot;
+}
+void NotesSession::Shutdown() { lens_notes_shutdown(impl_->session); }
 } // namespace lume::shell

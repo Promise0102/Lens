@@ -1,4 +1,5 @@
 add_library(lume-taskbar-core STATIC taskbar_store.cpp taskbar_controller.cpp)
+target_link_libraries(lume-taskbar-core PUBLIC lens-rust-core)
 target_include_directories(lume-taskbar-core PUBLIC "${CMAKE_CURRENT_LIST_DIR}/../..")
 target_compile_features(lume-taskbar-core PUBLIC cxx_std_17)
 if(COMMAND lume_enable_native_warnings)

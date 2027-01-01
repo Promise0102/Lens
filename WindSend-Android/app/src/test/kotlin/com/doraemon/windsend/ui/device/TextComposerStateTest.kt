@@ -12,6 +12,22 @@ class TextComposerStateTest {
     private val state = TextComposerState("desktop", drafts)
 
     @Test
+    fun lateReleaseFromTheOutgoingEditorCannotDetachOrSendANewerDraft() {
+        val old = attachDraft("old", TextRange(3, 1))
+        val next = TextComposerState("desktop", drafts)
+        val fresh = TestDraft("", TextRange.Zero, next::onTextChanged)
+        next.attach(fresh)
+        assertEquals(TextRange(3, 1), fresh.selection)
+        assertFalse(state.owns(old))
+        state.paste("stale")
+        assertNull(state.startSend())
+        state.detach(old)
+        next.paste("K")
+        assertEquals("oK", next.startSend())
+        assertTrue(next.owns(fresh))
+    }
+
+    @Test
     fun emptyAndClearedDraftsDisableActions() {
         val draft = attachDraft()
         assertNull(state.startSend())

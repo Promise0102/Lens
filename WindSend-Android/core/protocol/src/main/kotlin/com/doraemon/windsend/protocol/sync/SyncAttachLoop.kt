@@ -7,6 +7,7 @@ import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.diagnostics.putFailureDetails
 import com.doraemon.windsend.protocol.ProtocolException
+import com.doraemon.windsend.protocol.RustProtocol
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
@@ -15,7 +16,6 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
@@ -58,17 +58,7 @@ internal class SyncAttachLoop(
         negotiated: SyncCapabilities,
         opId: String,
     ): SyncAttachOutcome {
-        val nowNanos = clock.monotonicNanos()
-        val lastPeerProgressNanos = AtomicLong(nowNanos)
-        val lastNonHeartbeatNanos = AtomicLong(nowNanos)
-        val lastProbeCompletedNanos = AtomicLong(nowNanos)
-        val outstandingProbeStartedNanos = AtomicLong(NO_OUTSTANDING_PROBE)
-        val pendingHeartbeatAck = AtomicBoolean(false)
-        val pendingHeartbeatSend = AtomicBoolean(false)
-        // SubscribeRequest.Resume already communicates maxInboundEventId to the peer, so initialize
-        // lastAckSentUpTo to avoid sending a redundant Ack frame immediately after resume.
-        val lastAckSentUpTo = AtomicLong(maxInboundEventId.get())
-        val lastSentEventId = AtomicLong(queue.ackUpTo())
+        val attach = Attach(clock.monotonicNanos(), maxInboundEventId.get(), queue.ackUpTo())
         val outcomeRef = AtomicReference<SyncAttachOutcome?>(null)
 
         fun finishAttach(outcome: SyncAttachOutcome) {
@@ -85,12 +75,7 @@ internal class SyncAttachLoop(
                 runWriterLoop(
                     transport = transport,
                     opId = opId,
-                    lastAckSentUpTo = lastAckSentUpTo,
-                    lastSentEventId = lastSentEventId,
-                    lastNonHeartbeatNanos = lastNonHeartbeatNanos,
-                    outstandingProbeStartedNanos = outstandingProbeStartedNanos,
-                    pendingHeartbeatAck = pendingHeartbeatAck,
-                    pendingHeartbeatSend = pendingHeartbeatSend,
+                    attach = attach,
                     hasOutcome = { outcomeRef.get() != null },
                     finishAttach = ::finishAttach,
                 )
@@ -99,11 +84,7 @@ internal class SyncAttachLoop(
             val livenessJob = launch {
                 runLivenessWatchdog(
                     opId = opId,
-                    lastPeerProgressNanos = lastPeerProgressNanos,
-                    lastNonHeartbeatNanos = lastNonHeartbeatNanos,
-                    lastProbeCompletedNanos = lastProbeCompletedNanos,
-                    outstandingProbeStartedNanos = outstandingProbeStartedNanos,
-                    pendingHeartbeatSend = pendingHeartbeatSend,
+                    attach = attach,
                     hasOutcome = { outcomeRef.get() != null },
                     finishAttach = ::finishAttach,
                 )
@@ -114,12 +95,7 @@ internal class SyncAttachLoop(
                     transport = transport,
                     negotiated = negotiated,
                     opId = opId,
-                    lastPeerProgressNanos = lastPeerProgressNanos,
-                    lastNonHeartbeatNanos = lastNonHeartbeatNanos,
-                    lastProbeCompletedNanos = lastProbeCompletedNanos,
-                    outstandingProbeStartedNanos = outstandingProbeStartedNanos,
-                    pendingHeartbeatAck = pendingHeartbeatAck,
-                    lastAckSentUpTo = lastAckSentUpTo,
+                    attach = attach,
                     hasOutcome = { outcomeRef.get() != null },
                     finishAttach = ::finishAttach,
                 )
@@ -140,33 +116,25 @@ internal class SyncAttachLoop(
     private suspend fun runWriterLoop(
         transport: ClipboardSyncTransport,
         opId: String,
-        lastAckSentUpTo: AtomicLong,
-        lastSentEventId: AtomicLong,
-        lastNonHeartbeatNanos: AtomicLong,
-        outstandingProbeStartedNanos: AtomicLong,
-        pendingHeartbeatAck: AtomicBoolean,
-        pendingHeartbeatSend: AtomicBoolean,
+        attach: Attach,
         hasOutcome: () -> Boolean,
         finishAttach: (SyncAttachOutcome) -> Unit,
     ) {
         try {
             while (!hasOutcome() && !isSessionClosed()) {
-                var sentAnything = false
                 val targetAck = maxInboundEventId.get()
-                if (targetAck > lastAckSentUpTo.get()) {
-                    transport.writeFrame(SyncFrame.headOnly(SyncFrameHead.Ack(targetAck)))
-                    lastAckSentUpTo.set(targetAck)
-                    lastNonHeartbeatNanos.set(clock.monotonicNanos())
-                    sentAnything = true
-                } else if (pendingHeartbeatAck.compareAndSet(true, false)) {
-                    transport.writeFrame(SyncFrame.headOnly(SyncFrameHead.HeartbeatAck))
-                    sentAnything = true
-                } else {
-                    val nextOutbound = queue.pendingEntriesAfter(lastSentEventId.get()).firstOrNull()
-                    if (nextOutbound != null) {
+                val entry = queue.nextAfter(attach.lastSent())
+                when (attach.step(Attach.POLL, a = targetAck, b = entry?.eventId ?: 0L)) {
+                    0L -> outboundWakeup.receive()
+                    1L -> {
+                        transport.writeFrame(SyncFrame.headOnly(SyncFrameHead.Ack(targetAck)))
+                        attach.step(Attach.ACTIVITY, clock.monotonicNanos())
+                    }
+                    2L -> transport.writeFrame(SyncFrame.headOnly(SyncFrameHead.HeartbeatAck))
+                    3L -> {
+                        val nextOutbound = checkNotNull(entry)
                         transport.writeFrame(nextOutbound.toEventFrame())
-                        lastSentEventId.set(nextOutbound.eventId)
-                        lastNonHeartbeatNanos.set(clock.monotonicNanos())
+                        attach.step(Attach.ACTIVITY, clock.monotonicNanos())
                         diagnostics.record(
                             level = DiagnosticLevel.DEBUG,
                             stage = DiagnosticStage.CLIPBOARD,
@@ -180,15 +148,12 @@ internal class SyncAttachLoop(
                                 "byteLen" to nextOutbound.bodyLength.toString(),
                             ),
                         )
-                        sentAnything = true
-                    } else if (pendingHeartbeatSend.compareAndSet(true, false)) {
-                        transport.writeFrame(SyncFrame.headOnly(SyncFrameHead.Heartbeat))
-                        outstandingProbeStartedNanos.set(clock.monotonicNanos())
-                        sentAnything = true
                     }
-                }
-                if (!sentAnything) {
-                    outboundWakeup.receive()
+                    4L -> {
+                        transport.writeFrame(SyncFrame.headOnly(SyncFrameHead.Heartbeat))
+                        attach.step(Attach.SENT_PING, clock.monotonicNanos())
+                    }
+                    else -> error("Invalid outbound action")
                 }
             }
         } catch (err: CancellationException) {
@@ -208,11 +173,7 @@ internal class SyncAttachLoop(
 
     private suspend fun runLivenessWatchdog(
         opId: String,
-        lastPeerProgressNanos: AtomicLong,
-        lastNonHeartbeatNanos: AtomicLong,
-        lastProbeCompletedNanos: AtomicLong,
-        outstandingProbeStartedNanos: AtomicLong,
-        pendingHeartbeatSend: AtomicBoolean,
+        attach: Attach,
         hasOutcome: () -> Boolean,
         finishAttach: (SyncAttachOutcome) -> Unit,
     ) {
@@ -221,54 +182,28 @@ internal class SyncAttachLoop(
         val probeTimeoutNanos = TimeUnit.MILLISECONDS.toNanos(config.heartbeatAckTimeoutMs)
         while (!hasOutcome() && !isSessionClosed()) {
             delay(config.livenessTickMs)
-            val now = clock.monotonicNanos()
-            if (now - lastPeerProgressNanos.get() >= silenceNanos) {
-                diagnostics.record(
-                    level = DiagnosticLevel.WARN,
-                    stage = DiagnosticStage.CLIPBOARD,
-                    event = "sync.liveness.peer_silence_timeout",
-                    opId = opId,
-                    sessionId = sessionId,
-                    deviceId = deviceId,
-                )
-                finishAttach(
-                    SyncAttachOutcome.Retryable(
-                        wasActive = true,
-                        closeCode = null,
-                        errorKind = DiagnosticErrorKind.TIMEOUT,
-                        errorMessage = "Peer silence timeout exceeded",
-                    ),
-                )
-                return
-            }
-            val probeStarted = outstandingProbeStartedNanos.get()
-            if (probeStarted != NO_OUTSTANDING_PROBE && now - probeStarted >= probeTimeoutNanos) {
-                diagnostics.record(
-                    level = DiagnosticLevel.WARN,
-                    stage = DiagnosticStage.CLIPBOARD,
-                    event = "sync.liveness.heartbeat_ack_timeout",
-                    opId = opId,
-                    sessionId = sessionId,
-                    deviceId = deviceId,
-                )
-                finishAttach(
-                    SyncAttachOutcome.Retryable(
-                        wasActive = true,
-                        closeCode = null,
-                        errorKind = DiagnosticErrorKind.TIMEOUT,
-                        errorMessage = "Heartbeat ACK timeout exceeded",
-                    ),
-                )
-                return
-            }
-            if (probeStarted == NO_OUTSTANDING_PROBE &&
-                now - lastNonHeartbeatNanos.get() >= idleNanos &&
-                now - lastProbeCompletedNanos.get() >= idleNanos
-            ) {
-                if (pendingHeartbeatSend.compareAndSet(false, true)) {
+            val action = attach.step(Attach.TICK, clock.monotonicNanos(), silenceNanos, probeTimeoutNanos, idleNanos)
+            when (action) {
+                0L -> continue
+                1L -> {
                     outboundWakeup.trySend(Unit)
+                    continue
                 }
             }
+            val silence = action == -1L
+            diagnostics.record(
+                level = DiagnosticLevel.WARN,
+                stage = DiagnosticStage.CLIPBOARD,
+                event = if (silence) "sync.liveness.peer_silence_timeout" else "sync.liveness.heartbeat_ack_timeout",
+                opId = opId, sessionId = sessionId, deviceId = deviceId,
+            )
+            finishAttach(
+                SyncAttachOutcome.Retryable(
+                    wasActive = true, closeCode = null, errorKind = DiagnosticErrorKind.TIMEOUT,
+                    errorMessage = if (silence) "Peer silence timeout exceeded" else "Heartbeat ACK timeout exceeded",
+                ),
+            )
+            return
         }
     }
 
@@ -276,19 +211,14 @@ internal class SyncAttachLoop(
         transport: ClipboardSyncTransport,
         negotiated: SyncCapabilities,
         opId: String,
-        lastPeerProgressNanos: AtomicLong,
-        lastNonHeartbeatNanos: AtomicLong,
-        lastProbeCompletedNanos: AtomicLong,
-        outstandingProbeStartedNanos: AtomicLong,
-        pendingHeartbeatAck: AtomicBoolean,
-        lastAckSentUpTo: AtomicLong,
+        attach: Attach,
         hasOutcome: () -> Boolean,
         finishAttach: (SyncAttachOutcome) -> Unit,
     ) {
         while (!hasOutcome() && !isSessionClosed()) {
             val frame = transport.readFrame(
                 maxBodyBytes = negotiated.maxBodyBytes,
-                onReadProgress = { lastPeerProgressNanos.set(clock.monotonicNanos()) },
+                onReadProgress = { attach.step(Attach.PROGRESS, clock.monotonicNanos()) },
             )
             if (frame == null) {
                 finishAttach(
@@ -301,16 +231,15 @@ internal class SyncAttachLoop(
                 )
                 return
             }
-            lastPeerProgressNanos.set(clock.monotonicNanos())
+            attach.step(Attach.PROGRESS, clock.monotonicNanos())
             when (val head = frame.head) {
                 is SyncFrameHead.Event -> {
-                    lastNonHeartbeatNanos.set(clock.monotonicNanos())
                     val protocolFailure = handleInboundEventFrame(
                         transport = transport,
                         head = head,
                         body = frame.body,
                         negotiated = negotiated,
-                        lastAckSentUpTo = lastAckSentUpTo,
+                        attach = attach,
                     )
                     if (protocolFailure != null) {
                         finishAttach(protocolFailure)
@@ -319,7 +248,7 @@ internal class SyncAttachLoop(
                 }
 
                 is SyncFrameHead.Ack -> {
-                    lastNonHeartbeatNanos.set(clock.monotonicNanos())
+                    attach.step(Attach.ACTIVITY, clock.monotonicNanos())
                     queue.pruneAckedUpTo(head.ackUpTo)
                     onQueueChanged()
                     diagnostics.record(
@@ -334,18 +263,16 @@ internal class SyncAttachLoop(
                 }
 
                 SyncFrameHead.Heartbeat -> {
-                    pendingHeartbeatAck.set(true)
+                    attach.step(Attach.PING)
                     outboundWakeup.trySend(Unit)
                 }
 
                 SyncFrameHead.HeartbeatAck -> {
-                    if (outstandingProbeStartedNanos.getAndSet(NO_OUTSTANDING_PROBE) != NO_OUTSTANDING_PROBE) {
-                        lastProbeCompletedNanos.set(clock.monotonicNanos())
-                    }
+                    attach.step(Attach.PONG, clock.monotonicNanos())
                 }
 
                 is SyncFrameHead.Close -> {
-                    lastNonHeartbeatNanos.set(clock.monotonicNanos())
+                    attach.step(Attach.ACTIVITY, clock.monotonicNanos())
                     finishAttach(mapRemoteCloseOutcome(diagnostics, sessionId, deviceId, head, wasActive = true, opId = opId))
                     return
                 }
@@ -371,27 +298,25 @@ internal class SyncAttachLoop(
         head: SyncFrameHead.Event,
         body: ByteArray,
         negotiated: SyncCapabilities,
-        lastAckSentUpTo: AtomicLong,
+        attach: Attach,
     ): SyncAttachOutcome.FatalClose? {
-        if (!negotiated.supportsPayloadKind(head.payloadKind)) {
-            val reason = "Inbound event kind ${head.payloadKind.wireName} outside negotiated capabilities"
-            bestEffortSendClose(transport, config.closeFlushTimeoutMs, SyncCloseCode.PROTOCOL_ERROR, reason)
-            return SyncAttachOutcome.FatalClose(SyncCloseCode.PROTOCOL_ERROR, DiagnosticErrorKind.PROTOCOL_FRAMING, reason)
-        }
-        if (body.size > negotiated.maxBodyBytes) {
-            val reason = "Inbound event body ${body.size} exceeds maxBodyBytes ${negotiated.maxBodyBytes}"
-            bestEffortSendClose(transport, config.closeFlushTimeoutMs, SyncCloseCode.PROTOCOL_ERROR, reason)
-            return SyncAttachOutcome.FatalClose(SyncCloseCode.PROTOCOL_ERROR, DiagnosticErrorKind.PROTOCOL_FRAMING, reason)
-        }
         val currentMax = maxInboundEventId.get()
-        if (head.eventId <= currentMax) {
-            // Duplicate retransmission: re-acknowledge up to currentMax without re-applying.
-            lastAckSentUpTo.set(minOf(lastAckSentUpTo.get(), currentMax - 1L))
-            outboundWakeup.trySend(Unit)
-            return null
+        val status = when {
+            !negotiated.supportsPayloadKind(head.payloadKind) -> -1L
+            body.size > negotiated.maxBodyBytes -> -2L
+            else -> 0L
         }
-        if (head.eventId != currentMax + 1L) {
-            val reason = "Expected inbound eventId ${currentMax + 1L}, got ${head.eventId}"
+        val reason = when (attach.step(Attach.EVENT, clock.monotonicNanos(), head.eventId, currentMax, status)) {
+            0L -> null
+            1L -> {
+                outboundWakeup.trySend(Unit)
+                return null
+            }
+            -1L -> "Inbound event kind ${head.payloadKind.wireName} outside negotiated capabilities"
+            -2L -> "Inbound event body ${body.size} exceeds maxBodyBytes ${negotiated.maxBodyBytes}"
+            else -> "Expected inbound eventId ${currentMax + 1L}, got ${head.eventId}"
+        }
+        if (reason != null) {
             bestEffortSendClose(transport, config.closeFlushTimeoutMs, SyncCloseCode.PROTOCOL_ERROR, reason)
             return SyncAttachOutcome.FatalClose(SyncCloseCode.PROTOCOL_ERROR, DiagnosticErrorKind.PROTOCOL_FRAMING, reason)
         }
@@ -443,8 +368,31 @@ internal class SyncAttachLoop(
         return null
     }
 
+    // One monitor per attach. No transport reads, writes or suspending calls under this lock.
+    private class Attach(now: Long, inbound: Long, outbound: Long) {
+        private val state = LongArray(8)
+        init { step(0, now, inbound, outbound) }
+
+        @Synchronized
+        fun step(event: Int, now: Long = 0, a: Long = 0, b: Long = 0, c: Long = 0): Long =
+            RustProtocol.attach(state, event, now, a, b, c)
+
+        @Synchronized
+        fun lastSent(): Long = state[7]
+
+        companion object {
+            const val POLL = 1
+            const val TICK = 2
+            const val PROGRESS = 3
+            const val ACTIVITY = 4
+            const val PING = 5
+            const val PONG = 6
+            const val SENT_PING = 7
+            const val EVENT = 8
+        }
+    }
+
     companion object {
-        private const val NO_OUTSTANDING_PROBE: Long = Long.MIN_VALUE
 
         internal suspend fun bestEffortSendClose(
             transport: ClipboardSyncTransport,
@@ -479,14 +427,7 @@ internal class SyncAttachLoop(
                     "reason" to (head.closeReason ?: "none"),
                 ),
             )
-            val errorKind = if (head.closeCode == SyncCloseCode.PROTOCOL_ERROR ||
-                head.closeCode == SyncCloseCode.UNSUPPORTED_VERSION ||
-                head.closeCode == SyncCloseCode.UNSUPPORTED_CAPABILITIES
-            ) {
-                DiagnosticErrorKind.PROTOCOL_FRAMING
-            } else {
-                null
-            }
+            val errorKind = if (head.closeCode.framingError) DiagnosticErrorKind.PROTOCOL_FRAMING else null
             return if (head.closeCode.preventsAutomaticResume) {
                 SyncAttachOutcome.FatalClose(
                     closeCode = head.closeCode,

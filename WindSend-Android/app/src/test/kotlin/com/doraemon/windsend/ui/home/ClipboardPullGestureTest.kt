@@ -24,6 +24,24 @@ class ClipboardPullGestureTest {
     private fun push(delta: Float) = gesture.onPreScroll(Offset(0f, -delta), input)
 
     @Test
+    fun nativeListPreservesReversedDistanceAndCancelsAnOldRecipient() {
+        gesture.down()
+        assertEquals(48f, gesture.dragNative(48f))
+        assertEquals(-48f, gesture.dragNative(-90f))
+        gesture.releaseNative()
+        assertEquals(0, swaps)
+        gesture.down()
+        gesture.dragNative(110f)
+        gesture.cancel()
+        gesture.releaseNative()
+        assertEquals(0, swaps)
+        gesture.down()
+        gesture.dragNative(110f)
+        gesture.releaseNative()
+        assertEquals(1, swaps)
+    }
+
+    @Test
     fun onlyUnconsumedTouchTravelAtTheTopCounts() = runTest {
         assertEquals(Offset.Zero, pull(120f))
         gesture.down()

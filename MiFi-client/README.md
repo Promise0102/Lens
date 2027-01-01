@@ -1,19 +1,19 @@
 # Lens · WiFi
 
-面向 Windows 10 / 11 x64 的 UDX710-TOOLS 桌面客户端。默认窗口为 464 × 680，默认连接 [192.168.66.1:6677](http://192.168.66.1:6677/)。电脑需要安装 .NET Framework 4.8 和 Microsoft Edge WebView2 运行时。
+面向 Windows 10 / 11 x64 的 UDX710-TOOLS 桌面客户端。默认窗口为 464 × 680，默认连接 [192.168.66.1:6677](http://192.168.66.1:6677/)。电脑需要安装 Microsoft Edge WebView2 运行时。宿主使用 Rust 与 Win32，复用系统浏览器内核。
 
 ## 使用
 
 1. 双击 WiFi.exe。连接到设备所在的局域网，在路由器原有登录页输入管理密码。小窗和日常浏览器使用不同的登录会话。
 2. 底栏和托盘仅保留系统监控、高级网络、短信管理、流量统计四个模块。精简样式只作用于小窗的内嵌页面。点「连接设置 → 浏览器完整版」或直接在日常浏览器打开路由器地址，可使用设备原版完整菜单。两个窗口各自保存登录状态，设备上的业务设置仍然共用。
-3. 标题栏的调节按钮可以修改局域网地址。图钉切换置顶，减号收起到系统托盘。桌面卡片启用时，点 × 收起管理窗口并继续为卡片同步。未启用卡片时，点 × 退出。
+3. 顶部「连接设置」可修改局域网地址，快捷键 Ctrl+L。点「置顶」或按 Ctrl+T 切换置顶，最小化会收起到系统托盘。桌面卡片启用时，点 × 收起管理窗口并继续为卡片同步。未启用卡片时，点 × 退出。
 4. 连接不上时，可检查设备网络和端口，再点“重新连接”。打开初始连接界面或连接设置，点底部“离线体验”即可浏览虚构的只读示例。也可用命令行参数 `--demo` 直接进入。点“连接设备”回到地址设置。
 
 ## 桌面卡片
 
 后台启动时不显示窗口。在卡片上点击「管理」，或点击Lens里的「WiFi 小窗 → 打开管理窗口」，即可进入管理页。桌面卡片展示网络类型、频段、温度和最新三条短信预览。卡片上的「管理」按钮可在Lens 的「设置 → 通用」中隐藏，右键选择「打开设置」仍能进入管理窗口。卡片使用管理页内的当前登录状态，只通过本机进程间管道接收显示所需的摘要。初次同步后，新到短信会高亮 90 秒。卡片启用时，屏幕上的短信可能包含验证码。
 
-启动 `WiFi.exe` 可恢复已打开的小窗。`--monitor`、`--advanced`、`--sms` 和 `--traffic` 分别打开系统监控、高级网络、短信管理和流量统计。在托盘运行时，这些入口会唤醒同一个窗口。设备要求登录时，先在原管理页登录，再进入所选页面。此版本独立保存本机设置，不读取原版 MiFi 小窗的会话。
+启动 `WiFi.exe` 可恢复已打开的小窗。`--monitor`、`--advanced`、`--sms` 和 `--traffic` 分别打开系统监控、高级网络、短信管理和流量统计。在托盘运行时，这些入口会唤醒同一个窗口。设备要求登录时，先在原管理页登录，再进入所选页面。此版本沿用原版 WiFi 小窗的本机配置和 WebView2 数据目录。
 
 ## 数据和连接
 
@@ -21,25 +21,30 @@
 
 程序直接加载路由器提供的管理页，不安装路由器服务，不改固件。连接与可达性检查直接访问指定局域网地址，不经过系统代理。实际模式下页面内的操作会作用于真实设备。请使用可信局域网。默认地址使用 HTTP。
 
-设置、本机运行库文件以及独立网页数据位于 `%LOCALAPPDATA%\Lume-MiFi`。桌面设置文件只包含地址、最近的快捷页、窗口位置、尺寸及置顶选择。网页会保留登录会话，上游“记住密码”还会将密码原文写入该网页的本地存储，共用电脑请勿勾选。离线体验使用独立的模拟站点来源，无需设备或本地服务器。模拟数据仅覆盖主要页面，写操作被拦截。
+设置和独立网页数据位于 `%LOCALAPPDATA%\Lume-MiFi`。桌面设置文件只包含地址、最近的快捷页、窗口位置、尺寸及置顶选择。网页会保留登录会话，上游“记住密码”还会将密码原文写入该网页的本地存储，共用电脑请勿勾选。离线体验使用独立的模拟站点来源，无需设备或本地服务器。模拟数据仅覆盖主要页面，写操作被拦截。
 
 ## 构建
 
-本副本包含预先生成的离线资源与 WebView2 SDK 压缩包。在 Windows x64 上从此目录执行 `.\build.ps1` 即可构建，主程序位于 `dist\WiFi.exe`。
+收件箱高亮规则由 Rust 编译为 WebAssembly，直接嵌入 WiFi.exe，使用同一版本 Rust 的 `wasm32-unknown-unknown` 标准库。通过 rustup 安装 Rust 时，先运行 `rustup target add wasm32-unknown-unknown`。离线构建可将 `MIFI_WASM_SYSROOT` 指向同版本标准库解压后的根目录，其中应包含 `lib\rustlib\wasm32-unknown-unknown\lib`。构建脚本使用 Cargo 当前选择的 rustc，不单独下载工具。
 
-如需重新生成体验页面，先把原版源码包内的 `upstream\web` 放在此目录对应位置。安装 Node.js 和 npm 后执行
+高亮匹配在路由器页面内同步完成，页面只向宿主报告导航状态。若设备页面的安全策略禁止 WebAssembly，收件箱不加高亮，导航和桌面卡片继续工作。小窗不会因此放宽安全策略或把页面中的短信发给宿主。
+
+本副本包含预先生成的离线资源。请先按仓库根目录 BUILD-LOCAL.md 准备 Rust 依赖及 x64 MSVC、Windows SDK 环境。在 Windows x64 上从此目录执行 `.\build.ps1` 即可构建，主程序位于 `dist\WiFi.exe`。
+
+仅在需要重新生成体验页面时，把原版源码包内的 `upstream\web` 放在此目录对应位置。安装 Node.js 和 npm 后执行
 
 ```powershell
 Set-Location upstream\web
 npm.cmd ci --ignore-scripts --no-audit --no-fund
 npm.cmd run build
 Set-Location ..\..
+node tools\pack-preview.mjs
 .\build.ps1
 ```
 
-构建脚本核对 Microsoft.Web.WebView2 1.0.3537.50 的 NuGet 包，仅在压缩包缺失时下载。源代码中的 tests 目录提供独立的模拟服务及检查脚本，正常运行无需启动。
+WebView2 由 webview2-com 0.39.1 调用，静态加载器与 Microsoft.Web.WebView2 1.0.3800.47 中的 x64 版本一致。对应的许可和声明随包提供。安装 Node.js 后运行 .\tests\check.ps1 可核对导航脚本和 Rust 回归用例，加 -Window 可通过隔离的模拟管道和 WebView2 运行四页切换、卡片同步和退出测试。
 
 ## 来源
 
-网页来自 [LeoChen-CoreMind/UDX710-TOOLS](https://github.com/LeoChen-CoreMind/UDX710-TOOLS) 的 main 分支快照 `f36f9a66612ee4c6116dd7c3f0fc6b13754d69bb`。桌面版新增 WPF 窗口、原页窄屏样式、快捷导航、连接管理及离线模拟数据。桌面版源代码和上游网页按 GPLv3 提供，详见 LICENSE.txt 或源码中的 upstream/LICENSE。依赖的版权声明见 OpenSource.txt 与 WebView2 许可文件。
+网页来自 [LeoChen-CoreMind/UDX710-TOOLS](https://github.com/LeoChen-CoreMind/UDX710-TOOLS) 的 main 分支快照 `f36f9a66612ee4c6116dd7c3f0fc6b13754d69bb`。桌面版新增 Win32 窗口、原页窄屏样式、快捷导航、连接管理及离线模拟数据。桌面版源代码和上游网页按 GPLv3 提供，详见 LICENSE.txt 或源码中的 upstream/LICENSE。依赖的版权声明见 OpenSource.txt 与 WebView2 许可文件。
 

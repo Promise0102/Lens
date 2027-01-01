@@ -1,10 +1,11 @@
 #pragma once
 #include "core/settings/file_store.h"
 #include "core/todo/todo_types.h"
-#include <set>
+#include <memory>
 #include <utility>
 
 namespace lume::reminder {
+struct History;
 struct Key {
     std::string taskId;
     todo::Millis at = 0;
@@ -34,7 +35,7 @@ class ReminderLedger {
   private:
     settings::IFileStore &files_;
     std::string path_;
-    std::set<std::pair<std::string, todo::Millis>> handled_;
+    std::unique_ptr<History, void(*)(History*)> handled_;
     bool ready_ = false;
     ErrorCode error_ = ErrorCode::NotLoaded;
 };

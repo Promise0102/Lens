@@ -1,5 +1,6 @@
 package com.doraemon.windsend.platform
 
+import com.doraemon.windsend.runtime.RustRuntime
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Context
@@ -54,14 +55,7 @@ sealed interface FilePickerPreference {
         const val WIRE_SYSTEM_CONTENT: String = "SYSTEM_CONTENT"
         const val WIRE_CUSTOM_APP: String = "CUSTOM_APP"
 
-        private const val MAX_PACKAGE_NAME_LENGTH: Int = 255
-        private val PACKAGE_NAME_REGEX: Regex =
-            Regex("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+$")
-
-        fun isValidPackageName(raw: String): Boolean {
-            val trimmed = raw.trim()
-            return trimmed.length in 3..MAX_PACKAGE_NAME_LENGTH && PACKAGE_NAME_REGEX.matches(trimmed)
-        }
+        fun isValidPackageName(raw: String): Boolean = RustRuntime.validPackage(raw)
 
         fun customAppOrNull(rawPackageName: String?): CustomApp? {
             val trimmed = rawPackageName?.trim() ?: return null
@@ -143,33 +137,40 @@ object FilePickerLaunchCoordinator {
         launchSystemContent: () -> Unit,
         launchCustomApp: (String) -> Unit,
     ): FilePickerAttemptOutcome {
-        return when (preference) {
-            FilePickerPreference.SystemDocument -> launchWithAlternateMode(
-                primaryPreference = FilePickerPreference.SystemDocument,
-                fallbackPreference = FilePickerPreference.SystemContent,
-                primary = launchSystemDocument,
-                fallback = launchSystemContent,
-            )
-
-            FilePickerPreference.SystemContent -> launchWithAlternateMode(
-                primaryPreference = FilePickerPreference.SystemContent,
-                fallbackPreference = FilePickerPreference.SystemDocument,
-                primary = launchSystemContent,
-                fallback = launchSystemDocument,
-            )
-
-            is FilePickerPreference.CustomApp -> {
-                val failure = runCatchingPickerLaunch { launchCustomApp(preference.packageName) }
-                if (failure == null) {
-                    FilePickerAttemptOutcome.Launched(modeUsed = preference)
-                } else {
-                    FilePickerAttemptOutcome.Failed(
-                        configuredPreference = preference,
-                        error = failure,
-                        fallbackAttempted = false,
-                    )
-                }
+        return launchFilePicker(preference, HomePickerRoute()) { call ->
+            when (call.contract) {
+                PickerContract.Document -> launchSystemDocument()
+                PickerContract.Content -> launchSystemContent()
+                PickerContract.Custom -> launchCustomApp((preference as FilePickerPreference.CustomApp).packageName)
+                else -> error("Unexpected file picker contract")
             }
+        }
+    }
+
+    internal fun launchFilePicker(
+        preference: FilePickerPreference, route: HomePickerRoute, dispatch: (PickerCall) -> Unit,
+    ): FilePickerAttemptOutcome {
+        val mode = when (preference) {
+            FilePickerPreference.SystemDocument -> PickerContract.Document
+            FilePickerPreference.SystemContent -> PickerContract.Content
+            is FilePickerPreference.CustomApp -> PickerContract.Custom
+        }
+        var used = preference
+        val status = route.launch(mode) { call ->
+            used = when (call.contract) {
+                PickerContract.Document -> FilePickerPreference.SystemDocument
+                PickerContract.Content -> FilePickerPreference.SystemContent
+                else -> preference
+            }
+            dispatch(call)
+        }
+        return when (status) {
+            is GuardedPickerAttemptOutcome.Launched -> FilePickerAttemptOutcome.Launched(
+                used, preference.takeIf { status.usedFallback }, status.fallbackError,
+            )
+            is GuardedPickerAttemptOutcome.Failed -> FilePickerAttemptOutcome.Failed(
+                preference, status.error, status.fallbackAttempted,
+            )
         }
     }
 
@@ -206,27 +207,6 @@ object FilePickerLaunchCoordinator {
             is SecurityException -> DiagnosticErrorKind.STORAGE_PERMISSION
             else -> DiagnosticErrorKind.IO_SOURCE
         }
-    }
-
-    private fun launchWithAlternateMode(
-        primaryPreference: FilePickerPreference,
-        fallbackPreference: FilePickerPreference,
-        primary: () -> Unit,
-        fallback: () -> Unit,
-    ): FilePickerAttemptOutcome {
-        val primaryError = runCatchingPickerLaunch(primary)
-            ?: return FilePickerAttemptOutcome.Launched(modeUsed = primaryPreference)
-        val fallbackError = runCatchingPickerLaunch(fallback)
-            ?: return FilePickerAttemptOutcome.Launched(
-                modeUsed = fallbackPreference,
-                fallbackFrom = primaryPreference,
-                fallbackError = primaryError,
-            )
-        return FilePickerAttemptOutcome.Failed(
-            configuredPreference = primaryPreference,
-            error = fallbackError,
-            fallbackAttempted = true,
-        )
     }
 
     private inline fun runCatchingPickerLaunch(block: () -> Unit): Throwable? {

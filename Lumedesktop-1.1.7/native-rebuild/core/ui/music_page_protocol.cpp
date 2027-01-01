@@ -1,4 +1,5 @@
 #include "core/ui/music_page_protocol.h"
+#include "core/ui/page_wire.h"
 
 #include "vendor/nlohmann/json.hpp"
 
@@ -9,30 +10,6 @@ namespace lume::ui {
 namespace {
 
 using Json = nlohmann::json;
-
-bool ValidText(const Json& value, std::size_t max) {
-    return value.is_string() && value.get_ref<const std::string&>().size() <= max;
-}
-
-bool IsSimple(MusicAction action) {
-    switch (action) {
-    case MusicAction::Snapshot:
-    case MusicAction::Open:
-    case MusicAction::Close:
-    case MusicAction::Login:
-    case MusicAction::Logout:
-    case MusicAction::LoadHome:
-    case MusicAction::Play:
-    case MusicAction::Pause:
-    case MusicAction::Toggle:
-    case MusicAction::Previous:
-    case MusicAction::Next:
-    case MusicAction::ClearQueue:
-        return true;
-    default:
-        return false;
-    }
-}
 
 std::string Status(music::PlaybackStatus value) {
     switch (value) {
@@ -90,35 +67,6 @@ Json Snapshot(const music::MusicSnapshot& value) {
     };
 }
 
-std::string Utf8(std::wstring_view value) {
-    std::string result;
-    for (std::size_t index = 0; index < value.size(); ++index) {
-        std::uint32_t codepoint = value[index];
-        if (codepoint >= 0xD800 && codepoint <= 0xDBFF && index + 1 < value.size()) {
-            const auto low = static_cast<std::uint32_t>(value[index + 1]);
-            if (low >= 0xDC00 && low <= 0xDFFF) {
-                codepoint = 0x10000 + ((codepoint - 0xD800) << 10) + (low - 0xDC00);
-                ++index;
-            }
-        }
-        if (codepoint <= 0x7F) result.push_back(static_cast<char>(codepoint));
-        else if (codepoint <= 0x7FF) {
-            result.push_back(static_cast<char>(0xC0 | (codepoint >> 6)));
-            result.push_back(static_cast<char>(0x80 | (codepoint & 0x3F)));
-        } else if (codepoint <= 0xFFFF) {
-            result.push_back(static_cast<char>(0xE0 | (codepoint >> 12)));
-            result.push_back(static_cast<char>(0x80 | ((codepoint >> 6) & 0x3F)));
-            result.push_back(static_cast<char>(0x80 | (codepoint & 0x3F)));
-        } else if (codepoint <= 0x10FFFF) {
-            result.push_back(static_cast<char>(0xF0 | (codepoint >> 18)));
-            result.push_back(static_cast<char>(0x80 | ((codepoint >> 12) & 0x3F)));
-            result.push_back(static_cast<char>(0x80 | ((codepoint >> 6) & 0x3F)));
-            result.push_back(static_cast<char>(0x80 | (codepoint & 0x3F)));
-        }
-    }
-    return result;
-}
-
 std::wstring Wide(std::string_view value) {
     std::wstring result;
     for (std::size_t index = 0; index < value.size();) {
@@ -149,102 +97,24 @@ std::wstring Wide(std::string_view value) {
     return result;
 }
 
-bool AddSession(const Json& json, MusicPageCommand& command) {
-    if (!json.contains("session")) return true;
-    if (!json.at("session").is_number_unsigned()) return false;
-    command.session = json.at("session").get<std::uint64_t>();
-    return command.session != 0;
-}
-
-std::size_t ExpectedSize(std::size_t base, const Json& json) {
-    return base + (json.contains("session") ? 1u : 0u);
-}
-
-}  // namespace
+struct Player {
+    MusicAction action;
+    bool flag;
+    std::uint64_t session, index;
+    double position, volume;
+    wire::Text<128> id;
+    wire::Text<8> value;
+};
+extern "C" bool lens_page_music(wire::Input, Player*) noexcept;
+} // namespace
 
 std::optional<MusicPageCommand> ParseMusicPageJson(std::wstring_view input) noexcept {
+    Player result;
+    if (!lens_page_music(input, &result)) return {};
     try {
-        if (input.empty() || input.size() > 4096) return {};
-        const auto json = Json::parse(Utf8(input), nullptr, false);
-        if (json.is_discarded() || json.dump().size() > 8192) return {};
-        if (!json.is_object() || json.value("version", 0) != 1 ||
-            json.value("scope", std::string{}) != "music" ||
-            !json.contains("action") || !json.at("action").is_string()) return {};
-        const auto action = json.at("action").get<std::string>();
-        MusicPageCommand command;
-        if (action == "snapshot") command.action = MusicAction::Snapshot;
-        else if (action == "open") command.action = MusicAction::Open;
-        else if (action == "close") command.action = MusicAction::Close;
-        else if (action == "visibility") command.action = MusicAction::Visibility;
-        else if (action == "login") command.action = MusicAction::Login;
-        else if (action == "logout") command.action = MusicAction::Logout;
-        else if (action == "loadHome") command.action = MusicAction::LoadHome;
-        else if (action == "loadLyrics") command.action = MusicAction::LoadLyrics;
-        else if (action == "loadScore") command.action = MusicAction::LoadScore;
-        else if (action == "play") command.action = MusicAction::Play;
-        else if (action == "pause") command.action = MusicAction::Pause;
-        else if (action == "toggle") command.action = MusicAction::Toggle;
-        else if (action == "previous") command.action = MusicAction::Previous;
-        else if (action == "next") command.action = MusicAction::Next;
-        else if (action == "seek") command.action = MusicAction::Seek;
-        else if (action == "playNow") command.action = MusicAction::PlayNow;
-        else if (action == "enqueue") command.action = MusicAction::Enqueue;
-        else if (action == "removeFromQueue") command.action = MusicAction::RemoveFromQueue;
-        else if (action == "clearQueue") command.action = MusicAction::ClearQueue;
-        else if (action == "setRepeat") command.action = MusicAction::SetRepeat;
-        else if (action == "setShuffle") command.action = MusicAction::SetShuffle;
-        else if (action == "insertNext") command.action = MusicAction::InsertNext;
-        else if (action == "setVolume") command.action = MusicAction::SetVolume;
-        else if (action == "setMuted") command.action = MusicAction::SetMuted;
-        else if (action == "setQuality") command.action = MusicAction::SetQuality;
-        else return {};
-        if (!AddSession(json, command)) return {};
-
-        if (IsSimple(command.action)) {
-            if (json.size() != ExpectedSize(3, json)) return {};
-        } else if (command.action == MusicAction::Visibility) {
-            if (json.size() != ExpectedSize(4, json) || !json.contains("visible") || !json.at("visible").is_boolean()) return {};
-            command.flag = json.at("visible").get<bool>();
-        } else if (command.action == MusicAction::Seek) {
-            if (json.size() != ExpectedSize(4, json) || !json.contains("position") || !json.at("position").is_number()) return {};
-            command.position = json.at("position").get<double>();
-            if (!std::isfinite(command.position) || command.position < 0.0 || command.position > 1e9) return {};
-        } else if (command.action == MusicAction::PlayNow) {
-            if (json.size() != ExpectedSize(5, json) || !json.contains("index") || !json.at("index").is_number_unsigned() ||
-                !ValidText(json.value("id", Json{}), 128)) return {};
-            command.index = json.at("index").get<std::size_t>();
-            command.id = json.at("id").get<std::string>();
-            if (command.index > 100000 || command.id.empty() || command.id.find('\0') != std::string::npos) return {};
-        } else if (command.action == MusicAction::LoadLyrics || command.action == MusicAction::LoadScore ||
-                   command.action == MusicAction::RemoveFromQueue) {
-            if (json.size() != ExpectedSize(4, json) || !ValidText(json.value("id", Json{}), 128)) return {};
-            command.id = json.at("id").get<std::string>();
-            if ((command.action == MusicAction::LoadLyrics || command.action == MusicAction::LoadScore) && (command.session == 0 ||
-                command.session > 9007199254740991ull || command.id.empty())) return {};
-        } else if (command.action == MusicAction::Enqueue || command.action == MusicAction::InsertNext) {
-            if (json.size() != ExpectedSize(4, json) || !ValidText(json.value("id", Json{}), 128)) return {};
-            command.id = json.at("id").get<std::string>();
-            if (command.id.empty() || command.id.find('\0') != std::string::npos) return {};
-        } else if (command.action == MusicAction::SetQuality) {
-            if (json.size() != ExpectedSize(4, json) || !ValidText(json.value("value", Json{}), 8)) return {};
-            command.value = json.at("value").get<std::string>();
-            if (!music::ValidAudioQuality(command.value)) return {};
-        } else if (command.action == MusicAction::SetRepeat) {
-            if (json.size() != ExpectedSize(4, json) || !ValidText(json.value("value", Json{}), 8)) return {};
-            command.value = json.at("value").get<std::string>();
-            if (command.value != "none" && command.value != "one" && command.value != "all") return {};
-        } else if (command.action == MusicAction::SetVolume) {
-            if (json.size() != ExpectedSize(4, json) || !json.contains("value") || !json.at("value").is_number()) return {};
-            command.volume = json.at("value").get<double>();
-            if (!std::isfinite(command.volume) || command.volume < 0.0 || command.volume > 1.0) return {};
-        } else if (command.action == MusicAction::SetShuffle || command.action == MusicAction::SetMuted) {
-            if (json.size() != ExpectedSize(4, json) || !json.contains("value") || !json.at("value").is_boolean()) return {};
-            command.flag = json.at("value").get<bool>();
-        }
-        return command;
-    } catch (...) {
-        return {};
-    }
+        return MusicPageCommand{result.action, result.session, result.id.str(), result.value.str(),
+                                result.position, result.index, result.flag, result.volume};
+    } catch (...) { return {}; }
 }
 
 std::wstring EncodeMusicPageState(const MusicPageState& state) {

@@ -6,6 +6,7 @@ import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.diagnostics.putFailureDetails
 import com.doraemon.windsend.diagnostics.putFailureTypes
+import com.doraemon.windsend.runtime.RustRuntime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -123,8 +124,8 @@ class TransferHistoryRepository(
 
     // Owned exclusively by the single-lane [writeDispatcher].
     private val deletions = HistoryDeletions(store, spillStore, diagnostics, onIncomingDeleted, ::bumpChangeVersion)
-    private var writesSinceAutoCleanup: Int = 0
-    private var lastAutoCleanupEpochMs: Long = 0L
+    // Quota counter and wall-clock anchor, confined to writeDispatcher.
+    private var cleanupState = LongArray(2)
 
     override fun recordTextAsync(
         direction: HistoryDirection,
@@ -133,8 +134,11 @@ class TransferHistoryRepository(
         text: String,
         diagnosticOpId: String?,
     ): IncomingRecord? {
-        if (text.isEmpty() || peerDeviceId.isBlank()) return null
-        val receipt = if (direction == HistoryDirection.INCOMING) IncomingRecord(diagnosticOpId) else null
+        val action = RustRuntime.historyRecord(
+            0, direction == HistoryDirection.INCOMING, peerDeviceId, text.length.toLong(), 0, 0,
+        )
+        if (action == 0) return null
+        val receipt = if (action == 2) IncomingRecord(diagnosticOpId) else null
         val timestampMs = nowEpochMs()
         scope.launch(writeDispatcher) {
             recordTextInternal(
@@ -161,7 +165,8 @@ class TransferHistoryRepository(
         uriAccess: HistoryUriAccess,
         diagnosticOpId: String?,
     ): IncomingRecord? {
-        if (peerDeviceId.isBlank()) return null
+        val action = RustRuntime.historyRecord(2, direction == HistoryDirection.INCOMING, peerDeviceId, sizeBytes, 1, 0)
+        if (action == 0) return null
         val safeName = fileName.ifBlank { DEFAULT_IMAGE_NAME }
         val safeSize = sizeBytes.coerceAtLeast(0L)
         val item = HistoryFileItem(
@@ -173,7 +178,7 @@ class TransferHistoryRepository(
             locationUri = locationUri,
             uriAccess = if (locationUri.isNullOrBlank()) HistoryUriAccess.UNAVAILABLE else uriAccess,
         )
-        val receipt = if (direction == HistoryDirection.INCOMING) IncomingRecord(diagnosticOpId) else null
+        val receipt = if (action == 2) IncomingRecord(diagnosticOpId) else null
         val timestampMs = nowEpochMs()
         scope.launch(writeDispatcher) {
             recordFilesInternal(
@@ -203,8 +208,11 @@ class TransferHistoryRepository(
         totalDirectoryCount: Int,
         diagnosticOpId: String?,
     ): IncomingRecord? {
-        if ((items.isEmpty() && totalFileCount <= 0 && totalDirectoryCount <= 0) || peerDeviceId.isBlank()) return null
-        val receipt = if (direction == HistoryDirection.INCOMING) IncomingRecord(diagnosticOpId) else null
+        val action = RustRuntime.historyRecord(
+            1, direction == HistoryDirection.INCOMING, peerDeviceId, items.size.toLong(), totalFileCount, totalDirectoryCount,
+        )
+        if (action == 0) return null
+        val receipt = if (action == 2) IncomingRecord(diagnosticOpId) else null
         val timestampMs = nowEpochMs()
         scope.launch(writeDispatcher) {
             recordFilesInternal(
@@ -282,13 +290,16 @@ class TransferHistoryRepository(
                 )
                 null
             }
-            entry.verifyFullText(body) ?: incompleteText(entry, body)
+            when (entry.readable(body)) {
+                1 -> HistoryTextContent.Complete(checkNotNull(body))
+                2 -> incompleteText(entry, body, body)
+                3 -> incompleteText(entry, body, entry.textPreview)
+                else -> incompleteText(entry, body, null)
+            }
         }
     }
 
-    private fun incompleteText(entry: TransferHistoryEntry, body: String?): HistoryTextContent {
-        // A capped spill can retain much more than the preview. A damaged file may retain less.
-        val retained = if (body.orEmpty().length > entry.textPreview.orEmpty().length) body else entry.textPreview
+    private fun incompleteText(entry: TransferHistoryEntry, body: String?, retained: String?): HistoryTextContent {
         diagnostics.record(
             level = DiagnosticLevel.WARN,
             stage = DiagnosticStage.STORAGE,
@@ -327,8 +338,7 @@ class TransferHistoryRepository(
         sweepOrphans: Boolean = true,
     ): HistoryCleanupSummary = withContext(writeDispatcher) {
         val summary = runCleanupLocked(policy = policy, sweepOrphans = sweepOrphans, trigger = TRIGGER_MANUAL)
-        writesSinceAutoCleanup = 0
-        lastAutoCleanupEpochMs = nowEpochMs()
+        cleanupState = longArrayOf(0L, nowEpochMs())
         summary
     }
 
@@ -386,27 +396,12 @@ class TransferHistoryRepository(
                 diagnosticOpId = diagnosticOpId,
             )
             val rowId = store.insert(record)
-            deletions.track(receipt, rowId)
+            // A committed row owns its spill even if a later callback fails.
             spilledFile = null
-            bumpChangeVersion()
-            diagnostics.record(
-                level = DiagnosticLevel.DEBUG,
-                stage = DiagnosticStage.STORAGE,
-                event = "history.recorded",
-                opId = diagnosticOpId,
-                deviceId = peerDeviceId,
-                fields = mapOf(
-                    "type" to HistoryContentType.TEXT.name,
-                    "direction" to direction.name,
-                    "sizeBytes" to prepared.byteSize.toString(),
-                    "spilled" to (prepared.payloadFileName != null).toString(),
-                ),
-            )
-            maybeRunPiggybackedCleanup(timestampMs)
+            afterInsert(record, receipt, rowId, "spilled" to (prepared.payloadFileName != null).toString())
         } catch (err: Throwable) {
-            if (spilledFile != null) {
-                spillStore.deleteSpilledFile(spilledFile)
-            }
+            spilledFile?.let(spillStore::deleteSpilledFile)
+            if (err is CancellationException) throw err
             recordWriteFailure(err, diagnosticOpId, peerDeviceId, HistoryContentType.TEXT)
         }
     }
@@ -449,37 +444,42 @@ class TransferHistoryRepository(
                 diagnosticOpId = diagnosticOpId,
             )
             val rowId = store.insert(record)
-            deletions.track(receipt, rowId)
-            bumpChangeVersion()
-            diagnostics.record(
-                level = DiagnosticLevel.DEBUG,
-                stage = DiagnosticStage.STORAGE,
-                event = "history.recorded",
-                opId = diagnosticOpId,
-                deviceId = peerDeviceId,
-                fields = mapOf(
-                    "type" to contentType.name,
-                    "direction" to direction.name,
-                    "sizeBytes" to payload.totalBytes.toString(),
-                    "itemCount" to (payload.totalFileCount + payload.totalDirectoryCount).toString(),
-                ),
-            )
-            maybeRunPiggybackedCleanup(timestampMs)
+            afterInsert(record, receipt, rowId, "itemCount" to (payload.totalFileCount + payload.totalDirectoryCount).toString())
         } catch (err: Throwable) {
+            if (err is CancellationException) throw err
             recordWriteFailure(err, diagnosticOpId, peerDeviceId, explicitType ?: HistoryContentType.BATCH)
         }
     }
 
-    private fun maybeRunPiggybackedCleanup(nowMs: Long) {
-        writesSinceAutoCleanup++
-        val hitWriteQuota = writesSinceAutoCleanup >= autoCleanupWriteInterval
-        val hitTimeQuota = isTimeThrottleElapsedLocked(nowMs)
-        if (!hitWriteQuota && !hitTimeQuota) return
+    private fun afterInsert(
+        record: NewHistoryRecord,
+        receipt: IncomingRecord?,
+        rowId: Long,
+        detail: Pair<String, String>,
+    ) {
+        deletions.track(receipt, rowId)
+        bumpChangeVersion()
+        diagnostics.record(
+            level = DiagnosticLevel.DEBUG,
+            stage = DiagnosticStage.STORAGE,
+            event = "history.recorded",
+            opId = record.diagnosticOpId,
+            deviceId = record.peerDeviceId,
+            fields = mapOf(
+                "type" to record.contentType.name,
+                "direction" to record.direction.name,
+                "sizeBytes" to record.dataSizeBytes.toString(),
+                detail,
+            ),
+        )
+        maybeRunPiggybackedCleanup(record.createdAtEpochMs)
+    }
 
+    private fun maybeRunPiggybackedCleanup(nowMs: Long) {
+        if (!cleanupDue(true, nowMs)) return
         val policy = retentionPolicyProvider()
         if (policy.sanitizedMaxDays == 0 && policy.sanitizedMaxCount == 0) {
-            writesSinceAutoCleanup = 0
-            lastAutoCleanupEpochMs = nowMs
+            cleanupState = longArrayOf(0L, nowMs)
             return
         }
         executeAutoCleanupLocked(
@@ -494,7 +494,7 @@ class TransferHistoryRepository(
         if (policy.sanitizedMaxDays == 0 && policy.sanitizedMaxCount == 0) {
             return HistoryCleanupSummary()
         }
-        if (!isTimeThrottleElapsedLocked(nowMs)) {
+        if (!cleanupDue(false, nowMs)) {
             return HistoryCleanupSummary()
         }
         return executeAutoCleanupLocked(
@@ -504,15 +504,9 @@ class TransferHistoryRepository(
         )
     }
 
-    private fun isTimeThrottleElapsedLocked(nowMs: Long): Boolean {
-        if (lastAutoCleanupEpochMs == 0L) return true
-        if (nowMs < lastAutoCleanupEpochMs) {
-            // Clamp backward wall-clock jumps so throttling recovers instead of stalling indefinitely.
-            lastAutoCleanupEpochMs = nowMs
-            return false
-        }
-        return (nowMs - lastAutoCleanupEpochMs) >= autoCleanupTimeIntervalMs
-    }
+    private fun cleanupDue(write: Boolean, nowMs: Long) = RustRuntime.cleanupDue(
+        cleanupState, write, nowMs, autoCleanupWriteInterval, autoCleanupTimeIntervalMs,
+    )
 
     private fun executeAutoCleanupLocked(
         nowMs: Long,
@@ -522,8 +516,7 @@ class TransferHistoryRepository(
         if (policy.sanitizedMaxDays == 0 && policy.sanitizedMaxCount == 0) {
             return HistoryCleanupSummary()
         }
-        writesSinceAutoCleanup = 0
-        lastAutoCleanupEpochMs = nowMs
+        cleanupState = longArrayOf(0L, nowMs)
         return try {
             runCleanupLocked(
                 policy = policy,
@@ -552,21 +545,20 @@ class TransferHistoryRepository(
         sweepOrphans: Boolean,
         trigger: String,
     ): HistoryCleanupSummary {
-        val maxDays = policy.sanitizedMaxDays
-        val maxCount = policy.sanitizedMaxCount
+        val limits = LongArray(2)
+        val steps = RustRuntime.historyRetention(policy.maxDays, policy.maxCount, nowEpochMs(), limits)
         val removedPayloadFiles = ArrayList<String>()
 
-        val deletedByAge = if (maxDays > 0) {
-            val cutoffMs = nowEpochMs() - TimeUnit.DAYS.toMillis(maxDays.toLong())
-            val batch = store.deleteExpired(cutoffMs)
+        val deletedByAge = if (steps and 1 != 0) {
+            val batch = store.deleteExpired(limits[0])
             removedPayloadFiles.addAll(batch.removedPayloadFiles)
             batch.deletedRows
         } else {
             0
         }
 
-        val deletedByCount = if (maxCount > 0) {
-            val batch = store.deleteExcess(maxCount)
+        val deletedByCount = if (steps and 2 != 0) {
+            val batch = store.deleteExcess(limits[1].toInt())
             removedPayloadFiles.addAll(batch.removedPayloadFiles)
             batch.deletedRows
         } else {

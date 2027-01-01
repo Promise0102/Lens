@@ -2,21 +2,22 @@
 #include <optional>
 #include <string>
 #include <string_view>
-#include <utility>
+
+struct LensBackdrop;
 
 namespace lume::shell {
 class HomeBackdropSession final {
 public:
-    explicit HomeBackdropSession(std::string file) : file_(std::move(file)) {}
+    explicit HomeBackdropSession(const std::string& file);
+    ~HomeBackdropSession();
+    HomeBackdropSession(const HomeBackdropSession&) = delete;
+    HomeBackdropSession& operator=(const HomeBackdropSession&) = delete;
     void Restore();
     std::wstring State() const;
     std::optional<std::wstring> HandleMessage(std::wstring_view raw);
-    std::string_view VisibleMaterial() const {return transparency_ ? std::string_view(material_) : "none";}
+    std::string_view VisibleMaterial() const;
 
 private:
-    std::string file_;
-    std::string material_="liquid-glass";
-    int transparency_=100;
-    bool saveError_=false;
+    LensBackdrop* host_;
 };
 } // namespace lume::shell

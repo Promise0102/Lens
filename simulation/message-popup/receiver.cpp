@@ -8,17 +8,23 @@ void Log(std::string_view,std::string_view){}
 }
 int main(int argc,char** argv){
     using namespace lume::platform::windows;
-    if(argc>1&&std::string_view(argv[1])=="--brim"){
-        assert(InvokeBrim({{"op","chatTest"}}).value("ok",false));
+    if(argc>1&&(std::string_view(argv[1])=="--brim"||std::string_view(argv[1])=="--brim-native")){
+        const auto native=InvokeBrim({{"op","toast"},{"appId","Weixin"},{"lines",{"群","乙: [Photo]","第二行"}}});
+        assert(native.at("source")=="wechat"&&native.at("title")=="群"&&native.at("body")=="乙: [图片]\n第二行");
+        assert(InvokeBrim({{"op","toast"},{"appId","Chrome"},{"lines",{"QQ","Codex"}}}).empty());
         const auto log=InvokeBrim({{"op","toastTest"}});
         assert(log.value("reconcile",false)&&log.at("items").size()==2);
         assert(log.at("items").at(0).at("id")==12&&log.at("items").at(1).at("app")=="QQ");
+        assert(!GetModuleHandleW(L"hostfxr.dll")&&!GetModuleHandleW(L"coreclr.dll"));
+        std::puts("PASS: synthetic event batch, toast identity and media labels in Rust alone");
+        assert(InvokeBrim({{"op","chatTest"}}).value("ok",false));
         popup::Content media;
         media.Add(L"测试群",true);media.Add(L"小林：[Photo]",false);media.Add(L"第二行",false);
         ReceivedIslandNotification message{"wechat","w",{},{}};
         media.PublishToast(message,L"Weixin",L"微信");
         assert(message.title==L"测试群"&&message.body==L"小林：[图片]\n第二行");
-        std::puts("PASS: linked BrimDeck C# source and multiline media placeholder");
+        assert(!GetModuleHandleW(L"hostfxr.dll")&&!GetModuleHandleW(L"coreclr.dll"));
+        std::puts("PASS: Rust snapshot changes and multiline media placeholder without .NET");
     }
     NotificationReceiverOptions all{true,true,true,true};
     NotificationReceiverOptions qq{true,true,false,true};
@@ -196,13 +202,13 @@ int main(int argc,char** argv){
     assert(burst.Accept(hash1,popup::Origin::Summary,280));
     popup::BannerVersion version;
     std::uint64_t serial=0;
-    assert(version.Update({"qq","",{},L"甲"},serial)&&version.label==1);
-    assert(version.Update({"qq","",L"甲",L"第一行"},serial)&&version.label==1);
-    assert(version.Update({"qq","",L"甲",L"第一行\n第二行"},serial)&&version.label==1);
+    assert(version.Update({"qq","",{},L"甲"},serial)&&version.state.label==1);
+    assert(version.Update({"qq","",L"甲",L"第一行"},serial)&&version.state.label==1);
+    assert(version.Update({"qq","",L"甲",L"第一行\n第二行"},serial)&&version.state.label==1);
     assert(!version.Update({"qq","",L"甲",L"第一行\n第二行"},serial));
-    assert(version.Update({"qq","",L"乙",L"第一行\n第二行"},serial)&&version.label==2);
-    assert(version.Update({"qq","",L"乙",L"下一条"},serial)&&version.label==3);
-    assert(version.Update({"wechat","",L"乙",L"下一条"},serial)&&version.label==4);
+    assert(version.Update({"qq","",L"乙",L"第一行\n第二行"},serial)&&version.state.label==2);
+    assert(version.Update({"qq","",L"乙",L"下一条"},serial)&&version.state.label==3);
+    assert(version.Update({"wechat","",L"乙",L"下一条"},serial)&&version.state.label==4);
     std::puts("PASS: AI application IDs and opt-in, locked/denied states, WeChat process boundaries and new rows, QQ groups, multiline text, banner revisions and per-occurrence dedup. Synthetic values only.");
 
 }

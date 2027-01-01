@@ -17,6 +17,8 @@ import com.doraemon.windsend.feedback.RecoveryResult
 import com.doraemon.windsend.io.SaveDirectoryConfig
 import com.doraemon.windsend.transfer.TransferOutcome
 import com.doraemon.windsend.ui.feedback.ActionFeedback
+import com.doraemon.windsend.ui.rust.RustUi
+import com.doraemon.windsend.ui.rust.bit
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -55,9 +57,7 @@ internal class FeedbackSession(
     fun postFeedback(value: ActionFeedback) = post(FeedbackMessage.Ready(value))
 
     fun showCompletions(batch: List<AppCompletion>, directories: SaveDirectoryConfig) {
-        val messages = batch.map { it.toMessage(directories) }.filterNot { it.isWithdrawn }
-        val latest = messages.lastOrNull() ?: return
-        replace(latest, messages.dropLast(1))
+        present(batch.map { it.toMessage(directories) })
     }
 
     private fun AppCompletion.toMessage(directories: SaveDirectoryConfig): FeedbackMessage = when (this) {
@@ -76,24 +76,35 @@ internal class FeedbackSession(
         }
     }
 
-    fun post(message: FeedbackMessage) {
-        if (!message.isWithdrawn) replace(message, emptyList())
-    }
+    fun post(message: FeedbackMessage) = present(listOf(message))
 
-    private fun replace(message: FeedbackMessage, prior: List<FeedbackMessage>) {
-        val currentId = (message as? FeedbackMessage.Receipt)?.opId
+    private fun present(batch: List<FeedbackMessage>) {
         val previous = feedback?.message as? FeedbackMessage.Receipt
-        if (currentId != null) recoveries.onPresented(currentId)
+        val ids = mutableMapOf<String, Int>()
+        fun role(message: FeedbackMessage?) = when {
+            message == null || message.isWithdrawn -> 0
+            message is FailedCompletion -> 2
+            message is FeedbackMessage.Receipt -> ids.getOrPut(message.opId) { ids.size + 3 }
+            else -> 1
+        }
+        val plan = RustUi.page(52, IntArray(batch.size + 1) { role(if (it == 0) previous else batch[it - 1]) })
+        if (plan.isEmpty()) return
+        val message = batch[plan[0]]
+        if (message is FeedbackMessage.Receipt) recoveries.onPresented(message.opId)
         pendingUpdate = null
         val entryId = ++lastEntryId
         val interrupted = mutableSetOf<String>()
-        // Surface a review shortcut only on the interruption, never on unrelated later successes.
+        val failures = mutableListOf<FailedCompletion>()
         fun interrupt(result: FeedbackMessage.Receipt, reason: CopyDeferral) {
-            if (result.opId == currentId) return
             if (recoveries.defer(result.offer, reason)) interrupted.add(result.opId)
         }
-        if (previous != null) interrupt(previous, CopyDeferral.REPLACED)
-        val summary = summarize(prior) { interrupt(it, CopyDeferral.BATCH) }
+        if (plan[2] != 0) interrupt(checkNotNull(previous), CopyDeferral.REPLACED)
+        for (i in 3 until plan.size) {
+            val slot = plan[i]
+            if (slot < 0) failures.add(batch[-slot - 1] as FailedCompletion)
+            else interrupt(batch[slot] as FeedbackMessage.Receipt, CopyDeferral.BATCH)
+        }
+        val summary = if (plan[1] == 0) null else EarlierResults(plan[1], failures)
         current = FeedbackEntry(entryId, message, summary, interrupted)
         summary?.failures?.forEach { failure ->
             diagnostics.record(
@@ -105,25 +116,6 @@ internal class FeedbackSession(
                 ),
             )
         }
-    }
-
-    // Prior successes must not build file actions or compete with the current result for the bar.
-    private inline fun summarize(
-        prior: List<FeedbackMessage>,
-        onReceipt: (FeedbackMessage.Receipt) -> Unit,
-    ): EarlierResults? {
-        if (prior.isEmpty()) return null
-        val failures = prior.mapNotNull { result ->
-            when (result) {
-                is FailedCompletion -> result
-                is FeedbackMessage.Receipt -> {
-                    onReceipt(result)
-                    null
-                }
-                else -> null
-            }
-        }
-        return EarlierResults(prior.size, failures)
     }
 
     fun onHistoryCopied(opId: String) {
@@ -165,7 +157,19 @@ internal class FeedbackSession(
             onStart = { pendingUpdate = update },
         ) { result ->
             val next = offer.message(result)
-            if (pendingUpdate !== update) {
+            val owner = when (update) {
+                is Update.Refresh -> update.owner
+                is Update.Selection -> update.batch
+            }
+            val previous = owner?.message
+            val earlier = owner?.earlier
+            val plan = RustUi.page(53, intArrayOf(
+                (pendingUpdate === update).bit(), (update is Update.Selection).bit(),
+                (owner != null && feedback === owner).bit(),
+                when (previous) { is FailedCompletion -> 2; is FeedbackMessage.Receipt -> 3; else -> 1 },
+                earlier?.count ?: 0, earlier?.failures?.size ?: 0,
+            ))
+            if (plan[0] == 0) {
                 val deferred = recoveries.defer((next as? FeedbackMessage.Receipt)?.offer, CopyDeferral.LATE)
                 if (!deferred) {
                     diagnostics.record(
@@ -177,31 +181,22 @@ internal class FeedbackSession(
                 return@start
             }
             pendingUpdate = null
-            when (update) {
-                // Refreshing the current result must not discard diagnostics from its batch.
-                is Update.Refresh -> if (feedback === update.owner) {
-                    current = update.owner.copy(id = ++lastEntryId, result = next)
+            when (plan[0]) {
+                1 -> current = checkNotNull(owner).copy(id = ++lastEntryId, result = next)
+                3 -> post(next)
+                4 -> {
+                    val interrupted = checkNotNull(owner).interruptedIds.toMutableSet()
+                    interrupted.remove(offer.target.opId)
+                    if (plan[1] != 0 && previous is FeedbackMessage.Receipt &&
+                        recoveries.defer(previous.offer, CopyDeferral.REPLACED)
+                    ) interrupted.add(previous.opId)
+                    val summary = if (plan[2] != 0) {
+                        EarlierResults(plan[3], earlier?.failures.orEmpty() + (previous as FailedCompletion))
+                    } else earlier
+                    current = FeedbackEntry(++lastEntryId, next, summary, interrupted)
                 }
-                is Update.Selection -> promote(offer.target.opId, next, update.batch)
             }
         }
-    }
-
-    // Selecting a member of the displayed batch exchanges its place with the latest result.
-    // A selection from an older batch is a new action and must not inherit unrelated diagnostics.
-    private fun promote(id: String, next: FeedbackMessage, batch: FeedbackEntry?) {
-        if (batch == null || feedback !== batch) return post(next)
-        val interrupted = batch.interruptedIds.toMutableSet()
-        interrupted.remove(id)
-        val previous = batch.message
-        if (previous is FeedbackMessage.Receipt && recoveries.defer(previous.offer, CopyDeferral.REPLACED)) {
-            interrupted.add(previous.opId)
-        }
-        val earlier = if (previous is FailedCompletion) {
-            val failures = batch.earlier?.failures.orEmpty() + previous
-            EarlierResults(maxOf(failures.size, batch.earlier?.count ?: 0), failures)
-        } else batch.earlier
-        current = FeedbackEntry(++lastEntryId, next, earlier, interrupted)
     }
 
     private fun CopyOffer.message(recovery: RecoveryResult): FeedbackMessage = when (recovery) {

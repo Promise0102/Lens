@@ -153,7 +153,7 @@ void ResetCurrentStyle() {
 void Preferences() {
     Files files;files.values["island.json"]="main settings remain separate";
     shell::IslandToolsPreferences preferences(files,"island.json");
-    Check(files.writes==0&&preferences.Snapshot().clipboardLimit==20&&preferences.Error().empty(),"fresh tools settings are read-only defaults");
+    Check(files.writes==0&&!preferences.Snapshot().clipboardEnabled&&preferences.Snapshot().stashEnabled&&preferences.Snapshot().clipboardLimit==20&&preferences.Error().empty(),"fresh tools settings are read-only defaults");
     const shell::IslandToolsSettings next{false,false,1000};
     Check(preferences.Commit(next),"all settings atomically save");
     const auto original=files.values["island.json.tools-settings"];
@@ -174,7 +174,7 @@ void Preferences() {
         R"({"version":1.0,"preferences":{"clipboardEnabled":false,"stashEnabled":true,"clipboardLimit":20}})"}) {
         files.values["bad.json.tools-settings"]=invalid;const auto writes=files.writes;
         shell::IslandToolsPreferences bad(files,"bad.json");
-        Check(bad.Error()=="load"&&bad.Snapshot().clipboardEnabled&&bad.Snapshot().stashEnabled&&bad.Snapshot().clipboardLimit==20&&
+        Check(bad.Error()=="load"&&!bad.Snapshot().clipboardEnabled&&bad.Snapshot().stashEnabled&&bad.Snapshot().clipboardLimit==20&&
             files.writes==writes&&files.values["bad.json.tools-settings"]==invalid,"malformed settings use complete defaults without replacing the original file");
     }
 }
@@ -194,11 +194,17 @@ void Commands() {
     state=Set(session,"stashEnabled",false);Check(state["result"]=="applied"&&state["error"]=="save"&&state["saved"]==false&&state["preferences"]==confirmed,"failed bridge save leaves runtime preferences unchanged");
     files.failRename=false;
     for(const char* action:{"copy","remove"}) {
+        state=Send(session,{{"action",action},{"id","45"}});
+        Check(state["error"]=="invalid"&&state["items"].empty()&&state["saved"]==false,"disabled clipboard rejects history operations");
+    }
+    Check(Set(session,"clipboardEnabled",true)["saved"]==true,"explicit consent enables history operations");
+    for(const char* action:{"copy","remove"}) {
         state=Send(session,{{"action",action},{"id","18446744073709551615"}});
         Check(state["result"]==(std::string(action)=="copy"?"copied":"removed")&&state["error"]=="missing"&&state["saved"]==false,"missing IDs acknowledge their original action");
         for(const auto* id:{"0","01","-1","1.0","18446744073709551616",""})
             Check(Send(session,{{"action",action},{"id",id}})["error"]=="invalid","IDs are exact nonzero uint64 decimal strings");
     }
+    Check(Set(session,"clipboardEnabled",false)["saved"]==true,"restoring opt-out preserves confirmed settings");
     Check(!Dispatcher(),"tools bridge creates no persistent dispatcher before an active watch");
     Send(session,{{"action","watch"},{"value",true}});Check(!Dispatcher(),"hidden manager does not create a watcher dispatcher");
     session.SetToolsVisible(true);Send(session,{{"action","watch"},{"value",true}});
@@ -229,11 +235,27 @@ void History() {
         shell::DynamicIslandSessionOptions options;options.preferencesPath=text::Utf8(preferences.wstring());
         unsigned updates=0;options.notify=[&](const std::wstring& raw){if(Json::parse(raw).value("type","")=="island-tools-state")++updates;};
         shell::DynamicIslandSession session(GetModuleHandleW(nullptr),options);
-        auto state=Snapshot(session);Check(state["items"].size()==2&&state["stashCount"]==1,"local encrypted history and staging are visible to the management bridge");
+        auto state=Snapshot(session);
+        Check(state["items"].empty()&&state["stashCount"]==1,"disabled capture withholds existing history without hiding the tray");
+        state=Set(session,"clipboardEnabled",true);Check(state["items"].size()==2&&state["stashCount"]==1,"local encrypted history and staging are visible to the management bridge");
         Check(state["items"][0]["id"]==fileId&&state["items"][0]["kind"]=="files"&&state["items"][0]["detail"].get<std::string>().find("one.txt")!=std::string::npos&&
             state["items"][1]["id"]==textId&&state["items"][1]["text"]==text::Utf8(L"本地历史\nclipboard text"),"snapshot preserves stable string IDs, native file kind and Unicode text");
         session.SetToolsVisible(true);Send(session,{{"action","watch"},{"value",true}});
         SendMessageW(Dispatcher(),WM_TIMER,1,0);Check(updates==1,"active watcher updates reach the UI-thread notify port");
+        const auto oldPreview=L"@"+text::Wide(Json{{"version",1},{"scope","island-tools"},{"action","preview"},
+            {"requestId",1},{"id",textId},{"revision",state["revision"]}}.dump());
+        const auto authorized=session.HandleTools(oldPreview);
+        Check(authorized&&!authorized->empty()&&authorized->front()==L'@'&&Json::parse(authorized->substr(1))["kind"]=="text","explicit consent enables private previews");
+        state=Set(session,"clipboardEnabled",false);
+        Check(!session.HandleTools(oldPreview)&&state["items"].empty()&&state["stashCount"]==1,"opt-out hides history and blocks late previews");
+        for(const char* action:{"copy","remove"}){
+            state=Send(session,{{"action",action},{"id",textId}});
+            Check(state["error"]=="invalid"&&state["items"].empty(),"late command cannot access a disabled clipboard");
+        }
+        state=Set(session,"clipboardEnabled",true);
+        const auto stale=session.HandleTools(oldPreview);
+        Check(stale&&!stale->empty()&&stale->front()==L'@'&&Json::parse(stale->substr(1))["kind"]=="missing","an earlier preview revision stays stale after new consent");
+        Check(state["items"].size()==2&&state["items"][1]["id"]==textId,"re-enabling keeps the previous stable ID");
         state=Send(session,{{"action","remove"},{"id",textId}});
         Check(state["result"]=="removed"&&state["error"]==""&&state["saved"]==true&&state["items"].size()==1&&state["items"][0]["id"]==fileId,"remove addresses stable ID and keeps the other history item");
         Check(Send(session,{{"action","watch"},{"value",false}})["items"].empty(),"watch cancellation never reserializes private history");

@@ -1,5 +1,7 @@
 package com.doraemon.windsend.platform
 
+import com.doraemon.windsend.runtime.RustRuntime
+
 enum class ClipboardWriteResult {
     WRITTEN,
     NEWER_CLIP,
@@ -25,11 +27,11 @@ internal inline fun PrimaryClipMetadata.publishIfCurrent(
     requestedAtMillis: Long,
     write: () -> Boolean,
 ): ClipboardWriteResult {
-    when (this) {
-        PrimaryClipMetadata.Empty -> Unit
-        is PrimaryClipMetadata.Unavailable -> return ClipboardWriteResult.UNVERIFIED_CLIP
-        is PrimaryClipMetadata.Timestamped ->
-            if (timestampMillis > requestedAtMillis) return ClipboardWriteResult.NEWER_CLIP
+    val current = (this as? PrimaryClipMetadata.Timestamped)?.timestampMillis
+    when (RustRuntime.publication(this == PrimaryClipMetadata.Empty, current != null, current ?: 0L, requestedAtMillis)) {
+        1 -> Unit
+        2 -> return ClipboardWriteResult.NEWER_CLIP
+        else -> return ClipboardWriteResult.UNVERIFIED_CLIP
     }
     return if (write()) ClipboardWriteResult.WRITTEN else ClipboardWriteResult.FAILED
 }

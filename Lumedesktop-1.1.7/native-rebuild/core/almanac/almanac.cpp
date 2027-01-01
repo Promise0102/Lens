@@ -1,29 +1,43 @@
 #include "core/almanac/almanac.h"
 #include "core/calendar/lunar_calendar.h"
+#include "core/widget/widget_bridge.h"
 #include <cstdint>
+#include <array>
 namespace lume::almanac {
 namespace {
 #include "core/almanac/almanac_data.inc"
 #include "core/almanac/almanac_directions.inc"
-int BeforeYear(int year){const int y=year-1;return y*365+y/4-y/100+y/400;}
-std::string_view String(std::uint16_t index){return kStrings+kOffsets[index];}
-std::vector<std::string_view> Activities(std::uint16_t index){
-    const auto span=kLists[index];std::vector<std::string_view> out;out.reserve(span.count);
-    for(std::uint32_t i=0;i<span.count;++i)out.push_back(String(kItems[span.offset+i]));
-    return out;
-}
+using namespace widget::bridge;
+template<class T>struct Slice{const T* data;std::size_t len;};
+template<class T,std::size_t N>constexpr Slice<T> Span(const T(&a)[N]){return {a,N};}
+struct Direction {Str stem;Str positions[4];};
+struct Tables {
+    Slice<char> strings;Slice<std::uint32_t> offsets;
+    Slice<std::uint16_t> years,cycles,items;Slice<ListSpan> lists;
+    Slice<std::uint8_t> dayCycles;Slice<std::uint16_t> dayLists;Slice<Direction> directions;
+};
+struct Output {Str year;Sink cycle;Str positions[4];Day* ctx;bool (*push)(Day*,std::size_t,Str);};
+extern "C" bool lens_almanac_lookup(const Tables*,int,calendar::Date,Output*);
 }
 std::optional<Day> Lookup(calendar::Date date){
-    if(date.year<1900||date.year>2100||!calendar::IsValidDate(date))return {};
-    const auto index=BeforeYear(date.year)-BeforeYear(1900)+calendar::DayOfYear(date)-1;
-    constexpr std::string_view week[]={u8"日",u8"一",u8"二",u8"三",u8"四",u8"五",u8"六"};
-    Day day;day.lunarDate=calendar::LookupLunar(date).lunarDate;
-    day.year=String(kYears[kDayCycles[index*3]]);
-    day.cycle=std::string(String(kCycles[kDayCycles[index*3+1]]))+u8"月 "+
-        std::string(String(kCycles[kDayCycles[index*3+2]]))+u8"日 周"+std::string(week[calendar::Weekday(date)]);
-    day.yi=Activities(kDayLists[index*2]);day.ji=Activities(kDayLists[index*2+1]);
-    const auto cycle=String(kCycles[kDayCycles[index*3+2]]);
-    for(const auto& row:kDirections)if(cycle.substr(0,row.stem.size())==row.stem){day.directions=row.positions;break;}
+    static const auto dirs=[]{
+        std::array<Direction,std::size(kDirections)> values{};
+        for(std::size_t i=0;i<values.size();++i){
+            const auto& p=kDirections[i].positions;
+            values[i]={Text(kDirections[i].stem),{Text(p.wealth),Text(p.joy),Text(p.fortune),Text(p.yangNoble)}};
+        }
+        return values;
+    }();
+    static const Tables tables{Span(kStrings),Span(kOffsets),Span(kYears),Span(kCycles),Span(kItems),
+        Span(kLists),Span(kDayCycles),Span(kDayLists),{dirs.data(),dirs.size()}};
+    Day day;
+    Output out{{},To(day.cycle),{},&day,[](Day* d,std::size_t slot,Str text) noexcept {
+        try{(slot?d->ji:d->yi).push_back(text.View());return true;}catch(...){return false;}
+    }};
+    if(!lens_almanac_lookup(&tables,calendar::lens_lunar_index(date),date,&out))return {};
+    day.lunarDate=calendar::LookupLunar(date).lunarDate;
+    day.year=out.year.View();
+    day.directions={out.positions[0].View(),out.positions[1].View(),out.positions[2].View(),out.positions[3].View()};
     return day;
 }
 }

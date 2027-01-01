@@ -3,12 +3,13 @@ import { modules, widgets, localizedItem } from "./catalog.js";
 import { t } from "./localization.js";
 import { searchCatalog, taskbarDisplayedPreferences, organizerDisplayedEnabled } from "./state.js";
 import { organizerStatus } from "./organizer.js";
-import {homeModules,homeDescription,homeIcon,homePreview} from './desktop-home.js';
+import homeModel from './home-model.js';
+import {homeDescription,homeIcon,homePreview} from './desktop-home.js';
 
 export function toolbar(query = "", searching = false, filter = 'all') {
   const title = searching ? t("搜索结果","Search results") : t("桌面美化","Desktop styles");
   const previous = searching ? back(t("返回桌面美化","Back to desktop styles")) : "";
-  const filters=[['all',t('全部','All')],['on',t('已开启','Enabled')],['off',t('未开启','Disabled')]];
+  const filters=homeModel.filters.map(([value,zh,en])=>[value,t(zh,en)]);
   return `<header class="ModuleToolbar desktop-toolbar">
     ${previous}
     <h1 class="DesktopTitle">${title}</h1>
@@ -51,19 +52,21 @@ export function card(item, state, isWidget = false, home = false) {
       <span class="Toggle">${toggle(pet.enabled,display.title,'bongoCat-toggle',pet.pending,false,'bongoCat-status')}</span>
     </label></article>`;
   }
-  const supported = ["clock","calendar","performance","pomodoro","countdown","moments","spectrum","almanac","todayTodo","weather","organizer","icons","taskbar","minimize","radial","dock","dynamicIsland","music","notes","middleClose","mifi","systemGlass","link","clipboard"].includes(item.id);
+  // Existing callers may supply only the ID, display title and toggle flag.
+  // Always obtain commands and pending states from the registered module.
+  const binding = modules.find(entry => entry.id === item.id);
+  const supported = !!binding?.action || ["clock","calendar","performance","pomodoro","countdown","moments","spectrum","almanac","todayTodo","weather","music","notes"].includes(item.id);
   const preferences = item.id==='music'?state.musicDesktop:item.id==='notes'?state.notes:item.id==='taskbar'?taskbarDisplayedPreferences(state):state[item.id];
   const enabled = item.id==='organizer'?organizerDisplayedEnabled(state):supported && !!preferences?.enabled;
   const status = item.id === "clock" ? state.status : state[`${item.id}Status`];
-  const pending = item.id==='music'||item.id==='notes'?!!preferences?.pending:
-    status === "saving" || (["taskbar","minimize","radial","dock","dynamicIsland","middleClose","mifi","systemGlass","link","clipboard"].includes(item.id) && status === "loading") ||
-    (["systemGlass","link","clipboard"].includes(item.id) && status==="unavailable");
-  const action = item.id === "clock" ? "toggle" : item.id==="clipboard"?"paste-toggle":supported ? `${item.id}-toggle` : "unsupported";
+  const pending = binding?.pending ? binding.pending.includes(status) :
+    item.id==='music'||item.id==='notes' ? !!preferences?.pending : status==='saving';
+  const action = binding?.action ?? (item.id==="clock" ? "toggle" : supported ? item.id+"-toggle" : "unsupported");
   const busyLabel=item.id==='organizer'?`<span class="organizer-pending" data-organizer-pending role="status" ${pending?'':'hidden'}>${pending?h(organizerStatus(state)):''}</span>`:'';
   const control=toggle(enabled, display.title, action, supported ? pending : true);
   const organizerControl=item.id==='organizer'?control.replace('<button ',`<button aria-busy="${pending}" title="${pending?h(organizerStatus(state)):''}" `):control;
   const title=home&&item.id==='dock'?t('Dock 美化','Dock'):display.title;
-  const description=home?homeDescription(item.id,state,display.description):display.description;
+  const description=home?homeDescription(item.id,state,display.description,item.caption):display.description;
   const material=home&&item.id==='dock'?` data-material="${h(preferences.material)}"`:'';
   return `<article class="Card" data-module="${item.id}"${material} aria-label="${h(display.title)}${isWidget ? t("组件"," widget") : t("模块"," module")}${t("卡片"," card")}">
     <button class="OpenButton" data-open="${item.id}" aria-label="${h(t(`打开${display.title}设置`,`Open ${display.title} settings`))}">
@@ -74,7 +77,7 @@ export function card(item, state, isWidget = false, home = false) {
   </article>`;
 }
 export function catalog(state, isWidgets, filter='all') {
-  const items=isWidgets?widgets.filter(item=>!item.hidden):homeModules(modules);
+  const items=(isWidgets?widgets:homeModel.modules).filter(item=>!item.hidden);
   return `<div class="ExperienceRoot ${isWidgets?'widget-catalog':'home-surface'}">
     ${isWidgets?'':toolbar('',false,filter)}
     <div class="MarketShell"><section class="DesktopBeautyLayout">
