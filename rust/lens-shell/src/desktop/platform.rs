@@ -31,7 +31,7 @@ pub(super) trait Platform {
 pub(super) struct Win32;
 
 // The installer sets this token only during an approved in-place upgrade.
-const RESUME_VERSION: &str = "1.1.7.24";
+const RESUME_VERSION: &str = "1.1.7.25";
 
 fn approved_version(version: &[u16], n: u32) -> bool {
     version

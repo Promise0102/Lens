@@ -1,5 +1,10 @@
 // Only these exact bytes from previously shipped releases can be archived.
 pub const RETIRED: &[(&str, &str)] = &[
+    // Archive the earlier companion only if it matches the published APK.
+    (
+        r"Link\Android\LumaLink-1.8.1-Android.apk",
+        "F18132DBBD7CD1C45F33371853D4737B7268A462A37999FC7FBBFB6B3A84AD78",
+    ),
     // Exact desktop runtime files from v1.1.7.24. A modified or user-provided
     // file stays in place. The WiFi compatibility runtime is independent.
     (

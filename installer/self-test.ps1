@@ -70,9 +70,9 @@ try {
     [IO.File]::WriteAllText((Join-Path $root ('ui\'+[char]0x56fe+[char]0x6807+'.txt')),'package')
     [IO.File]::WriteAllText("$root\Data\mine.txt",'do not unpack')
     $oldTitle=([string][char]0x68f1)+[char]0x5149+[char]0x684c+[char]0x9762
-    New-LauncherFixture "$root\Lens.exe" 'Lens' 'Lens' '1.1.7.24'
+    New-LauncherFixture "$root\Lens.exe" 'Lens' 'Lens' '1.1.7.25'
     New-LauncherFixture "$sandbox\LumaDesk.exe" $oldTitle 'LumaDesk' '1.1.7.13'
-    New-LauncherFixture "$sandbox\newer\Lens.exe" 'Lens' 'Lens' '1.1.7.25'
+    New-LauncherFixture "$sandbox\newer\Lens.exe" 'Lens' 'Lens' '1.1.7.26'
     foreach ($rel in 'AppData\Engine\settings.ini','AppData\Engine\Mods\local@zen-startmenu-acrylic.ini',
         'AppData\Engine\Mods\local@zen-notificationcenter-acrylic.ini','AppData\Engine\Mods\local@windows-11-settings-styler-fork.ini',
         'AppData\Engine\Mods\64\local@zen-explorer-styler_1.dll','AppData\Engine\Mods\64\local@zen-startmenu-acrylic_2.dll',

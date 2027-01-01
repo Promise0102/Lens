@@ -7,8 +7,8 @@
 102 RCDATA "Desktop.zip"
 
 1 VERSIONINFO
- FILEVERSION 1,1,7,24
- PRODUCTVERSION 1,1,7,24
+ FILEVERSION 1,1,7,25
+ PRODUCTVERSION 1,1,7,25
  FILEOS 0x40004L
  FILETYPE 0x1L
 BEGIN
@@ -18,9 +18,9 @@ BEGIN
   BEGIN
    VALUE "CompanyName", "Lens"
    VALUE "FileDescription", "Lens 安装程序"
-   VALUE "FileVersion", "1.1.7.24"
+   VALUE "FileVersion", "1.1.7.25"
    VALUE "ProductName", "Lens 安装程序"
-   VALUE "ProductVersion", "1.1.7.24"
+   VALUE "ProductVersion", "1.1.7.25"
    VALUE "OriginalFilename", "Lens-Setup.exe"
   END
  END
@@ -37,7 +37,7 @@ FONT 10, "Microsoft YaHei UI", 400, 0, 0x86
 BEGIN
     ICON        101, 209, 15, 11, 26, 26, SS_REALSIZECONTROL
     LTEXT       "安装 Lens", 210, 51, 7, 248, 19, SS_NOPREFIX
-    LTEXT       "版本 1.1.7.24     ·     Windows x64     ·     离线安装", 211, 51, 26, 248, 14
+    LTEXT       "版本 1.1.7.25     ·     Windows x64     ·     离线安装", 211, 51, 26, 248, 14
     CONTROL     "", 212, "STATIC", SS_ETCHEDHORZ, 15, 45, 284, 1
     LTEXT       "安装位置", 201, 15, 52, 284, 13
     EDITTEXT    202, 15, 67, 227, 16, ES_AUTOHSCROLL | WS_TABSTOP | WS_BORDER

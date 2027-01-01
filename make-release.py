@@ -3,7 +3,7 @@ from pathlib import Path
 from zipfile import ZipFile, ZIP_DEFLATED, BadZipFile
 import argparse, configparser, hashlib, os, re, tomllib
 base = Path(__file__).resolve().parent
-ver = '1.1.7.24'
+ver = '1.1.7.25'
 title = 'Lens'
 stage = base / ('export-' + ver)
 glass_mods = {
@@ -109,7 +109,7 @@ def check_app(folder):
         digest=hashlib.file_digest(f,'sha256').hexdigest()
     if not pin or pin[1].lower()!=digest or pin[1].encode('ascii') not in required('Lens.exe').read_bytes():
         raise ValueError('LumaDrop SHA-256 mismatch. Rebuild LumaDrop, then Lens.exe and the staging folder.')
-    apk=required('Link/Android/LumaLink-1.8.1-Android.apk')
+    apk=required('Link/Android/LumaLink-1.8.2-Android.apk')
     try:
         with ZipFile(apk) as z:
             entries={p.filename for p in z.infolist() if p.file_size}
@@ -185,7 +185,7 @@ def source():
                     continue
                 if (d/filename).relative_to(base).as_posix() not in exclude and not filename.startswith(('.icon-', '.package-', '.copy-')):
                     yield d/filename
-    for item in ['.gitignore','.gitattributes','RUST-HANDOFF.md','package-local.ps1','prepare-explorer-glass.ps1','BUILD-LOCAL.md','使用说明.md','make-release.py','README.md','LICENSE','docs/THIRD-PARTY-NOTICES.txt','docs/images/music.png','docs/images/notifications.png']:
+    for item in ['.gitignore','.gitattributes','RUST-HANDOFF.md','package-local.ps1','prepare-explorer-glass.ps1','BUILD-LOCAL.md','使用说明.md','make-release.py','README.md','LICENSE','docs/THIRD-PARTY-NOTICES.txt','docs/images/music.png','docs/images/notifications.png','docs/images/lens-banner.svg','docs/images/desktop.png']:
         yield base/item
     for item in ['ui-simulation.cjs','render-card.in','render-card.ps1','test-appearance.ps1','appearance-test.cpp',
                  'measure-card.ps1','rust-model.ps1','host-libs.ps1','native-acceptance.ps1',

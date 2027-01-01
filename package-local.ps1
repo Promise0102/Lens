@@ -33,7 +33,7 @@ $desktopFiles=@('Lens.exe','LumeIconHost.exe','LumeGlass.dll','LumeGlass.NOTICE'
 $brimFile='Brim\lens_brim.dll'
 $wifiFiles=@('WiFi.exe','LICENSE.txt','OpenSource.txt','WebView2-LICENSE.txt','WebView2-NOTICE.txt')
 $drop=Join-Path $base 'LumaDrop\dist\LumaDrop.exe'
-$apk=Join-Path $base 'WindSend-Android\dist\LumaLink-1.8.1-Android.apk'
+$apk=Join-Path $base 'WindSend-Android\dist\LumaLink-1.8.2-Android.apk'
 if($UnsignedAndroidFixture){
     $apk=(Resolve-Path -LiteralPath $UnsignedAndroidFixture).Path
     if([IO.Path]::GetFileName($apk) -notmatch 'unsigned[.]apk$'){throw 'Expected an unsigned Android validation APK.'}
@@ -89,7 +89,7 @@ if((Get-FileHash -LiteralPath "$upstream\WindSend-S-Rust.exe").Hash -ne '264032B
 if((Get-FileHash -LiteralPath "$upstream\icon-192.png").Hash -ne '270072B2E2D1F1949D6AE50763F277D90395A7DC3F48F7964266A76F99B73E9F'){throw 'Unexpected WindSend icon'}
 New-Item -ItemType Directory -Path "$link\Android" -Force |Out-Null
 Copy-Item -LiteralPath "$upstream\WindSend-S-Rust.exe","$upstream\icon-192.png",$drop -Destination $link -Force
-Copy-Item -LiteralPath $apk -Destination "$link\Android\LumaLink-1.8.1-Android.apk" -Force
+Copy-Item -LiteralPath $apk -Destination "$link\Android\LumaLink-1.8.2-Android.apk" -Force
 if($UnsignedAndroidFixture){
     [IO.File]::WriteAllText("$link\Android\UNSIGNED-VALIDATION.txt",
         'Unsigned Android development build for ABI and package checks only. Do not install or publish.',[Text.UTF8Encoding]::new($false))

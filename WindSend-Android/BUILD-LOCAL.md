@@ -48,7 +48,7 @@ java -Xcheck:jni "-Djava.library.path=$test\debug" -cp $test com.doraemon.windse
 .\Build-Android.ps1
 ~~~
 
-本地文件位于 dist\LumaLink-1.8.1-Android.apk。脚本先执行 release 构建，再签名并核验签名、ZIP 对齐和应用包名，不会安装或连接手机。要只生成未签名包可传入 -Unsigned，依赖已缓存时可传入 -Offline。
+本地文件位于 dist\LumaLink-1.8.2-Android.apk。脚本先执行 release 构建，再签名并核验签名、ZIP 对齐和应用包名，不会安装或连接手机。要只生成未签名包可传入 -Unsigned，依赖已缓存时可传入 -Offline。
 
 ## 签名与升级
 
@@ -56,6 +56,6 @@ java -Xcheck:jni "-Djava.library.path=$test\debug" -cp $test com.doraemon.windse
 
 ## 灵动岛接收
 
-此版手机端保留 1.8.1 名称，versionCode 调至 1080200。升级需使用相同的签名。新版 Lens 与手机端均升级后，打开棱光互联即可让已配对电脑显示这台手机。只保存一台电脑时自动连接，多台电脑时在相应设备卡点「连接」。前台连接仅传文件，支持暂停和重试，不会读取剪贴板或接收电脑提醒。离开 App 会结束前台连接，请在传输完成前保持应用可见。若需要保持后台接收文件和任务提醒，仍须主动开启「后台互联」。手机和电脑需要通过可信 IPv4 私网直连，允许 TCP 6780。风传原有的快速配对与手机向电脑传输仍使用其设备设置中的端口。
+手机端版本为 1.8.2，versionCode 为 1080201。升级需使用相同的签名。新版 Lens 与手机端均升级后，打开棱光互联即可让已配对电脑显示这台手机。只保存一台电脑时自动连接，多台电脑时在相应设备卡点「连接」。前台连接仅传文件，支持暂停和重试，不会读取剪贴板或接收电脑提醒。离开 App 会结束前台连接，请在传输完成前保持应用可见。若需要保持后台接收文件和任务提醒，仍须主动开启「后台互联」。手机和电脑需要通过可信 IPv4 私网直连，允许 TCP 6780。风传原有的快速配对与手机向电脑传输仍使用其设备设置中的端口。
 
 只编译可用 -Unsigned，可用 -GradleHome 指定已有 Gradle 缓存的绝对目录。用 :app:testDebugUnitTest --tests com.doraemon.windsend.sync.IslandTargetTest 可运行配对选择与连接范围的合成单元测试。

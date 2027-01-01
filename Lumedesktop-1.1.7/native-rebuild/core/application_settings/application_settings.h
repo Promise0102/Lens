@@ -13,7 +13,7 @@
 namespace lume::ui { struct ApplicationSettingsPageCommand; }
 namespace lume::application_settings {
 namespace bridge { struct Request; struct Handle; }
-inline constexpr char CurrentVersion[] = "1.1.7.24";
+inline constexpr char CurrentVersion[] = "1.1.7.25";
 inline constexpr char NativeRuntime[] = "native-win32";
 inline constexpr char NativeChannel[] = "native-verification";
 inline constexpr char ManifestUrl[] = "https://lumedesktop.com/updates.json";

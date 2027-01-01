@@ -1,8 +1,8 @@
-# Lens构建说明
+# Lens 构建说明
 
-## 1.1.7.24 Rust 分支构建前检查
+## 1.1.7.25 发行版构建前检查
 
-本版更新了剪贴板浮窗、独立设置页和灵动岛重置预告。Android 版本名称仍为 1.8.1，版本代码为 1080200。请用原应用签名构建手机端以保留配对。桌面端和手机端使用同一版本的定向投送协议。风传本身保持上游版本。
+本版使用原生管理中心和 Rust 安装器。棱光互联的 Android 版本为 1.8.2，版本代码为 1080201。请用原应用签名构建手机端以保留配对。桌面端和手机端使用同一版本的定向投送协议。风传本身保持上游版本。
 
 模拟验证可用 simulation/link-host/run.ps1、simulation/link-host/receive.ps1、simulation/island-link/run.ps1、simulation/paste-popup/preview.ps1 和 simulation/drop-interop/run.ps1。运行 `.\simulation\paste-popup\worker.ps1` 可编译并执行快捷键和浮窗工作线程测试，不访问系统剪贴板。
 
@@ -97,14 +97,14 @@ node .\simulation\home-opacity\test.cjs --built
 ```powershell
 $out = (Get-Location).Path
 $widget = "$out\Lumedesktop-1.1.7\native-rebuild\platform\windows\widget_ui"
-$notices = "$out\export-1.1.7.24\notices"
+$notices = "$out\export-1.1.7.25\notices"
 New-Item -ItemType Directory -Path $notices -Force | Out-Null
 Copy-Item -LiteralPath "$widget\LICENSE" -Destination "$notices\WidgetUI-LICENSE.txt"
 Copy-Item -LiteralPath "$widget\SOURCES.md" -Destination "$notices\WidgetUI-SOURCES.md"
 # 默认使用 windows-release 预设的输出。自定义构建可追加 -BuildDir 并指定包含 Lens.exe 和 Brim 的目录。
-.\package-local.ps1 -ExistingLume $notices -OutputRoot "$out\export-1.1.7.24"
+.\package-local.ps1 -ExistingLume $notices -OutputRoot "$out\export-1.1.7.25"
 py -3.12 .\make-release.py app --out "$out\release"
-.\installer\build.ps1 -Package "$out\release\Lens-1.1.7.24-Windows-x64.zip" -Output "$out\release\Lens-1.1.7.24-Setup-x64.exe"
+.\installer\build.ps1 -Package "$out\release\Lens-1.1.7.25-Windows-x64.zip" -Output "$out\release\Lens-1.1.7.25-Setup-x64.exe"
 py -3.12 .\make-release.py source --out "$out\release"
 ```
 

@@ -9,7 +9,7 @@ void Check(bool ok, const char* reason) {
 }
 }
 int main() {
-    Check(std::string(CurrentVersion) == "1.1.7.24", "workspace identifies the 1.1.7.24 release");
+    Check(std::string(CurrentVersion) == "1.1.7.25", "workspace identifies the 1.1.7.25 release");
     Check(CompareVersions(CurrentVersion,"1.0.3.3")==1,"1.1.7 supersedes four-segment 1.0.3.3");
     Check(CompareVersions("1.0.3.2", "1.0.2.1") == 1, "release is newer than the accepted baseline");
     Check(CompareVersions("1.0.3.2", "1.0.3") == 1, "fourth version segment identifies the patch release");

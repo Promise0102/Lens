@@ -1,7 +1,7 @@
 #include "core/weather/weather_service.h"
 namespace lume::weather {
 using namespace bridge;
-Str bridge::ForecastAgent() noexcept { return Text("Lens/1.1.7.24 (Windows desktop weather; https://github.com/Promise0102/Lens)"); }
+Str bridge::ForecastAgent() noexcept { return Text("Lens/1.1.7.25 (Windows desktop weather; https://github.com/Promise0102/Lens)"); }
 extern "C" {
 void* lens_weather_provider_new();
 void lens_weather_provider_free(void*);

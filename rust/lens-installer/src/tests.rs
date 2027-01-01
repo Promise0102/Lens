@@ -325,7 +325,7 @@ fn glass_repair(release: &Release, bytes: &[u8], root: &Path) {
 }
 
 fn retirement(mut release: Release, bytes: &[u8], root: &Path) {
-    assert_eq!(release.retired.len(), 58);
+    assert_eq!(release.retired.len(), 59);
     for (name, digest) in &mut release.retired {
         let file = root.join(name);
         put(&file, "old release fixture");
@@ -501,6 +501,8 @@ fn staged_rust_package_upgrade_and_interrupted_rollback() {
         let transfer = prior.join(r"Link\config.yaml");
         let engine = prior.join(r"Glass\Windhawk\AppData\Engine\settings.ini");
         let prior_loader = prior.join("WebView2Loader.dll");
+        let old_phone = r"Link\Android\LumaLink-1.8.1-Android.apk";
+        let old_digest = sha256(&prior.join(old_phone)).unwrap();
         let existing = sha256(&prior.join(APP)).unwrap();
         let existing_loader = sha256(&prior_loader).unwrap();
         assert_ne!(existing, launcher);
@@ -510,6 +512,7 @@ fn staged_rust_package_upgrade_and_interrupted_rollback() {
         interrupt(&release, &bytes, &prior);
         assert_eq!(sha256(&prior.join(APP)).unwrap(), existing);
         assert_eq!(sha256(&prior_loader).unwrap(), existing_loader);
+        assert_eq!(sha256(&prior.join(old_phone)).unwrap(), old_digest);
         assert_eq!(text(&marker), "isolated");
         let restored = install(&release, &bytes, &prior).unwrap().unwrap();
         assert_eq!(sha256(&restored.join(APP)).unwrap(), existing);
@@ -522,6 +525,13 @@ fn staged_rust_package_upgrade_and_interrupted_rollback() {
         assert_eq!(text(&marker), "isolated");
         assert_eq!(text(&transfer), "fixture");
         assert!(!prior_loader.exists());
+        assert!(!prior.join(old_phone).exists());
+        assert_eq!(sha256(&restored.join(old_phone)).unwrap(), old_digest);
+        assert!(
+            prior
+                .join(r"Link\Android\LumaLink-1.8.2-Android.apk")
+                .is_file()
+        );
         assert!(!prior.join(r"Brim\Lens.Brim.dll").exists());
         assert!(prior.join(r"Brim\lens_brim.dll").is_file());
         assert!(install(&release, &bytes, &prior).unwrap().is_none());
@@ -532,7 +542,7 @@ fn staged_rust_package_upgrade_and_interrupted_rollback() {
     assert!(!root.join(r"ui-recovery\index.html").exists());
     assert!(root.join(r"Brim\lens_brim.dll").is_file());
     assert!(
-        root.join(r"Link\Android\LumaLink-1.8.1-Android.apk")
+        root.join(r"Link\Android\LumaLink-1.8.2-Android.apk")
             .is_file()
     );
     let state = root.join(r"Data\preferences.json");

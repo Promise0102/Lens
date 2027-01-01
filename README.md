@@ -1,65 +1,90 @@
-# Lens
+<p align="center">
+  <img src="docs/images/lens-banner.svg" width="100%" alt="Lens · Windows 桌面工具与安卓互联">
+</p>
 
-Lens 是基于 [Lumedesktop 1.1.7](https://github.com/HloongDev/Lumedesktop/tree/v1.1.7) 的独立 Windows 桌面工具。可以把常用文件分组放在桌面上，在灵动岛看歌词和消息，或把文件拖到岛上发给已配对的安卓手机。
+<p align="center">
+  <strong>把歌词、通知和常用工具放在屏幕上方，拖个文件就能发到手机。</strong>
+</p>
 
-**Windows x64 · Rust 开发分支**　·　[迁移记录](RUST-HANDOFF.md)　·　[使用说明](使用说明.md)　·　[本地构建](BUILD-LOCAL.md)　·　[旧架构正式版 v1.1.7.24](https://github.com/Promise0102/Lens/releases/tag/v1.1.7.24)
+<p align="center">
+  <a href="https://github.com/Promise0102/Lens/releases/tag/v1.1.7.25">更新日志</a>　·　
+  <a href="使用说明.md">使用指南</a>　·　
+  <a href="BUILD-LOCAL.md">本地构建</a>　·　
+  <a href="https://github.com/Promise0102/Lens/issues">反馈问题</a>
+</p>
 
-## 快速开始
+## 下载
 
-1. 开发版建议先解压到独立的可写文件夹。管理中心、桌面组件、WiFi 卡片和四个只读设备页面使用原生窗口。WiFi 的「完整操作」兼容页仍需要 Microsoft Edge WebView2。Brim 音乐与通知使用随包提供的 Rust 动态库。
-2. 在「桌面美化」打开需要的模块。点击卡片标题可调整外观和行为。主界面关闭后，已启用的组件可以继续运行。
-3. 升级前请通过托盘退出旧版并备份程序目录中的 `Data`。便携版请解压到可写目录。
+| 平台 | 下载文件 | 怎么选 |
+| :--- | :--- | :--- |
+| Windows x64 | **[Lens 1.1.7.25 安装包 ↗](https://github.com/Promise0102/Lens/releases/download/v1.1.7.25/Lens-1.1.7.25-Setup-x64.exe)** | 推荐首次安装或升级。更新时选择原目录 |
+| Windows x64 | **[Lens 1.1.7.25 免安装版 ↗](https://github.com/Promise0102/Lens/releases/download/v1.1.7.25/Lens-1.1.7.25-Windows-x64.zip)** | 完整解压到可写目录，双击 `Lens.exe` |
+| Android 8.0+ | **[棱光互联 1.8.2 APK ↗](https://github.com/Promise0102/Lens/releases/download/v1.1.7.25/LumaLink-1.8.2-Android.apk)** | 文件互传、剪贴板同步和手机提醒。电脑端也已附带这份 APK |
 
-使用手机互联时，请使用同一版的电脑端和手机端。安卓开发包包含四种 ABI，未签名包仅供构建验证。覆盖安装需要同包名、兼容版本和原签名。请勿把配对配置和签名文件放入发行目录。
+> [!IMPORTANT]
+> 升级前请完成文件传输，从托盘退出旧版 Lens，备份安装目录中的 `Data` 和 `Link`。Windows 安装器未做代码签名，可对照 [SHA-256 校验值](https://github.com/Promise0102/Lens/releases/download/v1.1.7.25/SHA256SUMS.txt) 核对下载文件。安卓端沿用上版签名。
+
+## 桌面，从需要的模块开始
+
+打开 **桌面美化**，点卡片右下角的开关启用模块，点标题调整布局、材质和交互。关闭管理窗口后，已启用的组件仍可运行。
+
+![Lens 原生管理中心，顶部是 Dock 和灵动岛，下方可独立开启图标收纳、系统玻璃、互联和剪贴板等模块](docs/images/desktop.png)
+
+| 想做什么 | 从这里开始 |
+| :--- | :--- |
+| 让灵动岛显示在应用上方 | **灵动岛 → 外观 → 交互与动画 → 置顶显示**。全屏避让和闲置隐藏可以单独设置 |
+| 整理桌面图标 | 在 **图标收纳** 新建多个分类窗口，拖入文件、文件夹或快捷方式。移动和缩放时能吸附到相邻边缘 |
+| 用鼠标中键关窗口 | 在 **Dock 栏 → 交互** 打开中键关闭，同时支持 Dock 和 Windows 任务栏 |
+| 从最近几次复制中选择 | 启用 **剪贴板**，长按 <kbd>Ctrl</kbd> + <kbd>V</kbd>，滚动滚轮或再按 <kbd>V</kbd> 切换，松开两键粘贴，<kbd>Esc</kbd> 取消 |
+| 游戏时只暂停一块屏幕 | 在 **设置 → 性能** 选择按显示器暂停，保留画面和组件状态，退出全屏后继续刷新 |
 
 ## 灵动岛
 
-### 重置预告
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/images/music.png" width="100%" alt="音乐页示例，歌词高亮和进度条跟随封面颜色">
+      <p><strong>音乐与歌词</strong></p>
+      <p>展开查看封面、播放进度和五行滚动歌词，当前行跟随封面取色。可使用本地 LRC，按需开启网易云在线匹配。</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/images/notifications.png" width="100%" alt="通知页示例，选择右侧会话可在左侧阅读多条消息">
+      <p><strong>通知与会话</strong></p>
+      <p>按微信、QQ 或 AI 筛选提醒。在右侧选中会话，在左侧滚动查看正文。开启微信摘要后，稍后到达的文字可以补到原提醒中。</p>
+    </td>
+  </tr>
+</table>
 
-点击顶部雷达图标查看 Codex 和 Antigravity 的下一次重置预告。卡片以北京时间显示起止日期和倒计时，单独标出 AIHOT 的推算时段。默认每 2 小时刷新一次，可在雷达底部调整。预告来自公开数据，个人额度以各平台实际显示为准。
+<sub>以上两张灵动岛图片使用早期版本的模拟内容。新版增加了 AI 筛选和通知搜索。</sub>
 
-### 微信、QQ 和 AI 消息
+- **重置雷达**　点雷达图标，查看 Codex 和 Antigravity 的下一次重置预告及倒计时。默认每两小时刷新一次，间隔可调。数据来自 [AIHOT](https://aihot.news/codex-reset)，实际额度以平台为准。
+- **任务进度**　在「灵动岛 → 通知」单独开启「Codex 本机任务」，按会话查看完成回复或待回答的问题。手机提醒在「互联」中另行开启。
+- **外设电量**　性能卡片可以显示支持的鼠标、键盘和蓝牙设备电量，降到 20% 和 10% 时分别提醒。
 
-在「灵动岛 → 通知」选择来源，按需打开「显示消息正文」。点击顶部铃铛，按来源或未读状态筛选，点选会话查看详情。微信、QQ、AI 默认各保留最近 5 条，可分别调整为 1–15 条。「全部」汇总现有记录，没有额外上限。聊天通知仅保留在本次运行的内存中，退出 Lens 后清空。
+## 从电脑发到手机
 
-- **微信与 QQ**　接收 Windows 允许访问的通知或应用公开的横幅。另行开启「微信未读摘要」可读取微信公开的会话列表，保留换行和 `[图片]` 等文字标记。微信可最小化，隐藏到托盘后无法读取会话列表。应用已截断或覆盖的文字无法恢复。
-- **AI**　「AI 应用通知」显示来源应用及其 Windows 通知。独立的「Codex 本机任务」按会话显示新增任务的完成回复或待回答的问题。两项默认关闭，本机任务无需配对手机。
+1. 在安卓手机安装 **棱光互联**。也可以从电脑端的 `Link/Android` 文件夹取得 APK。
+2. 两端接入同一个可信局域网。电脑开启 **互联**，右键风传托盘图标选择 **快速配对**，手机上添加电脑。
+3. 文件拖到灵动岛，**左侧松手暂存，右侧松手选择手机**。从手机发回电脑的文件，在「互联 → 接收文件夹」中查看或更改保存位置。
 
-![Lens 通知页。左侧显示所选会话，右侧按应用与发送者归组](docs/images/notifications.png)
+只需收文件时，保持手机应用在前台即可。需要持续同步时，在手机设备菜单中打开「连续剪贴板同步」和「后台互联」。后台读取能力取决于手机系统授权。[配对、跨网连接与后台限制 →](使用说明.md#手机互联)
 
-### 音乐与歌词
+<details>
+<summary><strong>隐私与兼容性</strong></summary>
 
-折叠时显示歌曲封面和当前行，缺少封面时显示播放器图标，展开后显示封面、播放进度和最多五行歌词。歌词高亮、进度条和音量柱随封面取色。多个组件并排时，点击音乐卡片的封面或标题可单独展开。
+- 微信、QQ 和 AI 通知正文只保留在本次运行的内存中。锁屏、关闭预览或退出时清除。微信摘要仅使用另行授权的会话列表信息，不打开聊天或读取聊天数据库。微信未提供的正文无法补回。
+- 长按粘贴默认在内存中保留 5 条文本，可调为 1–50 条。未标记为敏感的密码、验证码也可能进入记录，请按需暂停同步。
+- 原生管理中心和 WiFi 只读页面不依赖 WebView2。使用兼容 UDX710-TOOLS 设备的「完整操作」页面时仍需 Microsoft Edge WebView2。
+- 系统玻璃可分别控制资源管理器、开始、搜索、设置、通知和快速设置。部分样式使用随包的 Windhawk 运行组件。外接屏亮度控制需要显示器支持，无法读取时隐藏对应滑块。
 
-![Lens 音乐页。左侧显示封面和曲目，右侧显示五行滚动歌词](docs/images/music.png)
+</details>
 
-以上两张图来自早期版本的模拟预览。当前版本新增了 AI 筛选与通知搜索。
+## 开发与许可
 
-开启「识别本机网易云音乐」后，通过 BrimDeck 的本机播放事件读取歌曲编号、封面地址和进度。歌词优先使用本地 LRC。开启「网易云在线歌词」后，可按编号获取封面与歌词，未匹配时按歌名和歌手搜索。仅有估算位置时，时间标记为 ≈。在已注册 orpheus 协议的网易云客户端中，还可通过灵动岛跳转进度、切歌和播放暂停。
+Lens 基于 [Lumedesktop 1.1.7](https://github.com/HloongDev/Lumedesktop/tree/v1.1.7) 开发，桌面主程序沿用 [AGPL-3.0](LICENSE)。Windows 端由 Rust 与 C++ 共同实现，安卓端使用 Rust、Kotlin 和 Compose。第三方代码、资源和标识按各自许可与声明使用。
 
-### 外设电量与全屏优化
-
-支持的外设电量降至 20% 和 10% 时，灵动岛会分别提醒一次。在「设置 → 性能」选择组件渲染规则。暂停保留当前画面和内存，退出全屏后自动续绘。开启全屏歌词时仍保留歌词显示。
-
-## 其他模块
-
-| 模块 | 主要功能 |
-| --- | --- |
-| 桌面收纳 | 多个分类窗口、磁贴吸附、独立材质和圆角 |
-| Dock 与任务栏 | 单行图标、双列设置，在「Dock 栏 → 交互」设置中键关闭任务栏和 Dock 窗口 |
-| 组件渲染 | 按六种触发条件和单个应用设置保持运行、按屏暂停或全部暂停，恢复时保留组件状态 |
-| 系统玻璃 | 独立设置资源管理器、开始菜单、搜索、Windows 设置、通知中心和快速设置。部分效果使用随包的 Windhawk 运行组件 |
-| 控制中心 | 调整可用显示器亮度，显示支持的无线外设电量 |
-| 安卓互联 | 局域网文件收发、剪贴板同步、定向投送和可选进度提醒 |
-| WiFi 小窗 | 为兼容 UDX710-TOOLS 的设备显示频段、温度和近期短信，管理地址可配置 |
-| 剪贴板 | 长按 Ctrl+V，用滚轮或 V 键选择文本，记录上限与浮窗外观可调 |
-
-涉及剪贴板、手机提醒和短信的功能请在可信环境中启用。手机互联的配对、后台限制与信息范围见[使用说明](使用说明.md#手机互联)。
-
-## 源码与许可
-
-本仓库从 Lens 1.1.7.17 发布快照开始记录。桌面原生代码和设置界面位于 [native-rebuild](Lumedesktop-1.1.7/native-rebuild)，另有 [WiFi 客户端](MiFi-client)、[安卓端](WindSend-Android)、[文件和提醒服务](LumaDrop) 以及 [模拟测试](simulation)。构建需要准备 Windows 工具链和各模块的依赖，详情见[构建说明](BUILD-LOCAL.md)。
-
-桌面主程序沿用上游的 [AGPL-3.0](LICENSE)。第三方代码和资源按各自许可及声明使用，本版已改用 Windows 系统字体、自制时钟布局和下班提醒。应用名称与标识归各自权利人。请一并查看[第三方组件清单](Lumedesktop-1.1.7/THIRD-PARTY.md)、[补充许可](docs/THIRD-PARTY-NOTICES.txt)和[通知资源来源](Lumedesktop-1.1.7/native-rebuild/ui/assets/notifications/SOURCES.md)。
+[构建指南](BUILD-LOCAL.md) · [Rust 工作区](rust) · [Windows 原生组件](Lumedesktop-1.1.7/native-rebuild) · [安卓端](WindSend-Android) · [互传服务](LumaDrop) · [WiFi 客户端](MiFi-client) · [模拟测试](simulation) · [迁移记录](RUST-HANDOFF.md)
 
 感谢 [BrimDeck](Lumedesktop-1.1.7/native-rebuild/licenses/BrimDeck-SOURCES.md)、[网易云歌词适配器](Lumedesktop-1.1.7/native-rebuild/licenses/ypm-netease-SOURCES.md)、[WindSend](third-party/WindSend-1.8.1/SOURCES.md)、[Windhawk 与 ZenDesktop](third-party/ExplorerGlass/README.md)、[UDX710-TOOLS](https://github.com/LeoChen-CoreMind/UDX710-TOOLS) 和 [Wireless Device Battery Monitor](Lumedesktop-1.1.7/native-rebuild/vendor/wireless-battery/SOURCES.md) 等上游项目。
+
+[第三方组件清单](Lumedesktop-1.1.7/THIRD-PARTY.md) · [补充许可](docs/THIRD-PARTY-NOTICES.txt) · [通知资源来源](Lumedesktop-1.1.7/native-rebuild/ui/assets/notifications/SOURCES.md)

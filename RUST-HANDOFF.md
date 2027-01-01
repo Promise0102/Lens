@@ -1,5 +1,7 @@
 # Lens Rust 迁移交接
 
+> 这里保留迁移期间的开发记录。首个整合到主分支的 Rust 发行版为 [Lens 1.1.7.25](https://github.com/Promise0102/Lens/releases/tag/v1.1.7.25)，搭配已签名的棱光互联 1.8.2。下文的版本号、签名状态和测试结论仅对应各轮开发快照。
+
 `refactor/rust-all` 从 `main` 的 `3509d0b` 分出。本地开发版已完成下列离线验收，仍有 C++、Kotlin 和 Compose 参与运行。开发包未部署到在用桌面或手机。
 
 ## 第 15 轮 · 原生界面与跨端验收
