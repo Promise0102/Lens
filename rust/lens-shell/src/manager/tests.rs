@@ -12,7 +12,12 @@ fn dip_scale_and_hit_testing() {
     assert_eq!(scale_for(bounds, 144, 75), 1.5);
     assert_eq!(scale_for(bounds, 144, 50), 1.);
     assert_eq!(scale_for(bounds, 288, 75), 2.25);
-    assert_eq!(edge(POINT { x: 1914, y: 6 }, bounds, 1.5), HTTOPRIGHT);
+    assert_eq!(
+        edge(POINT { x: 1914, y: 6 }, bounds, 1.5) as i32,
+        HTTRANSPARENT
+    );
+    assert_eq!(edge(POINT { x: 1902, y: 17 }, bounds, 1.5), HTTOPRIGHT);
+    assert_eq!(edge(POINT { x: 960, y: 1 }, bounds, 1.5), HTTOP);
     assert_eq!(edge(POINT { x: 160, y: 251 }, bounds, 1.5), HTCLIENT);
     assert_eq!(point(-1).x, -1);
     assert_eq!(point(-1).y, -1);
@@ -1036,4 +1041,69 @@ fn dock_reflection_is_below_the_original_and_respects_opacity() {
     let reflected = draw.pixel(32, 60);
     assert!((95..=145).contains(&(reflected >> 24)), "{reflected:#x}");
     assert_eq!(draw.pixel(32, 85), 0);
+}
+
+#[test]
+fn glass_compositor_preserves_user_tint_and_hit_region_across_dpi() {
+    let mut draw = renderer();
+    let mut ui = Ui::new();
+    ui::fixture(&mut ui);
+    ui.set_time(10, 24, 36);
+    let mut command_time = 1000;
+    let directory = std::env::var_os("LENS_MANAGER_VERIFY_DIR").map(PathBuf::from);
+    for (width, height, scale) in [
+        (1440, 810, 1.0f32),
+        (1280, 720, 1.25),
+        (1920, 1080, 1.5),
+        (1320, 960, 2.),
+    ] {
+        for (transparency, expected) in [(0, 255u32), (50, 128), (100, 1)] {
+            ui.apply_snapshot(&json!({"version":1,"type":"home-backdrop-state","material":"liquid-glass","transparency":transparency}));
+            command_time += 300;
+            let w = width as f32 / scale;
+            let h = height as f32 / scale;
+            let mut frame = ui.frame(w, h, command_time);
+            prepare_layer(&mut frame.commands);
+            assert!(draw.paint(width, height, scale, &frame.commands));
+            for (x, y) in [
+                (0, 0),
+                (width - 1, 0),
+                (0, height - 1),
+                (width - 1, height - 1),
+            ] {
+                assert_eq!(draw.pixel(x, y) >> 24, 0, "corner {x} {y} at {scale}");
+            }
+            assert_eq!(draw.pixel(width / 2, (18. * scale) as i32) >> 24, expected);
+            assert!(draw.pixel(width / 2, height - 4) >> 24 > 0);
+            if width == 1440
+                && transparency == 50
+                && let Some(dir) = &directory
+            {
+                draw.save(&dir.join("manager-1440x810-layer.png"));
+                // Known, synthetic wallpaper tones. No screen pixels or user
+                // wallpaper files are read by this compositor test.
+                for (name, first, last) in [
+                    ("dusk", 0xff467c94, 0xff643d65),
+                    ("day", 0xffd2e5ec, 0xff809bc3),
+                ] {
+                    frame.commands.insert(
+                        0,
+                        Draw::Gradient {
+                            x: 0.,
+                            y: 0.,
+                            w,
+                            h,
+                            r: 0.,
+                            first,
+                            last,
+                            angle: 29.,
+                        },
+                    );
+                    assert!(draw.paint(width, height, scale, &frame.commands));
+                    draw.save(&dir.join(format!("manager-1440x810-{name}.png")));
+                    frame.commands.remove(0);
+                }
+            }
+        }
+    }
 }

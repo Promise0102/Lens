@@ -1,11 +1,14 @@
-//! Paint a premultiplied, top-down DIB. DWM composites this alpha over the
-//! existing Lens material window. The offscreen tests use the exact same DIB.
+//! Paint once to a premultiplied top-down DIB. The native manager submits
+//! per-pixel alpha over the material window. Tests share the same pixels.
 use crate::ui::Draw;
 use std::collections::HashMap;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 use std::ptr::null_mut;
+use std::rc::Rc;
 use windows_sys::Win32::Graphics::{Gdi::*, GdiPlus::*};
+
+mod labels;
 
 const PARGB_32: i32 = 0x000e_200b;
 
@@ -92,9 +95,48 @@ impl Drop for Surface {
     }
 }
 
+/// Keep the source bitmap alive until USER32 finishes the upload. Moving or
+/// showing the window can synchronously enter our window procedure again.
+pub(super) struct Layer(Rc<Surface>);
+impl Layer {
+    pub(super) fn submit(self, hwnd: windows_sys::Win32::Foundation::HWND) -> bool {
+        use windows_sys::Win32::{
+            Foundation::{POINT, SIZE},
+            UI::WindowsAndMessaging::{ULW_ALPHA, UpdateLayeredWindow},
+        };
+        let image = &self.0;
+        let size = SIZE {
+            cx: image.width,
+            cy: image.height,
+        };
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        // Use the current screen location. In particular, never reapply a
+        // stale position after a cross-monitor DPI or resize notification.
+        unsafe {
+            UpdateLayeredWindow(
+                hwnd,
+                null_mut(),
+                std::ptr::null(),
+                &size,
+                image.dc,
+                &POINT::default(),
+                0,
+                &blend,
+                ULW_ALPHA,
+            ) != 0
+        }
+    }
+}
+
 pub(super) struct Renderer {
     startup: usize,
-    surface: Option<Surface>,
+    surface: Option<Rc<Surface>>,
+    labels: labels::Cache,
     fonts: HashMap<(String, u32, bool), *mut GpFont>,
     images: HashMap<String, *mut GpImage>,
     assets: PathBuf,
@@ -105,6 +147,7 @@ impl Drop for Renderer {
     fn drop(&mut self) {
         unsafe {
             self.surface.take();
+            self.labels.clear();
             for font in self.fonts.values() {
                 if !font.is_null() {
                     GdipDeleteFont(*font);
@@ -231,6 +274,7 @@ impl Renderer {
                 startup,
                 assets,
                 surface: None,
+                labels: labels::Cache::default(),
                 fonts: HashMap::new(),
                 images: HashMap::new(),
                 format: null_mut(),
@@ -248,9 +292,9 @@ impl Renderer {
         if self
             .surface
             .as_ref()
-            .is_none_or(|s| s.width != width || s.height != height)
+            .is_none_or(|s| s.width != width || s.height != height || Rc::strong_count(s) != 1)
         {
-            self.surface = Surface::new(width, height);
+            self.surface = Surface::new(width, height).map(Rc::new);
         }
         let Some(surface) = &self.surface else {
             return false;
@@ -268,6 +312,7 @@ impl Renderer {
             GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
             GdipSetTextRenderingHint(g, TextRenderingHintAntiAliasGridFit);
             GdipSetInterpolationMode(g, InterpolationModeHighQualityBicubic);
+            self.labels.begin();
             let mut clips = Vec::new();
             for command in commands {
                 match *command {
@@ -349,18 +394,25 @@ impl Renderer {
                         align,
                         ref font,
                     } => {
-                        if text.is_empty() || w <= 0. || h <= 0. {
+                        if text.is_empty() || w <= 0. || h <= 0. || color >> 24 == 0 {
                             continue;
                         }
-                        let font = if font.is_empty()
-                            && text
-                                .chars()
-                                .any(|c| ('\u{1f000}'..='\u{1faff}').contains(&c))
-                        {
-                            "Segoe UI Emoji"
-                        } else {
-                            font.as_str()
-                        };
+                        let font = labels::family(text, font);
+                        if self.labels.draw(
+                            g,
+                            [x, y, w, h],
+                            scale,
+                            text,
+                            size,
+                            color,
+                            bold,
+                            align,
+                            font,
+                        ) {
+                            continue;
+                        }
+                        // Keep labels legible if DirectWrite or its software
+                        // render target is unavailable on this system.
                         let face = *self
                             .fonts
                             .entry((font.to_owned(), size.to_bits(), bold))
@@ -376,33 +428,6 @@ impl Renderer {
                             Height: h,
                         };
                         GdipSetStringFormatAlign(self.format, align.min(2) as i32);
-                        // Give header labels a small local shadow. The client
-                        // outside the controls keeps the requested alpha.
-                        if clips.is_empty() && color >> 24 != 0 {
-                            let shade = if (color >> 8) & 255 > 128 {
-                                0x70030918
-                            } else {
-                                0x80ffffff
-                            };
-                            solid(shade, |brush| {
-                                for (dx, dy) in [(-0.5, 1.), (0.5, 1.)] {
-                                    let fringe = RectF {
-                                        X: x + dx,
-                                        Y: y + dy,
-                                        ..rect
-                                    };
-                                    GdipDrawString(
-                                        g,
-                                        string.as_ptr(),
-                                        string.len() as i32,
-                                        face,
-                                        &fringe,
-                                        self.format,
-                                        brush,
-                                    );
-                                }
-                            });
-                        }
                         solid(color, |brush| {
                             GdipDrawString(
                                 g,
@@ -546,13 +571,19 @@ impl Renderer {
                 }
             }
             GdipDeleteGraphics(g);
+            self.labels.finish();
         }
         true
     }
 
     pub(super) fn discard_surface(&mut self) {
+        self.labels.clear();
         self.surface.take();
     }
+    pub(super) fn layer(&self) -> Option<Layer> {
+        self.surface.as_ref().map(|s| Layer(Rc::clone(s)))
+    }
+
     pub(super) fn present(&self, target: HDC) -> bool {
         self.surface.as_ref().is_some_and(|s| unsafe {
             // A completely occluded or hidden window can have a valid BeginPaint

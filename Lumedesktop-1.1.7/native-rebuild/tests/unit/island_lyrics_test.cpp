@@ -1,5 +1,6 @@
 // Synthetic captions rendered on an isolated, non-input desktop.
 #include "platform/windows/dynamic_island/island_window.h"
+#include "platform/windows/widget_ui/native_widget_window.h"
 #include "platform/windows/dynamic_island/island_hover.h"
 #include "platform/windows/dynamic_island/island_tools_data.h"
 #include "platform/windows/widget_ui/window_layer_policy.h"
@@ -72,10 +73,36 @@ void Save(const IslandWindow& island,const wchar_t* file,bool enabled){
                           reinterpret_cast<BYTE*>(const_cast<std::uint32_t*>(frame.pixels.data())));
     Check(image.Save(file,&png,nullptr)==Gdiplus::Ok,"save frame");
 }
+void WidgetRecovery(window_layer::Context& context) {
+    for (bool split : {false,true}) {
+        unsigned draws=0,starts=0,idles=0;
+        WidgetWindowPorts ports{};
+        ports.glass=false;
+        ports.shelf=!split;
+        ports.draw=[&](WidgetCanvas& c,float width,float height){
+            ++draws;c.Rounded({0,0,width,height},10,0x114488);
+        };
+        if(split)ports.hitShape=[](float w,float h){return std::vector<WidgetRect>{{0,0,w,h}};};
+        ports.contentVisibilityChanged=[&](bool visible){if(visible)++starts;else ++idles;};
+        NativeWidgetWindow panel(GetModuleHandleW(nullptr),L"Lens isolated resume",{},std::move(ports));
+        auto p=widget::Defaults({});p.enabled=true;p.transparent=true;
+        Check(panel.Configure(p)&&panel.Start()&&panel.ContentVisible()&&draws,"start private static widget");
+        const auto submitted=draws;
+        context.fullscreen={{-16000,-16000,16000,16000}};
+        window_layer::balancedIdle=true;window_layer::Update(context);
+        Check(!panel.ContentVisible()&&idles>0,"hidden widget pauses its sampling callback");
+        // No timer, data push or explicit Paint() is allowed between hide
+        // and restore: the owner must request the first new frame itself.
+        context={};window_layer::balancedIdle=false;window_layer::Update(context);
+        Check(panel.ContentVisible()&&draws>submitted&&starts>=2,"resume redraws dormant surfaces and re-arms sampling");
+        panel.Stop();
+    }
+}
 void NativeChecks(bool save){
     window_layer::Context context;
     window_layer::contextReader=[&]{return context;};
     window_layer::Start();
+    WidgetRecovery(context);
     IslandWindow island(GetModuleHandleW(nullptr),{});
     const auto tools=std::make_shared<IslandToolsData>();
     tools->clipboardEnabled=tools->stashEnabled=false;island.SetToolsData(tools);
@@ -263,9 +290,19 @@ void NativeChecks(bool save){
     Check(window_layer::Suppressed(island.Handle()),"fullscreen opt out");
     m.lyricsFullscreen=true;island.Update(view);island.Settle();
     Check(!window_layer::Suppressed(island.Handle()),"fullscreen opt in");
+    MSG msg{};
+    const auto restack=window_layer::RestackMessage();
+    const auto wake=[&]{
+        while(PeekMessageW(&msg,island.Handle(),restack,restack,PM_REMOVE)) DispatchMessageW(&msg);
+    };
+    wake();
     context.exclusive=true;window_layer::Update(context);
     Check(window_layer::Suppressed(island.Handle()),"exclusive display mode");
+    island.Settle();
+    Check(!island.Shown(),"settling the suppressed island clears its local visibility intent");
     context={};window_layer::balancedIdle=false;window_layer::Update(context);
+    wake();
+    Check(island.Shown()&&IsWindowVisible(island.Handle()),"policy release wakes the island before the next tick");
     island.SetDisplay(display);island.Settle();
     m.id="test-2";m.liveLyric.clear();m.liveLyricNext.clear();island.Update(view);island.Settle();
     Check((GetWindowLongPtrW(island.Handle(),GWL_EXSTYLE)&WS_EX_TOPMOST)==0,"restored original layer");
@@ -281,6 +318,8 @@ int main(int argc,char** argv){
     std::thread thread([&]{
         try{
             Check(SetThreadDesktop(desktop)!=FALSE,"isolated test desktop");
+            BOOL input=TRUE;DWORD len=0;
+            Check(GetUserObjectInformationW(desktop,UOI_IO,&input,sizeof(input),&len)&&!input,"must be a non-input desktop");
             Check(SUCCEEDED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED)),"COM");
             Gdiplus::GdiplusStartupInput startup;ULONG_PTR token=0;
             Check(Gdiplus::GdiplusStartup(&token,&startup,nullptr)==Gdiplus::Ok,"GDI+");

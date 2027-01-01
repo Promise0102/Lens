@@ -149,14 +149,20 @@ impl Widget {
         if self.visible.replace(Some(visible)) == Some(visible) && !force {
             return;
         }
-        if !visible && let Some(mut c) = self.canvas.take() {
-            lens_canvas_release(&mut c);
-            self.canvas.set(Some(c));
+        if !visible {
+            // A suspended widget has no timer or sampler to request a fresh
+            // frame. Rebuild its DIB, effects and split presentation as soon
+            // as the owner becomes visible again, including static panels.
+            self.pending.set(self.live());
+            if let Some(mut c) = self.canvas.take() {
+                lens_canvas_release(&mut c);
+                self.canvas.set(Some(c));
+            }
         }
         if visible && self.pending.get() && !self.configuring.get() {
             self.paint();
         }
-        if self.alive.get() {
+        if self.alive.get() && self.visible.get() == Some(visible) {
             self.panel.route(
                 |panel| panel.visible(visible),
                 || {

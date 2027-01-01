@@ -24,6 +24,7 @@ struct Context {
     // Used only to suspend invisible desktop content, never to hide overlays.
     RECT foregroundBounds{};
     bool captureOverlay = false;
+    bool desktop = false;
 };
 inline bool Covers(const RECT& window, const RECT& monitor) {
     return window.left <= monitor.left && window.top <= monitor.top &&
@@ -112,7 +113,8 @@ inline Context Capture() {
             }, reinterpret_cast<LPARAM>(&scan));
         }
     }
-    bool shellForeground = ShellDesktop(foreground) || ShellDesktop(GetAncestor(foreground, GA_ROOT));
+    result.desktop = ShellDesktop(foreground) || ShellDesktop(GetAncestor(foreground, GA_ROOT));
+    bool shellForeground = result.desktop;
     // Avoid opening the foreground process on ordinary windowed-app refreshes.
     if (!shellForeground && (!result.fullscreen.empty() || ExclusiveNotificationState(state)))
         shellForeground = shell_surface::ShellOwnerSurface(foreground);
@@ -148,6 +150,7 @@ struct Entry {
     bool fullscreenBypass = false;
     RECT coverageBounds{};
     bool covered = false;
+    bool retryRestore = false;
 };
 inline thread_local std::unordered_map<HWND, Entry> windows;
 inline const Entry* IslandPolicy(const Entry& entry) {
@@ -181,7 +184,10 @@ inline bool WantsDesktop(HWND window) {
 // Explorer minimizing/hiding a still-enabled resident surface during Win+D.
 inline void WantHidden(HWND window) {
     const auto found = windows.find(window);
-    if (found != windows.end()) found->second.wanted = false;
+    if (found != windows.end()) {
+        found->second.wanted = false;
+        found->second.retryRestore = false;
+    }
 }
 inline void RestoreDesktop(HWND window) {
     const auto found = windows.find(window);
@@ -216,10 +222,14 @@ inline void HideCompanions(HWND owner) {
         if (GetPropW(window, lume::window_ids::GlassSurfaceOwnerProp) == parent) {
             // The material worker owns this HWND and checks the owner's current
             // suppression flag before every show; never wait on that thread here.
+            // The material worker re-checks its owner when it handles this.
+            // A second blind SW_HIDE could arrive *after* the owner returned.
             PostMessageW(window, lume::window_ids::GlassRestackMessage, 0, 0);
-            ShowWindowAsync(window, SW_HIDE);
         } else if (GetPropW(window, lume::window_ids::DesktopCompanionOwnerProp) == parent) {
-            ShowWindowAsync(window, SW_HIDE);
+            // Split widget displays live on the owner's thread. Don't enqueue
+            // a stale hide behind a fast fullscreen-to-desktop transition.
+            if (GetWindowThreadProcessId(window, nullptr) == GetCurrentThreadId()) ShowWindow(window, SW_HIDE);
+            else ShowWindowAsync(window, SW_HIDE);
         }
         return TRUE;
     }, reinterpret_cast<LPARAM>(owner));
@@ -348,8 +358,9 @@ inline void Apply(HWND window) {
     const Entry previous = found->second;
     const bool blocked = Blocked(window, previous, context);
     if (blocked == previous.suppressed && !(Suppressed(window) && !blocked) &&
-        !(blocked && IsWindowVisible(window))) return;
+        !(blocked && IsWindowVisible(window)) && !previous.retryRestore) return;
     found->second.suppressed = blocked;
+    found->second.retryRestore = false;
     if (previous.kind == Kind::Desktop && previous.suppressed != blocked)
         PostMessageW(window, ContentVisibilityMessage(), 0, 0);
     const bool wasApplying = applying; applying = true;
@@ -372,8 +383,18 @@ inline void Apply(HWND window) {
             SetWindowPos(window, Overlay(previous)?HWND_TOPMOST:
                 previous.kind == Kind::Editor && ceiling ? ceiling : HWND_BOTTOM, 0, 0, 0, 0,
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
-            PostMessageW(window, RestackMessage(), 0, 0);
+            // A display mode transition can discard a show request. Preserve
+            // the intent and retry on the next ordinary policy pass only.
+            if (previous.kind == Kind::Desktop || previous.kind == Kind::Island) {
+                const auto current = windows.find(window);
+                if (current != windows.end() && current->second.wanted && !IsWindowVisible(window))
+                    current->second.retryRestore = true;
+            }
         }
+        // The island can settle to zero opacity while suppressed and mark
+        // itself hidden. Its own CheckForeground must still run after release.
+        if (previous.wanted || previous.kind == Kind::Island)
+            PostMessageW(window, RestackMessage(), 0, 0);
     }
     applying = wasApplying;
     if (observer) observer(window, previous.kind, blocked);
@@ -485,7 +506,10 @@ inline LRESULT CALLBACK Procedure(HWND window, UINT message, WPARAM w, LPARAM l,
             if (position->flags & SWP_HIDEWINDOW) {
                 const bool desktopTransition = ResidentDesktop(found->second) &&
                     (IsIconic(window) || (desktopForeground && desktopForeground()));
-                if (!desktopTransition) found->second.wanted = false;
+                if (!desktopTransition && !found->second.suppressed) {
+                    found->second.wanted = false;
+                    found->second.retryRestore = false;
+                }
             }
             if (position->flags & SWP_SHOWWINDOW) {
                 found->second.wanted = true;

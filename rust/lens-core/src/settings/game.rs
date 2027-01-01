@@ -14,6 +14,7 @@ struct Game {
     enabled: bool,
     idle: bool,
     resume: u64,
+    last_fullscreen: usize,
 }
 impl Game {
     fn configure(&mut self, enabled: bool, paths: Vec<String>) {
@@ -26,6 +27,7 @@ impl Game {
         if !enabled {
             self.idle = false;
             self.resume = 0;
+            self.last_fullscreen = 0;
         }
     }
     fn selected(&mut self, probe: &Probe, hwnd: usize) -> bool {
@@ -85,6 +87,8 @@ struct Foreground {
     exclusive: bool,
     fullscreen: bool,
     capture: bool,
+    desktop: bool,
+    windowed: bool,
 }
 #[unsafe(no_mangle)]
 extern "C" fn lens_game_observe(
@@ -93,18 +97,31 @@ extern "C" fn lens_game_observe(
     event: &Foreground,
     front: &mut bool,
 ) -> bool {
-    if !game.enabled || event.capture {
+    if !game.enabled || event.capture || event.desktop {
         *front = false;
         game.resume = 0;
         game.idle = false;
+        game.last_fullscreen = 0;
         return false;
     }
     *front = event.foreign
         && (event.exclusive || event.fullscreen || game.selected(probe, event.window));
     if *front {
         game.resume = event.now.saturating_add(2000);
+        game.last_fullscreen = if event.fullscreen { event.window } else { 0 };
+    } else if event.foreign
+        && event.windowed
+        && event.window != 0
+        && event.window == game.last_fullscreen
+    {
+        // F11 / Alt+Enter leaves the same application focused. Its verified
+        // windowed bounds establish that this is not a transient Alt+Tab.
+        game.resume = 0;
     }
     game.idle = *front || (game.idle && event.now < game.resume);
+    if !game.idle {
+        game.last_fullscreen = 0;
+    }
     game.idle
 }
 
@@ -130,6 +147,41 @@ mod tests {
         a.units() == b.units()
     }
     #[test]
+    fn exit_to_the_desktop_or_same_window_resumes_without_breaking_switch_grace() {
+        let probe = Probe { pid, image, same };
+        let mut game = Game {
+            enabled: true,
+            ..Default::default()
+        };
+        let mut front = false;
+        let mut e = Foreground {
+            now: 10,
+            window: 5,
+            foreign: true,
+            exclusive: false,
+            fullscreen: true,
+            capture: false,
+            desktop: false,
+            windowed: false,
+        };
+        assert!(lens_game_observe(&mut game, &probe, &e, &mut front));
+        e.fullscreen = false;
+        e.now = 20;
+        // Missing geometry on an intermediate frame is not an exit.
+        assert!(lens_game_observe(&mut game, &probe, &e, &mut front));
+        e.windowed = true;
+        e.window = 6;
+        assert!(lens_game_observe(&mut game, &probe, &e, &mut front));
+        e.window = 5;
+        assert!(!lens_game_observe(&mut game, &probe, &e, &mut front));
+        e.windowed = false;
+        e.fullscreen = true;
+        assert!(lens_game_observe(&mut game, &probe, &e, &mut front));
+        e.desktop = true;
+        assert!(!lens_game_observe(&mut game, &probe, &e, &mut front));
+        assert!(!front && !game.idle && game.resume == 0);
+    }
+    #[test]
     fn foreground_cache_grace_and_capture() {
         let probe = Probe { pid, image, same };
         let mut g = Game::default();
@@ -142,6 +194,8 @@ mod tests {
             exclusive: false,
             fullscreen: true,
             capture: false,
+            desktop: false,
+            windowed: false,
         };
         assert!(lens_game_observe(&mut g, &probe, &e, &mut front));
         assert_eq!(CALLS.load(SeqCst), 0);

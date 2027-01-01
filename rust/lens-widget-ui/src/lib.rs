@@ -30,6 +30,7 @@ pub mod messages;
 mod performance;
 mod preview;
 mod text;
+pub use text::label_pixels;
 mod tooltip;
 mod winrt;
 

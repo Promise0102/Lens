@@ -118,6 +118,7 @@ impl<'a> Host<'a> {
         (self.api.log)(self.api.context, c"failed".as_ptr());
         let hwnd = self.hwnd.get();
         if !hwnd.is_null() {
+            layer_style(hwnd, false);
             unsafe {
                 KillTimer(hwnd, INTEGRITY_POLL);
                 InvalidateRect(hwnd, null(), 1);
@@ -192,7 +193,7 @@ impl<'a> Host<'a> {
                 return;
             }
         };
-        let Some(manager) = Manager::new(path) else {
+        let Some(mut manager) = Manager::new(path) else {
             self.fail(
                 "无法初始化 Lens 管理界面",
                 0x80004005,
@@ -200,6 +201,7 @@ impl<'a> Host<'a> {
             );
             return;
         };
+        manager.layered = true;
         if self.closing.get() || self.manager.set(manager).is_err() {
             return;
         }
@@ -328,7 +330,8 @@ impl<'a> Host<'a> {
             .min(f64::from(rect.right) / (f64::from(MIN_WIDTH) * dpi))
             .min(f64::from(rect.bottom) / (f64::from(MIN_HEIGHT) * dpi))
             .max(0.1);
-        ((34. * zoom) as f32, (34. * zoom * dpi) as f32)
+        let dip = f64::from(crate::ui::WINDOW_RADIUS) * zoom;
+        (dip as f32, (dip * dpi) as f32)
     }
 
     fn layout(&self) {
@@ -554,7 +557,12 @@ impl<'a> Host<'a> {
                     return 0;
                 }
                 MATERIAL_CHANGED => {
-                    if self.active().is_some() {
+                    if self.active().is_some()
+                        && !self.covered.get()
+                        && IsWindowVisible(hwnd) != 0
+                        && IsIconic(hwnd) == 0
+                    {
+                        self.sync_glass(false);
                         InvalidateRect(hwnd, null(), 0);
                     }
                     return 0;
@@ -690,7 +698,7 @@ unsafe extern "C" fn lens_manager_run<'a>(
     unsafe {
         slot.write(&host);
         let hwnd = CreateWindowExW(
-            WS_EX_APPWINDOW,
+            WS_EX_APPWINDOW | WS_EX_LAYERED,
             class_name,
             w!("Lens"),
             WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX | WS_THICKFRAME,

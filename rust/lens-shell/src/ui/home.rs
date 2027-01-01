@@ -108,7 +108,11 @@ impl Scene<'_> {
         } else {
             confirmed
         };
-        let radius = if self.ui.is_maximized { 0. } else { 34. };
+        let radius = if self.ui.is_maximized {
+            0.
+        } else {
+            WINDOW_RADIUS
+        };
         let base = if self.light { 0xffe8f0fc } else { 0xff10121c };
         let backdrop = rect(0., 0., self.w, self.h);
         // At 100% the DWM surface alone supplies the backdrop. Only acrylic
@@ -124,7 +128,15 @@ impl Scene<'_> {
                 ),
             );
         }
-        self.panel(backdrop.pad(0.5), radius, 0, EDGE);
+        if radius > 0. {
+            // A single inset rim. No opaque window frame at the outer corners.
+            self.panel(
+                backdrop.pad(0.75),
+                radius - 0.75,
+                0,
+                if self.light { 0x9bffffff } else { 0x57edf4ff },
+            );
+        }
         // Keep the workspace itself clear. Dark and light panels only sit
         // behind controls which need contrast against the user's wallpaper.
         let pad = if self.small { 5. } else { 8. };
@@ -241,7 +253,7 @@ impl Scene<'_> {
                 self.label(
                     rect(r.x + 51., y, r.w - 53., r.h),
                     self.t(cn, en),
-                    15.,
+                    16.,
                     tint,
                     selected,
                     0,
@@ -279,7 +291,7 @@ impl Scene<'_> {
         self.label(
             rect(b.x + shift + 5., b.y, b.w - shift - 143., 42.),
             title,
-            if self.small { 23. } else { 28. },
+            if self.small { 23. } else { 27. },
             WHITE,
             true,
             0,
@@ -312,7 +324,7 @@ impl Scene<'_> {
             rect(r.x + 39., r.y, r.w - 80., r.h),
             text,
             14.,
-            if entered.is_empty() { SUB } else { TEXT },
+            if entered.is_empty() { DIM } else { TEXT },
             false,
             0,
         );
@@ -325,7 +337,7 @@ impl Scene<'_> {
             self.label(
                 rect(r.right() - 60., r.y, 50., r.h),
                 "Ctrl+F",
-                11.,
+                12.,
                 SUB,
                 false,
                 1,
@@ -368,7 +380,7 @@ impl Scene<'_> {
         self.label(
             rect(b.right() - 120., y, 120., 34.),
             &format!("{} {}", cards.len(), self.t("项", "items")),
-            13.,
+            14.,
             DIM,
             false,
             2,
@@ -431,14 +443,13 @@ impl Scene<'_> {
         let hot = self.hit(r, &name, Control::Open(id, ""));
         let r = rect(r.x, r.y - hot * 2., r.w, r.h);
         if large {
-            let c = if self.light {
-                (0xb3edf3ff, 0xcacbcfff)
-            } else if id == "dock" {
-                (0xdf2b3a60, 0xd11f2338)
-            } else {
-                (0xdf39305a, 0xd121243b)
+            let c = match (self.light, id == "dock") {
+                (true, true) => (0xe0f5fbff, 0xc4c2dcff),
+                (true, false) => (0xe1f8f5ff, 0xc6dad2ff),
+                (false, true) => (0xc1355077, 0xb015213b),
+                (false, false) => (0xbc4e4079, 0xb31e1d3a),
             };
-            self.gradient(r, 21., c.0, c.1, 42.);
+            self.gradient(r, 21., c.0, c.1, 47.);
         } else {
             self.fill(r, 18., SURFACE);
         }
@@ -447,7 +458,13 @@ impl Scene<'_> {
             r,
             radius,
             alpha(0x176e8eff, hot),
-            if hot > 0.1 { 0x68a4adff } else { EDGE },
+            if hot > 0.1 {
+                0x89a4bcff
+            } else if large && !self.light {
+                0x50e2efff
+            } else {
+                EDGE
+            },
         );
         self.focus(r, &name, radius);
         let inset = if r.w < 255. { 13. } else { 19. };
@@ -461,11 +478,13 @@ impl Scene<'_> {
             tx += 47.;
         }
         let size = if large {
-            19.
-        } else if r.w < 295. {
+            20.
+        } else if r.w < 246. {
             15.
-        } else {
+        } else if r.w < 300. {
             16.
+        } else {
+            17.
         };
         self.label(
             rect(tx, top, r.right() - tx - inset - 47., 35.),
@@ -500,7 +519,10 @@ impl Scene<'_> {
         } else {
             let status = self.ui.state(id);
             let error = status["error"].as_str().filter(|s| !s.is_empty());
-            let desc = if error.is_some() {
+            let missing_pet = id == "bongoCat" && error == Some("missing");
+            let desc = if missing_pet {
+                self.t("尚未安装桌宠", "Desktop pet not installed")
+            } else if error.is_some() {
                 self.t("设置异常，打开查看", "Check module status")
             } else {
                 desc
@@ -508,8 +530,12 @@ impl Scene<'_> {
             self.label(
                 rect(r.x + inset, top + 43., r.w - 2. * inset, 27.),
                 desc,
-                13.,
-                if error.is_some() { 0xfff8b5aa } else { DIM },
+                if r.w < 240. { 13.5 } else { 14.5 },
+                if error.is_some() && !missing_pet {
+                    if self.light { 0xff94293b } else { 0xffffc5ba }
+                } else {
+                    DIM
+                },
                 false,
                 0,
             );

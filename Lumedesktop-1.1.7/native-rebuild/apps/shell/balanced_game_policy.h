@@ -14,7 +14,7 @@ struct Probe {
 struct Foreground {
     std::uint64_t now;
     std::uintptr_t window;
-    bool foreign,exclusive,fullscreen,capture;
+    bool foreign,exclusive,fullscreen,capture,desktop,windowed;
 };
 extern "C" {
 Policy* lens_game_new();
@@ -54,7 +54,8 @@ public:
     }
     bool Observe(const platform::windows::window_layer::Context& s,ULONGLONG now) {
         const game::Foreground event{now,reinterpret_cast<std::uintptr_t>(s.foreground),s.foreignForeground,
-                                     s.exclusive,!s.fullscreen.empty(),s.captureOverlay};
+                                     s.exclusive,!s.fullscreen.empty(),s.captureOverlay,s.desktop,
+                                     s.fullscreen.empty()&&!s.exclusive&&!IsRectEmpty(&s.foregroundBounds)};
         return game::lens_game_observe(policy_,&game::Windows,&event,&inFront_);
     }
     bool InFront() const { return inFront_; }

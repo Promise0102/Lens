@@ -32,6 +32,9 @@ mod island_time;
 
 use serde_json::Value;
 
+/// Shared between native hit testing, DWM companion placement and the DIB.
+pub(crate) const WINDOW_RADIUS: f32 = 34.;
+
 #[derive(Clone, Debug)]
 pub enum Draw {
     Rect {

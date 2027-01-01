@@ -284,6 +284,44 @@ fn raster(
     }
 }
 
+/// Render one physical-pixel label for a premultiplied BGRA surface. The
+/// returned pixels own no layout or COM references. An empty family selects
+/// the same script-aware font as the other DirectWrite widgets.
+pub fn label_pixels(
+    text: &str,
+    font: &str,
+    size: f32,
+    weight: i32,
+    [width, height]: [i32; 2],
+    argb: u32,
+    align: u8,
+) -> Option<Vec<u8>> {
+    if text.is_empty() || width <= 0 || height <= 0 || font.contains('\0') {
+        return None;
+    }
+    let text: Vec<_> = text.encode_utf16().collect();
+    let face = (!font.is_empty()).then(|| font.encode_utf16().chain([0]).collect::<Vec<_>>());
+    let alignment = match align {
+        0 => DT_LEFT,
+        1 => DT_CENTER,
+        _ => DT_RIGHT,
+    };
+    let style = Style {
+        size,
+        weight,
+        italic: false,
+        family: face.as_ref().map_or(null(), |f| f.as_ptr()),
+        flags: DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER | DT_END_ELLIPSIS | alignment,
+    };
+    let ink = color(argb.swap_bytes() >> 8, (argb >> 24) as u8);
+    let extent = Vector2 {
+        X: width as f32,
+        Y: height as f32,
+    };
+    let image = raster(&text, extent, Vector2 { X: 1., Y: 1. }, ink, &style)?;
+    Some(image.pixels)
+}
+
 pub(super) fn draw_dc(dc: HDC, text: &[u16], bounds: &RECT, ink: u32, style: &Style) -> bool {
     if dc.is_null() {
         return false;

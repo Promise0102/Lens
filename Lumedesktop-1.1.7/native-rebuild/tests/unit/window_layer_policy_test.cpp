@@ -101,6 +101,61 @@ void ShellGamePause(){
     Stop();contextReader={};
     DestroyWindow(island);DestroyWindow(widget);
 }
+// Simulate the window manager discarding one SWP_SHOWWINDOW during a
+// resolution switch. The succeeding policy pass must recover without a click.
+bool vetoShow=false;
+LRESULT CALLBACK VetoOnce(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR){
+    if(msg==WM_WINDOWPOSCHANGING && lp && vetoShow){
+        auto* pos=reinterpret_cast<WINDOWPOS*>(lp);
+        if(pos->flags&SWP_SHOWWINDOW){pos->flags&=~SWP_SHOWWINDOW;vetoShow=false;}
+    }
+    return DefSubclassProc(w,msg,wp,lp);
+}
+void FullscreenResume(){
+    using namespace window_layer;
+    HWND owner=Make(L"LensResumeOwner",{40,40,200,200});
+    HWND app=Make(L"LensResumeTestApp",{0,0,800,600},0);
+    HWND inactive=Make(L"LensHiddenPanel",{240,40,400,200});
+    HWND split=Make(L"LensResumeCompanion",{40,40,200,200});
+    SetPropW(split,lume::window_ids::DesktopCompanionOwnerProp,owner);
+    Check(Register(owner,Kind::Desktop)&&Register(inactive,Kind::Desktop)&&
+          Register(split,Kind::Desktop,owner),"register resume fixture");
+    Context state;
+    contextReader=[&]{return state;};
+    ULONGLONG now=100;
+    lume::shell::BalancedGamePolicy policy;
+    balancedPolicy=[&](const Context& c){return policy.Observe(c,now);};
+    Start(false);
+    const auto enter=[&]{
+        state={};state.foreground=app;state.foreignForeground=true;
+        state.fullscreen={{0,0,800,600}};state.foregroundBounds=state.fullscreen.front();
+        Refresh();Pump();++now;
+        Check(balancedIdle&&!IsWindowVisible(owner)&&Suppressed(owner),"game parks owner");
+    };
+    enter();
+    WantHidden(inactive);
+    state.fullscreen.clear();state.foregroundBounds={340,340,690,560};
+    Refresh();Pump();
+    Check(!balancedIdle&&ContentVisible(owner)&&ContentVisible(split),
+          "F11 exit wakes the widget and split content immediately");
+    Check(!IsWindowVisible(inactive),"an explicitly hidden panel stays hidden");
+    enter();
+    Check(SetWindowSubclass(owner,VetoOnce,2,0)!=FALSE,"configure one-shot show veto");
+    vetoShow=true;state={};state.desktop=true;Refresh();Pump();
+    Check(!balancedIdle&&!vetoShow&&!IsWindowVisible(owner),"confirmed desktop resets idle despite a veto");
+    Refresh();Pump();
+    Check(ContentVisible(owner)&&ContentVisible(split)&&!IsWindowVisible(inactive),
+          "next policy pass repairs a dropped show without reviving inactive windows");
+    RemoveWindowSubclass(owner,VetoOnce,2);
+    // Don't pump until after both transitions: queued work must not leave
+    // the companion hidden after the owner has already returned.
+    state={};state.foreground=app;state.foreignForeground=true;
+    state.fullscreen={{0,0,800,600}};state.foregroundBounds=state.fullscreen.front();Refresh();
+    state={};state.desktop=true;Refresh();Pump();
+    Check(ContentVisible(owner)&&ContentVisible(split),"late companion hide cannot undo a fast resume");
+    Stop();contextReader={};
+    for(auto w:{owner,inactive,app,split})DestroyWindow(w);
+}
 void FullscreenProtectionDisabled(){
     using namespace window_layer;
     HWND widget=Make(L"LumeCaptureWidget",{30,30,230,200});
@@ -671,6 +726,7 @@ int main(){
         }
         BalancedGames();
         ShellGamePause();
+        FullscreenResume();
         FullscreenProtectionDisabled();
         PopupContentOcclusion();
         DesktopPeekScenario();

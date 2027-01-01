@@ -3,12 +3,12 @@ use super::*;
 
 pub(super) const WHITE: u32 = 0xfff5f7ff;
 pub(super) const TEXT: u32 = 0xffe3e6f2;
-pub(super) const DIM: u32 = 0xffc9cfe2;
-pub(super) const SUB: u32 = 0xffafb7ce;
+pub(super) const DIM: u32 = 0xffd7deed;
+pub(super) const SUB: u32 = 0xffbdc7dc;
 pub(super) const ACCENT: u32 = 0xff8799ff;
 pub(super) const GOOD: u32 = 0xff71dfbd;
-pub(super) const EDGE: u32 = 0x23ffffff;
-pub(super) const SURFACE: u32 = 0xd1151822;
+pub(super) const EDGE: u32 = 0x32f4f8ff;
+pub(super) const SURFACE: u32 = 0xc0151b29;
 pub(super) const TILE: u32 = 0x13ffffff;
 
 pub(super) struct Scene<'a> {
@@ -509,6 +509,32 @@ impl Scene<'_> {
         if r.w <= 0. || r.h <= 0. {
             return;
         }
+        // The companion window supplies blur and refraction. A single
+        // translucent tint keeps labels legible without painting a second
+        // opaque plate over the material. Flat mode has no specular layer.
+        let fill = if fill == SURFACE {
+            let colors = match (
+                self.light,
+                self.ui.state("homeBackdrop")["material"].as_str(),
+            ) {
+                (false, Some("liquid-glass")) => Some((0xbc283248, 0xb60e1422)),
+                (true, Some("liquid-glass")) => Some((0xeaffffff, 0xc8e0eafa)),
+                (false, Some("frosted-glass")) => Some((0xca242c3b, 0xc1161c29)),
+                (true, Some("frosted-glass")) => Some((0xeaf8fbff, 0xdde7effe)),
+                _ => None,
+            };
+            if let Some((start, end)) = colors {
+                self.gradient(r, radius.min(r.h.min(r.w) * 0.5), start, end, 65.);
+                if stroke == 0 {
+                    return;
+                }
+                0
+            } else {
+                fill
+            }
+        } else {
+            fill
+        };
         let (fill, stroke) = if self.light {
             (
                 match fill {
@@ -689,7 +715,14 @@ impl Scene<'_> {
         } else {
             TEXT
         };
-        self.label(r, caption, 13., color, selected, 1);
+        self.label(
+            r,
+            caption,
+            if r.w >= 80. { 14. } else { 13. },
+            color,
+            selected,
+            1,
+        );
         self.focus(r, id, 10.);
     }
     pub fn switch(&mut self, r: Box2, scope: Id, key: Id, disabled: bool) {

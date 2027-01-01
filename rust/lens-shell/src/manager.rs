@@ -42,8 +42,55 @@ fn point(lp: isize) -> POINT {
     }
 }
 
+// A zero-alpha pixel in a layered HWND passes mouse input through to the
+// desktop. Give only the rounded body a 1/255 hit surface at 100% opacity of
+// the glass. Keep the visible backdrop and offscreen preview unmodified.
+fn prepare_layer(commands: &mut [crate::ui::Draw]) {
+    if let Some(crate::ui::Draw::Rect { fill, .. }) = commands.first_mut()
+        && *fill >> 24 == 0
+    {
+        *fill = 0x01000000;
+    }
+}
+
+fn layer_style(hwnd: HWND, enabled: bool) -> bool {
+    unsafe {
+        let current = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let flag = WS_EX_LAYERED as isize;
+        let desired = if enabled {
+            current | flag
+        } else {
+            current & !flag
+        };
+        if current != desired {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, desired);
+        }
+        (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & flag != 0) == enabled
+    }
+}
+
 fn edge(pt: POINT, rect: RECT, scale: f32) -> u32 {
     let inset = (5. * scale).ceil() as i32;
+    let x = pt.x.min(rect.right - 1 - pt.x) as f32 + 0.5;
+    let y = pt.y.min(rect.bottom - 1 - pt.y) as f32 + 0.5;
+    let radius = (crate::ui::WINDOW_RADIUS * scale).min(rect.right.min(rect.bottom) as f32 * 0.5);
+    if x < 0. || y < 0. {
+        return HTTRANSPARENT as u32;
+    }
+    if x < radius && y < radius {
+        let distance = (radius - x).hypot(radius - y);
+        if distance > radius + 0.5 {
+            return HTTRANSPARENT as u32;
+        }
+        if distance >= radius - (inset as f32 + 2. * scale) {
+            return match (pt.x < rect.right / 2, pt.y < rect.bottom / 2) {
+                (true, true) => HTTOPLEFT,
+                (false, true) => HTTOPRIGHT,
+                (true, false) => HTBOTTOMLEFT,
+                (false, false) => HTBOTTOMRIGHT,
+            };
+        }
+    }
     let column = if pt.x < inset {
         0
     } else if pt.x >= rect.right - inset {
@@ -119,6 +166,7 @@ struct Manager {
     recording: Cell<Option<&'static str>>,
     animating: Cell<bool>,
     render_failed: Cell<bool>,
+    layered: bool,
     scale_preview: Cell<Option<i32>>,
     drag_scale: Cell<Option<f32>>,
     surrogate: Cell<Option<u16>>,
@@ -137,6 +185,7 @@ impl Manager {
             recording: Cell::new(None),
             animating: Cell::new(false),
             render_failed: Cell::new(false),
+            layered: false,
             scale_preview: Cell::new(None),
             drag_scale: Cell::new(None),
             surrogate: Cell::new(None),
@@ -335,18 +384,41 @@ impl Manager {
             let width = w as f32 / scale;
             let height = h as f32 / scale;
             let now = self.started.elapsed().as_millis() as u64;
-            let frame = self.ui.borrow_mut().frame(width, height, now);
-            let mut draw = self.renderer.borrow_mut();
-            let ok = !self.render_failed.get()
-                && draw.paint(w, h, scale, &frame.commands)
-                && draw.present(target);
+            let mut frame = self.ui.borrow_mut().frame(width, height, now);
+            let ok = if self.render_failed.get() {
+                false
+            } else if self.layered {
+                prepare_layer(&mut frame.commands);
+                let layer = {
+                    let mut draw = self.renderer.borrow_mut();
+                    if draw.paint(w, h, scale, &frame.commands) {
+                        draw.layer()
+                    } else {
+                        None
+                    }
+                };
+                // No outstanding RefCell borrows while USER32 sends messages.
+                layer.is_some_and(|image| layer_style(hwnd, true) && image.submit(hwnd))
+            } else {
+                // Non-layered test hosts continue to exercise GDI clipping.
+                let mut draw = self.renderer.borrow_mut();
+                draw.paint(w, h, scale, &frame.commands) && draw.present(target)
+            };
             self.animate(hwnd, ok && self.visible.get() && frame.animate);
             if !ok {
                 if !self.render_failed.replace(true) {
                     self.ui.borrow_mut().input(Event::Blur);
                     self.sync_recorder(hwnd);
                     self.sync_scale(hwnd, false);
-                    draw.discard_surface();
+                    self.renderer.borrow_mut().discard_surface();
+                    if self.layered {
+                        // A layered window without pixels cannot show the GDI
+                        // recovery prompt. Return to ordinary painting until F5.
+                        layer_style(hwnd, false);
+                        unsafe {
+                            InvalidateRect(hwnd, null(), 0);
+                        }
+                    }
                     unsafe {
                         KillTimer(hwnd, CLOCK);
                     }
@@ -515,7 +587,7 @@ unsafe fn input_message(
                     HTCLIENT
                 } else {
                     edge(pt, bounds, scale)
-                } as isize;
+                } as i32 as isize;
             }
             WM_GETMINMAXINFO if !fullscreen => {
                 let info = &mut *(lp as *mut MINMAXINFO);

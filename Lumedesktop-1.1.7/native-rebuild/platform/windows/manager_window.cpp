@@ -6,6 +6,7 @@
 #include "platform/windows/diagnostics/runtime_log.h"
 #include <shlobj.h>
 #include <shellscalingapi.h>
+#include <dwmapi.h>
 #include "platform/windows/rounded_window_surface.h"
 #include <mutex>
 #include <thread>
@@ -188,7 +189,19 @@ struct ManagerBridge {
                 try { DrawFailure(target,rect,std::wstring(text,len),radius); }
                 catch(...) { DrawTextW(target,text,static_cast<int>(len),&rect,DT_LEFT|DT_WORDBREAK|DT_NOPREFIX); }
             },
-            [](HWND hwnd,float radius) noexcept {ConfigureRoundedWindow(hwnd,radius,true);},
+            [](HWND hwnd,float radius) noexcept {
+                if(!(GetWindowLongPtrW(hwnd,GWL_EXSTYLE)&WS_EX_LAYERED)){
+                    ConfigureRoundedWindow(hwnd,radius,true);
+                    return;
+                }
+                // The Rust alpha mask owns the entire contour, including its
+                // antialiased rim. A DWM frame behind transparent pixels would
+                // expose an extra white border on light Windows themes.
+                const auto mode=DWMWCP_DONOTROUND;
+                const COLORREF border=DWMWA_COLOR_NONE;
+                DwmSetWindowAttribute(hwnd,DWMWA_WINDOW_CORNER_PREFERENCE,&mode,sizeof(mode));
+                DwmSetWindowAttribute(hwnd,DWMWA_BORDER_COLOR,&border,sizeof(border));
+            },
             [](ManagerBridge* self,HWND hwnd,float radius,bool frosted,bool reduced) noexcept {
                 try { ApplyGlass(self->glass,hwnd,radius,frosted,reduced); }
                 catch(...) { self->glass.Detach(); }
