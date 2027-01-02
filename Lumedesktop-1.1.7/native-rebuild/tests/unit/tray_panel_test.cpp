@@ -1,6 +1,7 @@
 // All input is synthetic. An optional PNG path enables a glass preview using
 // the same foreground renderer and a generated wallpaper on a non-input desktop.
 #include "platform/windows/control_center/tray_panel.h"
+#include "platform/windows/control_center/tray_opening.h"
 #include "platform/windows/material/acrylic_background.h"
 #include "platform/windows/material/glass_scope.h"
 #include <windows.h>
@@ -18,6 +19,103 @@ namespace {
 void Check(bool ok, const char* reason) {
     if (!ok) throw std::runtime_error(reason);
 }
+
+// One timeline represents a single invocation of the native popup. Start
+// reconnects only its capture session. No window, timer or sleep is involved.
+using Step = cc::TrayOpening::Step;
+struct Timeline {
+    cc::TrayOpening opening;
+    RECT box{-500,300,-292,428};
+    unsigned dpi = 96;
+    bool visible = true, active = false, presented = false, cancelled = false;
+    unsigned starts = 0;
+    Step At(unsigned ms) {
+        const auto step = opening.Advance(0x100000100ULL + ms, box, dpi,
+            visible, active, presented, cancelled);
+        if (step == Step::Start) { ++starts; active = true; }
+        return step;
+    }
+    void Begin() {
+        Check(At(0) == Step::Wait && At(23) == Step::Wait && At(24) == Step::Start,
+            "wait for 24 ms of stable geometry before capturing");
+    }
+};
+
+void FirstClickScenarios() {
+    Timeline normal;
+    normal.Begin();
+    Check(normal.At(32) == Step::Read, "read the first frame without a second click");
+    normal.presented = true;
+    Check(normal.At(225) == Step::Read && normal.At(2000) == Step::Read && normal.starts == 1,
+        "opening timeouts no longer apply to a presented panel");
+    normal.visible = false;
+    Check(normal.At(2001) == Step::Stop, "closing a presented panel stops immediately");
+    normal.visible = true;
+    Check(normal.At(2026) == Step::Stop, "a closed request cannot follow a newly visible popup");
+
+    // An empty first frame can be the only frame WGC emits for a static popup.
+    Timeline blank;
+    blank.Begin();
+    Check(blank.At(35) == Step::Read && blank.At(223) == Step::Read,
+        "allow the first capture session time to return a usable frame");
+    Check(blank.At(224) == Step::Start && blank.At(235) == Step::Read,
+        "a blank first capture reconnects after 200 ms on the same click");
+    blank.presented = true;
+    Check(blank.At(1800) == Step::Read && blank.starts == 2, "recovered panel stays active");
+
+    Timeline transition;
+    Check(transition.At(0) == Step::Wait, "observe initial Explorer geometry");
+    transition.visible = false;
+    Check(transition.At(12) == Step::Wait && transition.At(100) == Step::Wait,
+        "a short invisible interval during the opening animation is recoverable");
+    transition.visible = true;
+    transition.box.right += 40;
+    Check(transition.At(105) == Step::Wait, "a changed size needs a fresh stability interval");
+    transition.dpi = 144;
+    transition.box = {-500,300,-188,492};
+    Check(transition.At(120) == Step::Wait && transition.At(143) == Step::Wait &&
+        transition.At(144) == Step::Start, "settle again after a DPI transition");
+
+    Timeline hidden;
+    Check(hidden.At(0) == Step::Wait, "begin a popup that closes before capture");
+    hidden.visible = false;
+    Check(hidden.At(5) == Step::Wait && hidden.At(104) == Step::Wait &&
+        hidden.At(105) == Step::Stop && hidden.starts == 0,
+        "do not restart capture after the 100 ms visibility grace period");
+
+    Timeline invalid;
+    invalid.Begin();
+    for (unsigned t = 34; t < 1500; t += 10) {
+        const auto expected = (t == 224 || t == 624) ? Step::Start : Step::Read;
+        Check(invalid.At(t) == expected, "unusable frames retry after 200 and then 400 ms");
+    }
+    Check(invalid.At(1500) == Step::Stop && invalid.starts == 3,
+        "repeated unusable frames exhaust only three attempts");
+
+    Timeline disconnected;
+    disconnected.Begin();
+    disconnected.active = false;
+    Check(disconnected.At(50) == Step::Wait && disconnected.At(224) == Step::Start,
+        "a lost capture session can recover before presentation");
+    disconnected.presented = true;
+    disconnected.active = false;
+    Check(disconnected.At(260) == Step::Stop, "stop if a presented panel loses its source");
+
+    Timeline moving;
+    for (unsigned ms = 0; ms < 1500; ms += 20) {
+        moving.box.right += 1;
+        Check(moving.At(ms) == Step::Wait, "moving bounds cannot start a capture");
+    }
+    Check(moving.At(1500) == Step::Stop, "geometry changes do not extend the overall 1.5 s limit");
+
+    Timeline cancel;
+    cancel.Begin();
+    cancel.cancelled = true;
+    Check(cancel.At(224) == Step::Stop && cancel.starts == 1, "cancellation wins over a due retry");
+    cancel.cancelled = false;
+    Check(cancel.At(260) == Step::Stop, "cancellation is final for this request");
+}
+
 constexpr int Count = 13;
 constexpr std::uint32_t Colors[Count] = {
     0xff2598ff,0xffffba39,0xff14cabb,0xff9072ff,0xfff05a70,
@@ -217,6 +315,7 @@ int wmain(int argc, wchar_t** argv) {
             DWORD bytes = 0;
             Check(SetThreadDesktop(desktop) && GetUserObjectInformationW(desktop, UOI_IO, &input,
                 sizeof(input), &bytes) && !input, "bind a private non-input desktop");
+            FirstClickScenarios();
             Check(SUCCEEDED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED)), "initialize UI COM");
             struct Apartment { ~Apartment() { CoUninitialize(); } } apartment;
             WidgetCanvas canvas;

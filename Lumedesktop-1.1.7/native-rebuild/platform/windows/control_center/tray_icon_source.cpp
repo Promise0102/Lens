@@ -14,12 +14,17 @@
 namespace lume::platform::windows::control_center {
 namespace {
 namespace Capture = winrt::Windows::Graphics::Capture;
+using FrameSize = winrt::Windows::Graphics::SizeInt32;
 using WinDevice = winrt::Windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 constexpr auto PixelFormat = winrt::Windows::Graphics::DirectX::DirectXPixelFormat::B8G8R8A8UIntNormalized;
 constexpr int BufferCount = 2;
 
-bool PanelSize(std::int64_t width, std::int64_t height) noexcept {
-    return width >= 8 && height >= 8 && width <= 2048 && height <= 2048 && width * height <= 2 * 1024 * 1024;
+constexpr bool BoundedSize(std::int64_t width, std::int64_t height) noexcept {
+    return width >= 0 && height >= 0 && width <= 2048 && height <= 2048 && width * height <= 2 * 1024 * 1024;
+}
+
+constexpr bool PanelSize(std::int64_t width, std::int64_t height) noexcept {
+    return width >= 8 && height >= 8 && BoundedSize(width, height);
 }
 
 DWORD TrayProcess(HWND window) noexcept {
@@ -65,7 +70,7 @@ struct TrayIconSource::State {
     Capture::GraphicsCaptureItem item{nullptr};
     Capture::Direct3D11CaptureFramePool pool{nullptr};
     Capture::GraphicsCaptureSession session{nullptr};
-    winrt::Windows::Graphics::SizeInt32 size{};
+    FrameSize poolSize{}, stagedSize{};
     winrt::com_ptr<ID3D11Texture2D> staging;
     bool pending = false;
 
@@ -82,15 +87,15 @@ struct TrayIconSource::State {
         if (TrayProcess(window) != owner) return false;
         winrt::check_hresult(interop->CreateForWindow(window, winrt::guid_of<Capture::GraphicsCaptureItem>(),
                                                       winrt::put_abi(item)));
-        size = item.Size();
-        if (!PanelSize(size.Width, size.Height)) return false;
+        poolSize = item.Size();
+        if (!PanelSize(poolSize.Width, poolSize.Height)) return false;
 
         winrt::check_hresult(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
             D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION, device.put(), nullptr, context.put()));
         winrt::com_ptr<IInspectable> inspectable;
         winrt::check_hresult(CreateDirect3D11DeviceFromDXGIDevice(device.as<IDXGIDevice>().get(), inspectable.put()));
         winDevice = inspectable.as<WinDevice>();
-        pool = Capture::Direct3D11CaptureFramePool::CreateFreeThreaded(winDevice, PixelFormat, BufferCount, size);
+        pool = Capture::Direct3D11CaptureFramePool::CreateFreeThreaded(winDevice, PixelFormat, BufferCount, poolSize);
         session = pool.CreateCaptureSession(item);
         session.IsCursorCaptureEnabled(false);
         lume_glass::StartMaterialCapture(session, [this] {
@@ -100,45 +105,62 @@ struct TrayIconSource::State {
         return true;
     }
 
+    // A shrinking flyout can deliver its only complete, settled frame in a
+    // larger pool texture. Copy the content rectangle before returning it.
+    bool CopyFrame(const Capture::Direct3D11CaptureFrame& frame, FrameSize content) {
+        auto access = frame.Surface().as<::Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>();
+        winrt::com_ptr<ID3D11Texture2D> source;
+        winrt::check_hresult(access->GetInterface(IID_PPV_ARGS(source.put())));
+        D3D11_TEXTURE2D_DESC desc{};
+        source->GetDesc(&desc);
+        if (desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM || desc.SampleDesc.Count != 1)
+            winrt::throw_hresult(E_INVALIDARG);
+        const auto width = static_cast<UINT>(content.Width), height = static_cast<UINT>(content.Height);
+        if (desc.Width < width || desc.Height < height) return false;
+        if (!staging || stagedSize.Width != content.Width || stagedSize.Height != content.Height) {
+            staging = nullptr;
+            const D3D11_TEXTURE2D_DESC target{width, height, 1, 1, desc.Format, {1, 0},
+                D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0};
+            winrt::check_hresult(device->CreateTexture2D(&target, nullptr, staging.put()));
+            stagedSize = content;
+        }
+        const D3D11_BOX region{0, 0, 0, width, height, 1};
+        context->CopySubresourceRegion(staging.get(), 0, 0, 0, 0, source.get(), 0, &region);
+        context->Flush();  // No swap chain to submit the copy for us.
+        return true;
+    }
+
     bool QueueCopy() {
         auto frame = pool.TryGetNextFrame();
         if (!frame) return false;
+        auto content = frame.ContentSize();
         if (auto newer = pool.TryGetNextFrame()) {
-            frame.Close();
-            frame = std::move(newer);
+            const auto latest = newer.ContentSize();
+            // A zero-sized animation sample must not displace a useful frame.
+            if (BoundedSize(latest.Width, latest.Height) && !PanelSize(latest.Width, latest.Height)) {
+                newer.Close();
+            } else {
+                frame.Close();
+                frame = std::move(newer);
+                content = latest;
+            }
         }
-        const auto content = frame.ContentSize();
-        if (!PanelSize(content.Width, content.Height)) winrt::throw_hresult(E_INVALIDARG);
-        if (content.Width != size.Width || content.Height != size.Height) {
-            // During a resize WGC can return clipped content in the old pool.
+        if (!PanelSize(content.Width, content.Height)) {
             frame.Close();
+            if (BoundedSize(content.Width, content.Height)) return false;
+            winrt::throw_hresult(E_INVALIDARG);
+        }
+        pending = CopyFrame(frame, content);
+        frame.Close();
+        if (!pending && (content.Width > poolSize.Width || content.Height > poolSize.Height)) {
+            // Only clipped frames need a larger pool. Release all borrowed
+            // surfaces first, and keep the new allocation within PanelSize.
             frame = nullptr;
             staging = nullptr;
-            size = content;
-            pool.Recreate(winDevice, PixelFormat, BufferCount, size);
-            return false;
+            pool.Recreate(winDevice, PixelFormat, BufferCount, content);
+            poolSize = content;
         }
-        {
-            auto access = frame.Surface().as<::Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>();
-            winrt::com_ptr<ID3D11Texture2D> source;
-            winrt::check_hresult(access->GetInterface(IID_PPV_ARGS(source.put())));
-            D3D11_TEXTURE2D_DESC desc{};
-            source->GetDesc(&desc);
-            const auto width = static_cast<UINT>(size.Width), height = static_cast<UINT>(size.Height);
-            if (desc.Width < width || desc.Height < height || desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM ||
-                desc.SampleDesc.Count != 1) winrt::throw_hresult(E_INVALIDARG);
-            if (!staging) {
-                const D3D11_TEXTURE2D_DESC target{width, height, 1, 1, desc.Format, {1, 0},
-                    D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0};
-                winrt::check_hresult(device->CreateTexture2D(&target, nullptr, staging.put()));
-            }
-            const D3D11_BOX region{0, 0, 0, width, height, 1};
-            context->CopySubresourceRegion(staging.get(), 0, 0, 0, 0, source.get(), 0, &region);
-            context->Flush();  // No swap chain to submit the copy for us.
-        }
-        frame.Close();
-        pending = true;
-        return true;
+        return pending;
     }
 
     bool Read(WidgetBitmap& pixels) {
@@ -155,7 +177,7 @@ struct TrayIconSource::State {
             ~Unmap() { state.context->Unmap(state.staging.get(), 0); }
         } unmap{*this};
         pending = false;
-        const auto width = static_cast<unsigned>(size.Width), height = static_cast<unsigned>(size.Height);
+        const auto width = static_cast<unsigned>(stagedSize.Width), height = static_cast<unsigned>(stagedSize.Height);
         const auto bytes = width * sizeof(std::uint32_t);
         if (!mapped.pData || mapped.RowPitch < bytes) winrt::throw_hresult(E_UNEXPECTED);
         pixels.pixels.resize(static_cast<std::size_t>(width) * height);

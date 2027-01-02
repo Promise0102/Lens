@@ -1,5 +1,6 @@
 #include "platform/windows/control_center/tray_panel.h"
 #include "platform/windows/control_center/tray_icon_source.h"
+#include "platform/windows/control_center/tray_opening.h"
 #include "platform/windows/control_center/tray_panel_surface.h"
 #include "platform/windows/material/acrylic_background.h"
 #include "platform/windows/widget_ui/widget_corner.h"
@@ -144,7 +145,7 @@ std::vector<RECT> ButtonSlots(HWND hwnd, RECT area, unsigned dpi) {
 }
 
 struct Request {
-    std::atomic_bool opening{true}, cancel{false}, done{false};
+    std::atomic_bool opening{true}, presented{false}, cancel{false}, done{false};
     HWND source = nullptr;
     DWORD thread = 0;
     std::mutex mutex;
@@ -152,49 +153,111 @@ struct Request {
 
     void Stream() {
         TrayIconSource capture;
-        if (!capture.Start(source)) {
-            diag::Log("dock-tray", "Native panel retained: icon surface unavailable");
-            return;
-        }
-        WidgetBitmap input;
-        std::shared_ptr<const TrayFrame> last;
+        TrayOpening openingState;
+        using Step = TrayOpening::Step;
         const auto start = GetTickCount64();
-        RECT bounds{};
-        unsigned invalid = 0, dpi = 0;
+        std::shared_ptr<const TrayFrame> last;
+        WidgetBitmap input;
+        RECT previous{};
+        unsigned dpi = 0, reads = 0, rejected = 0, misaligned = 0;
+        ULONGLONG queryAfter = start + 95, invalidSince = 0;
         std::vector<RECT> slots;
-        bool checked = false;
-        while (!cancel && capture.Active() && Visible(source, thread, bounds)) {
-            if (!last && GetTickCount64() - start > 1350) break;
-            if (capture.Next(input) && !cancel) {
-                const auto scale = GetDpiForWindow(source);
-                if (dpi != scale || (last && (last->icons.width != input.width || last->icons.height != input.height))) {
-                    slots.clear();
-                    checked = false;
-                    dpi = scale;
+        bool pending = false;
+        const char* reason = "timeout";
+        while (!cancel) {
+            RECT box{};
+            const bool visible = Visible(source, thread, box);
+            const auto scale = visible ? GetDpiForWindow(source) : 0u;
+            const auto now = GetTickCount64();
+            const auto step = openingState.Advance(now, box, scale, visible, capture.Active(), presented, cancel);
+            if (step == Step::Stop) {
+                if (!visible) reason = "closed";
+                else if (!capture.Active()) reason = "source";
+                break;
+            }
+            if (!EqualRect(&previous, &box) || dpi != scale) {
+                slots.clear();
+                previous = box;
+                dpi = scale;
+                queryAfter = now + 70;
+                // WGC may have delivered a final-size frame before Explorer
+                // committed the same bounds. Keep it until the two agree.
+                if (!input.pixels.empty()) pending = true;
+            }
+            if (step == Step::Wait) { Sleep(8); continue; }
+            if (step == Step::Start) {
+                // Never invoke Explorer a second time. Reattach only while
+                // the same popup is visible, on its original UI thread.
+                if (cancel || presented) continue;
+                if (GetWindowThreadProcessId(source, nullptr) != thread) {
+                    reason = "retired";
+                    break;
                 }
-                if (dpi && input.width == static_cast<unsigned>(bounds.right - bounds.left) &&
-                    input.height == static_cast<unsigned>(bounds.bottom - bounds.top)) {
+                if (!capture.Start(source)) {
+                    reason = "attach";
+                    continue;
+                }
+                openingState.AttachedAt(GetTickCount64());
+                if (openingState.Attempts() > 1) slots.clear();
+                reason = "no-frame";
+            }
+            if (capture.Next(input)) {
+                ++reads;
+                pending = true;
+            }
+            if (cancel) break;
+            if (!input.pixels.empty() && (pending || (invalidSince && now >= queryAfter))) {
+                RECT current{};
+                if (!Visible(source, thread, current) || !EqualRect(&current, &box) ||
+                    !dpi || dpi != GetDpiForWindow(source) ||
+                    input.width != static_cast<unsigned>(box.right - box.left) ||
+                    input.height != static_cast<unsigned>(box.bottom - box.top)) {
+                    if (pending) ++misaligned;
+                    pending = false;
+                    reason = "geometry";
+                    if (last && !invalidSince) invalidSince = now;
+                } else {
+                    pending = false;
                     auto next = std::make_shared<TrayFrame>();
-                    // At standard spacing the icon grid is sufficient. UIA is
-                    // needed only if the layout cannot be inferred reliably.
-                    bool found = ExtractTrayFrame(input, dpi, slots, *next);
-                    if (!found && !checked && !cancel) {
-                        checked = true;
-                        slots = ButtonSlots(source, bounds, dpi);
-                        if (!slots.empty()) found = ExtractTrayFrame(input, dpi, slots, *next);
+                    // A transient layout must never poison the automatic grid.
+                    // Only retain UIA slots after they actually yielded icons.
+                    bool found = ExtractTrayFrame(input, dpi, {}, *next);
+                    if (!found && !slots.empty()) {
+                        found = ExtractTrayFrame(input, dpi, slots, *next);
+                        if (!found) slots.clear();
+                    }
+                    if (!found && now >= queryAfter && !cancel && capture.Active()) {
+                        auto candidate = ButtonSlots(source, box, dpi);
+                        queryAfter = GetTickCount64() + 240;
+                        if (!candidate.empty() && ExtractTrayFrame(input, dpi, candidate, *next)) {
+                            slots = std::move(candidate);
+                            found = true;
+                        }
                     }
                     if (found) {
-                        invalid = 0;
+                        invalidSince = 0;
+                        reason = "not-presented";
                         if (!last || last->dpi != dpi || last->icons.width != input.width ||
                             last->icons.height != input.height || last->icons.pixels != next->icons.pixels) {
                             last = std::move(next);
                             std::lock_guard lock(mutex);
                             frame = last;
                         }
-                    } else if (last && ++invalid > 1) break;
+                    } else {
+                        ++rejected;
+                        reason = "layout";
+                        if (!invalidSince) invalidSince = now;
+                    }
                 }
             }
-            Sleep(last ? 38 : 10);
+            if (presented && invalidSince && now - invalidSince >= 360) break;
+            Sleep(presented ? 38 : 10);
+        }
+        if (!presented && !cancel) {
+            diag::Log("dock-tray", std::string("Native fallback stage=") + reason +
+                " attempts=" + std::to_string(openingState.Attempts()) +
+                " frames=" + std::to_string(reads) + " mismatches=" + std::to_string(misaligned) +
+                " rejected=" + std::to_string(rejected) + " elapsed-ms=" + std::to_string(GetTickCount64() - start));
         }
     }
     void Run(POINT anchor, TrayPlacement placement, unsigned dpi, bool custom) noexcept {
@@ -285,7 +348,9 @@ struct TrayPanel::Impl {
         if (request->opening) return true;
         RECT box{};
         const auto source = request->source;
-        if (!Visible(source, request->thread, box)) return false;
+        // The worker owns the startup deadline. A single poll during a
+        // XAML show/hide transition cannot cancel the first-click request.
+        if (!Visible(source, request->thread, box)) return !request->presented;
         std::shared_ptr<const TrayFrame> snapshot;
         {
             std::lock_guard lock(request->mutex);
@@ -335,8 +400,19 @@ struct TrayPanel::Impl {
         }
         if (initial) {
             RECT latest{};
-            if (!Visible(source, request->thread, latest) || !EqualRect(&latest, &box)) return false;
+            if (!Visible(source, request->thread, latest) || !EqualRect(&latest, &box) ||
+                GetDpiForWindow(source) != snapshot->dpi) {
+                // A hidden, half-created HWND must not count as presented.
+                // Recreate it at the settled coordinates on the next tick.
+                ClearVisual();
+                return true;
+            }
             ShowWindow(window, SW_SHOWNOACTIVATE);
+            if (!IsWindowVisible(window)) {
+                ClearVisual();
+                return true;
+            }
+            request->presented = true;
             diag::Log("dock-tray", "Lens panel ready");
         }
         return true;
@@ -363,11 +439,17 @@ bool TrayPanel::Open(HINSTANCE instance, POINT anchor, TrayPlacement placement, 
     }
 }
 
-bool TrayPanel::Opening() const noexcept { return impl_->request && impl_->request->opening; }
+bool TrayPanel::Opening() const noexcept {
+    // Do not tear down a still-pending first frame on a rapid second click.
+    return impl_->request && !impl_->request->done && !impl_->request->presented;
+}
 
 bool TrayPanel::Poll(Material dockLook) {
     try {
         if (impl_->Update(dockLook)) return true;
+        const auto& job = impl_->request;
+        if (job && !job->done && !job->presented && !job->opening)
+            diag::Log("dock-tray", "Native fallback stage=panel-draw");
     } catch (...) {
         diag::Log("dock-tray", "Rendering unavailable, using system panel");
     }
