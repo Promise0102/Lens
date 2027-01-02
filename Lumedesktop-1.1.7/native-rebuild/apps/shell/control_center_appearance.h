@@ -5,7 +5,9 @@
 #include <string_view>
 
 namespace lume::shell {
-struct CenterChoice { int id=-1; bool failed=false; };
+struct CenterChoice { int id=-1; bool failed=false; bool trayPanel=true; };
+// Read this on the Dock UI thread before starting any tray icon work.
+bool UseLensTrayPanel() noexcept;
 // The material choice belongs to the control center. Optical parameters and
 // corner radius use its own component in the shared glass settings session.
 class ControlCenterAppearance final {

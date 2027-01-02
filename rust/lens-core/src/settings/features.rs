@@ -33,27 +33,68 @@ fn material(name: &str) -> Option<i32> {
     }
 }
 #[repr(C)]
+#[derive(Clone, Copy)]
 struct Center {
     id: i32,
     failed: bool,
+    tray_panel: bool,
+}
+impl Center {
+    fn restore(data: &Value) -> Self {
+        let current = data["version"].as_u64() == Some(1);
+        Self {
+            id: if current {
+                data["material"].as_str().and_then(material).unwrap_or(-1)
+            } else {
+                -1
+            },
+            failed: false,
+            // Older version 1 files contain only the material.
+            tray_panel: !current || data["trayPanel"] != "system",
+        }
+    }
+    fn material_name(&self) -> &'static str {
+        MATERIALS.get(self.id as usize).copied().unwrap_or("follow")
+    }
+    fn tray_name(&self) -> &'static str {
+        if self.tray_panel { "follow" } else { "system" }
+    }
+    fn change(&mut self, action: &str, save: impl FnOnce(&str) -> bool) -> i32 {
+        let mut next = *self;
+        match action {
+            "snapshot" => return 1,
+            "tray-follow" => next.tray_panel = true,
+            "tray-system" => next.tray_panel = false,
+            _ => match material(action) {
+                Some(id) => next.id = id,
+                None => return 0,
+            },
+        }
+        let data =
+            json!({"version":1,"material":next.material_name(),"trayPanel":next.tray_name()});
+        if !save(&data.to_string()) {
+            self.failed = true;
+            return 1;
+        }
+        next.failed = false;
+        *self = next;
+        2
+    }
 }
 #[unsafe(no_mangle)]
 extern "C" fn lens_center_appearance_load(c: &mut Center, files: &Files, path: Str) {
-    c.id = path
+    let data = path
         .get()
         .and_then(|s| files.text(s, 4096))
         .and_then(|text| codec::object(&text))
-        .filter(|v| v["version"].as_u64() == Some(1))
-        .and_then(|v| material(v["material"].as_str()?))
-        .unwrap_or(-1);
-    c.failed = false;
+        .unwrap_or_default();
+    *c = Center::restore(&data);
 }
 #[unsafe(no_mangle)]
 extern "C" fn lens_center_appearance_state(c: &Center, out: Writer) {
-    let name = MATERIALS.get(c.id as usize).copied().unwrap_or("follow");
     out.send(
-        &json!({"version":1,"type":"controlCenter-state","material":name,
-        "error":if c.failed{"save"}else{""}})
+        &json!({"version":1,"type":"controlCenter-state","material":c.material_name(),
+        "trayPanel":c.tray_name(),"error":if c.failed{"save"}else{""}})
         .to_string(),
     );
 }
@@ -68,21 +109,10 @@ extern "C" fn lens_center_appearance_change(
         return 0;
     };
     let action = cmd["action"].as_str().unwrap_or_default();
-    if action == "snapshot" {
-        return 1;
-    }
-    let Some(id) = material(action) else {
-        return 0;
-    };
-    let data = json!({"version":1,"material":action}).to_string();
-    c.failed = !path
-        .get()
-        .is_some_and(|p| !p.is_empty() && files.replace(p, &data));
-    if c.failed {
-        return 1;
-    }
-    c.id = id;
-    2
+    c.change(action, |data| {
+        path.get()
+            .is_some_and(|p| !p.is_empty() && files.replace(p, data))
+    })
 }
 
 #[repr(C)]
@@ -209,6 +239,56 @@ extern "C" fn lens_pet_message(
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn tray_panel_preserves_material_and_only_applies_confirmed_changes() {
+        let mut c = Center::restore(&json!({"version":1,"material":"liquid-glass"}));
+        assert_eq!(
+            (c.material_name(), c.tray_name()),
+            ("liquid-glass", "follow")
+        );
+        assert!(Center::restore(&Value::Null).tray_panel);
+        let mut saved = String::new();
+        assert_eq!(
+            c.change("tray-system", |s| {
+                saved = s.to_owned();
+                true
+            }),
+            2
+        );
+        let mut restored = Center::restore(&codec::object(&saved).unwrap());
+        assert_eq!(restored.material_name(), "liquid-glass");
+        assert!(!restored.tray_panel);
+        assert_eq!(
+            restored.change("follow", |s| {
+                codec::object(s).unwrap()
+                    == json!({"version":1,"material":"follow","trayPanel":"system"})
+            }),
+            2
+        );
+        assert_eq!(restored.change("tray-follow", |_| false), 1);
+        assert!(restored.failed && !restored.tray_panel);
+        let state = Writer::receive(|out| {
+            lens_center_appearance_state(&restored, out);
+            true
+        })
+        .unwrap();
+        let state = codec::object(&String::from_utf16(&state).unwrap()).unwrap();
+        assert_eq!(state["error"], "save");
+        assert_eq!(state["trayPanel"], "system");
+        assert_eq!(
+            restored.change("snapshot", |_| panic!("unexpected save")),
+            1
+        );
+        assert_eq!(
+            restored.change("tray-other", |_| panic!("unexpected save")),
+            0
+        );
+        assert_eq!(restored.change("tray-follow", |_| true), 2);
+        assert!(restored.tray_panel && !restored.failed);
+        assert_eq!(restored.material_name(), "follow");
+    }
+
     #[test]
     fn process_toggle_failed_saves_and_stop() {
         extern "C" fn yes(_: Ptr) -> bool {

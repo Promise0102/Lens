@@ -489,7 +489,8 @@ bool SetBrightness(const std::wstring& display,int percent) {
     }
     return false;
 }
-bool OpenTrayOverflow(POINT anchor, TrayPlacement placement) {
+bool OpenTrayOverflow(POINT anchor, TrayPlacement placement, HWND* opened, int inset) {
+    if (opened) *opened = nullptr;
     const auto started=GetTickCount64();
     const auto finish=[started](bool ok,const char* stage){diag::Log("control-center-tray",std::string(stage)+(ok?" success":" failed")+" elapsed-ms="+std::to_string(GetTickCount64()-started));return ok;};
     const HWND tray=FindWindowW(L"Shell_TrayWnd",nullptr);
@@ -525,9 +526,21 @@ bool OpenTrayOverflow(POINT anchor, TrayPlacement placement) {
     const int width = bounds.right - bounds.left, height = bounds.bottom - bounds.top;
     MONITORINFO monitor{sizeof(monitor)};
     if(width<=0||height<=0||!GetMonitorInfoW(MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST), &monitor))return finish(false,"overflow-monitor");
-    const auto position=lens_tray_position(anchor,placement,monitor.rcMonitor,width,height);
+    DWORD shellPid = 0, trayPid = 0, popupPid = 0;
+    GetWindowThreadProcessId(GetShellWindow(), &shellPid);
+    GetWindowThreadProcessId(tray, &trayPid);
+    GetWindowThreadProcessId(overflow, &popupPid);
+    if (!shellPid || shellPid != trayPid || shellPid != popupPid) return finish(false,"overflow-owner");
+    // Keep the native hit targets inside the padded Lens surface even at a
+    // monitor edge. No window style, region, alpha or taskbar setting is changed.
+    const auto margin = std::clamp(inset, 0, 96);
+    auto position=lens_tray_position(anchor,placement,monitor.rcMonitor,width+margin*2,height+margin*2);
+    position.x += margin;
+    position.y += margin;
     if(!SetWindowPos(overflow,HWND_TOPMOST,position.x,position.y,0,0,SWP_NOSIZE|SWP_NOACTIVATE))return finish(false,"overflow-position");
     SetForegroundWindow(overflow);
-    return finish(VisibleTrayWindow(overflow),"overflow-visible");
+    const bool visible = VisibleTrayWindow(overflow);
+    if (visible && opened) *opened = overflow;
+    return finish(visible,"overflow-visible");
 }
 }  // namespace lume::platform::windows::control_center

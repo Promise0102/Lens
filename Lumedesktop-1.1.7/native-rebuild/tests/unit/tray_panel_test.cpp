@@ -1,0 +1,233 @@
+// All input is synthetic. An optional PNG path enables a glass preview using
+// the same foreground renderer and a generated wallpaper on a non-input desktop.
+#include "platform/windows/control_center/tray_panel.h"
+#include "platform/windows/material/acrylic_background.h"
+#include "platform/windows/material/glass_scope.h"
+#include <windows.h>
+#include <objbase.h>
+#include <gdiplus.h>
+#include <algorithm>
+#include <cmath>
+#include <iostream>
+#include <stdexcept>
+#include <thread>
+
+using namespace lume::platform::windows;
+namespace cc = lume::platform::windows::control_center;
+namespace {
+void Check(bool ok, const char* reason) {
+    if (!ok) throw std::runtime_error(reason);
+}
+constexpr int Count = 13;
+constexpr std::uint32_t Colors[Count] = {
+    0xff2598ff,0xffffba39,0xff14cabb,0xff9072ff,0xfff05a70,
+    0xff44c780,0xff4787ef,0xfffa7636,0xffed5f9f,0xff55c9f7,
+    0xff35b8ad,0xff8962eb,0xffe34c54
+};
+int Px(int dip, unsigned dpi) { return MulDiv(dip, static_cast<int>(dpi), 96); }
+std::vector<RECT> Slots(unsigned dpi) {
+    std::vector<RECT> slots;
+    for (int i = 0; i < Count; ++i) {
+        const int x = 4 + 40 * (i % 5), y = 4 + 40 * (i / 5);
+        slots.push_back({Px(x,dpi),Px(y,dpi),Px(x+40,dpi),Px(y+40,dpi)});
+    }
+    return slots;
+}
+std::uint32_t Pixel(const WidgetBitmap& image, int x, int y) {
+    Check(x >= 0 && y >= 0 && static_cast<unsigned>(x) < image.width &&
+        static_cast<unsigned>(y) < image.height, "pixel falls inside the frame");
+    return image.pixels.at(static_cast<std::size_t>(y) * image.width + x);
+}
+void CheckPixels(const WidgetBitmap& image) {
+    Check(image.pixels.size() == std::size_t(image.width) * image.height, "complete bitmap");
+    for (const auto pixel : image.pixels) {
+        const unsigned alpha = pixel >> 24;
+        Check((pixel & 255) <= alpha && ((pixel >> 8) & 255) <= alpha &&
+            ((pixel >> 16) & 255) <= alpha, "foreground stores premultiplied BGRA");
+    }
+}
+void Scenario(WidgetCanvas& canvas, unsigned dpi, std::uint32_t gray) {
+    const auto slots = Slots(dpi);
+    const auto w = static_cast<unsigned>(Px(208,dpi)), h = static_cast<unsigned>(Px(128,dpi));
+    WidgetBitmap source{w, h, std::vector<std::uint32_t>(w * h, gray)};
+    cc::TrayFrame frame;
+    Check(!cc::ExtractTrayFrame({}, dpi, slots, frame), "reject empty bitmap");
+    Check(!cc::ExtractTrayFrame(source, dpi, {}, frame), "reject a blank inferred grid");
+    Check(!cc::ExtractTrayFrame(source, dpi, slots, frame), "reject a blank pane with stale slots");
+    for (int i = 0; i < Count; ++i) {
+        const auto& slot = slots[i];
+        const int inset = Px(12,dpi);
+        for (int y = slot.top + inset; y < slot.bottom - inset; ++y) {
+            const auto row = source.pixels.begin() + y * w;
+            std::fill(row + slot.left + inset, row + slot.right - inset, Colors[i]);
+        }
+    }
+    Check(cc::ExtractTrayFrame(source, dpi, {}, frame), "infer the native grid from its dimensions");
+    cc::TrayFrame explicitLayout;
+    Check(cc::ExtractTrayFrame(source, dpi, slots, explicitLayout) &&
+        explicitLayout.cells.size() == slots.size() && explicitLayout.icons.pixels == frame.icons.pixels,
+        "explicit slots and inferred grid preserve identical pixels");
+    Check(frame.dpi == dpi && frame.cells.size() == slots.size(), "retain DPI and partial row");
+    Check(frame.icons.width == w && frame.icons.height == h, "preserve native coordinates");
+    CheckPixels(frame.icons);
+    WidgetBitmap idle, hover, cleared;
+    constexpr int target = Count-1;
+    Check(cc::PaintTrayFrame(canvas, frame, -1, idle) &&
+        cc::PaintTrayFrame(canvas, frame, target, hover), "paint normal and hovered foregrounds");
+    const int pad = Px(12,dpi);
+    Check(idle.width == w + 2 * pad && idle.height == h + 2 * pad &&
+        hover.width == idle.width && hover.height == idle.height, "12 DIP padding on all sides");
+    CheckPixels(idle);
+    CheckPixels(hover);
+    Check(!Pixel(idle,0,0) && !Pixel(idle,pad/2,pad+Px(24,dpi)), "transparent outer margin");
+    for (int i = 0; i < Count; ++i) {
+        const auto& slot = slots[i];
+        const int x = (slot.left + slot.right) / 2, y = (slot.top + slot.bottom) / 2;
+        Check(PtInRect(&frame.cells[i], {x,y}) != FALSE, "slot order and hit position");
+        Check(Pixel(frame.icons,x,y) == Colors[i], "preserve icon center and channel order");
+        Check(!Pixel(frame.icons,x+Px(13,dpi),y), "remove gray near each icon");
+        Check(Pixel(idle,pad+x,pad+y) == Colors[i] && Pixel(hover,pad+x,pad+y) == Colors[i],
+            "hover stays behind the icon and preserves its position");
+        const int side = pad+x+Px(12,dpi);
+        const auto a = Pixel(idle,side,pad+y), b = Pixel(hover,side,pad+y);
+        Check((a >> 24) < 128 && (b >> 24) < 255, "glass remains visible through the tile");
+        Check((a != b) == (i == target), "only the selected slot highlights");
+    }
+    Check(!Pixel(hover,pad+Px(44,dpi),pad+Px(24,dpi)), "clear gap between adjacent slots");
+    Check(!Pixel(hover,pad+Px(144,dpi),pad+Px(104,dpi)), "no ghost tile in the incomplete row");
+    Check(cc::PaintTrayFrame(canvas, frame, -1, cleared) && cleared.pixels == idle.pixels,
+        "moving off a slot clears the highlight on a reused canvas");
+    auto stale = slots;
+    stale.back() = stale.front();
+    Check(!cc::ExtractTrayFrame(source, dpi, stale, frame), "reject overlapping button locations");
+    source.pixels.pop_back();
+    Check(!cc::ExtractTrayFrame(source, dpi, slots, frame), "reject truncated backing storage");
+}
+
+// Symbols deliberately use both solid fills and holes to exercise extraction
+// of curved edges, fine strokes and negative space in the exported sample.
+void Symbol(WidgetCanvas& c, int index) {
+    const auto color = Colors[index] & 0xffffff;
+    constexpr unsigned white = 0xffffff, ink = 0x232738;
+    if (index == 5) {
+        c.Ellipse({0,6,10,10},color); c.Ellipse({6,0,10,10},0x9be875);
+        c.Line(4,12,12,4,white,1,1.5f);
+        return;
+    }
+    if (index == 6) {
+        c.Ellipse({0,6,8,8},color); c.Ellipse({4,2,10,11},0x76c7ff);
+        c.Rounded({3,7,13,7},3.5f,color);
+        return;
+    }
+    if (index % 3 == 0) c.Ellipse({0,0,16,16},color);
+    else c.Rounded({0,0,16,16},4,color);
+    switch (index) {
+    case 0: c.Polygon({8,1,10,6,15,8,10,10,8,15,6,10,1,8,6,6},white); break;
+    case 1: c.Polygon({9,1,3,9,7,9,6,15,13,6,9,6},ink); break;
+    case 2:
+        for (int i = -2; i <= 2; ++i) {
+            const auto h = 6.f - 2.f * std::abs(i);
+            c.Rounded({7.25f+i*2.5f,8-h,1.5f,2*h},.75f,ink);
+        }
+        break;
+    case 3:
+        c.Rounded({2,3,12,9},4,white); c.Polygon({4,10,4,14,9,10},white);
+        c.Ellipse({5,6,2,2},color); c.Ellipse({9,6,2,2},color); break;
+    case 4: c.AnnularSector(8,8,3,5.5f,0,360,white); c.Ellipse({11,1,3,3},white); break;
+    case 7: c.Polygon({5,3,13,8,5,13},white); break;
+    case 8: c.Ellipse({2,4,7,7},white); c.Ellipse({7,4,7,7},white);
+        c.Polygon({3,10,8,14,13,10},white); break;
+    case 9: c.Polygon({1,9,15,2,11,14,8,10,5,12,5,10,12,5,4,9},ink); break;
+    case 10: c.AnnularSector(8,7,2,3.5f,270,180,white); c.Rounded({3,7,10,6},1.5f,white); break;
+    case 11: c.Ellipse({2,9,5,5},white); c.Ellipse({9,7,5,5},white);
+        c.Polygon({5,12,5,4,14,2,14,10,12,10,12,5,7,6,7,12},white); break;
+    case 12: c.Rounded({2,4,12,8},1.5f,white); c.Line(2,5,8,9,color); c.Line(8,9,14,5,color); break;
+    }
+}
+
+void Preview(WidgetCanvas& canvas, const wchar_t* path) {
+    constexpr unsigned dpi = 288, scale = dpi / 96;
+    Check(canvas.Begin(208,128,dpi), "begin synthetic icon grid");
+    canvas.Rounded({0,0,208,128},0,0x252525);
+    for (int i = 0; i < Count; ++i) {
+        canvas.Offset(16.f + 40.f * (i % 5),16.f + 40.f * (i / 5));
+        Symbol(canvas,i);
+    }
+    WidgetBitmap source, foreground;
+    cc::TrayFrame frame;
+    Check(canvas.Finish(source) && cc::ExtractTrayFrame(source,dpi,Slots(dpi),frame) &&
+        frame.cells.size() == Count && cc::PaintTrayFrame(canvas,frame,7,foreground),
+        "extract and paint the preview foreground");
+
+    auto paper = std::make_shared<WidgetBitmap>();
+    paper->width = 320 * scale;
+    paper->height = 216 * scale;
+    paper->pixels.reserve(paper->width * paper->height);
+    for (unsigned y = 0; y < paper->height; ++y) {
+        for (unsigned x = 0; x < paper->width; ++x) {
+            const double u = double(x) / paper->width, v = double(y) / paper->height;
+            const double wave = v - .55 + .34 * std::sin(4*u - 1.5);
+            const auto glow = [](double t) { return std::exp(-t*t); };
+            const double blue = glow(4*wave) * (1-u), rose = glow(5*wave-1) * u;
+            const double violet = glow(4*wave+1.6);
+            const auto r = static_cast<unsigned>(15 + 30*blue + 192*rose + 90*violet);
+            const auto g = static_cast<unsigned>(28 + 143*blue + 66*rose + 29*violet);
+            const auto b = static_cast<unsigned>(65 + 128*blue + 62*rose + 95*violet);
+            paper->pixels.push_back(0xff000000u | (r << 16) | (g << 8) | b);
+        }
+    }
+    const auto backdrop = PrepareAcrylicPreview(*paper);
+    Check(backdrop != nullptr, "prepare the generated wallpaper");
+    constexpr WidgetRect panel{44,32,232,152};
+    auto glass = std::make_shared<WidgetBitmap>(RenderAcrylicPreview(*backdrop,
+        glass_scope::Dock,{44*scale,32*scale,276*scale,184*scale},22*scale));
+    Check(canvas.Begin(320,216,dpi) && canvas.ImageFrame(paper,{0,0,320,216}), "paint wallpaper");
+    for (float spread = 1; spread <= 16; spread += 1)
+        canvas.Rounded({44-spread,38-spread,232+2*spread,152+2*spread},22+spread,0x060b21,.028f);
+    canvas.Rounded({43.5f,31.5f,233,153},22.5f,0xffffff,.38f);
+    canvas.Rounded(panel,22,0x1e1e22);
+    WidgetBitmap output;
+    Check(canvas.ImageFrame(glass,panel) &&
+        canvas.ImageFrame(std::make_shared<WidgetBitmap>(std::move(foreground)),panel) &&
+        canvas.Finish(output), "composite the acrylic preview");
+    Gdiplus::GdiplusStartupInput startup;
+    ULONG_PTR token{};
+    Check(Gdiplus::GdiplusStartup(&token,&startup,nullptr) == Gdiplus::Ok, "start PNG encoder");
+    Gdiplus::Status status;
+    {
+        const CLSID png{0x557cf406,0x1a04,0x11d3,{0x9a,0x73,0x00,0x00,0xf8,0x1e,0xf3,0x2e}};
+        Gdiplus::Bitmap image(static_cast<int>(output.width),static_cast<int>(output.height),
+            static_cast<int>(output.width*4),PixelFormat32bppPARGB,reinterpret_cast<BYTE*>(output.pixels.data()));
+        status = image.Save(path,&png);
+    }
+    Gdiplus::GdiplusShutdown(token);
+    Check(status == Gdiplus::Ok, "save requested preview PNG");
+}
+} // namespace
+
+int wmain(int argc, wchar_t** argv) {
+    if (argc > 2) return 2;
+    const auto name = L"LensTrayPanel-" + std::to_wstring(GetCurrentProcessId());
+    const auto desktop = CreateDesktopW(name.c_str(), nullptr, nullptr, 0, GENERIC_ALL, nullptr);
+    if (!desktop) { std::cerr << "Could not create private desktop\n"; return 1; }
+    std::string failure;
+    std::thread worker([&] {
+        try {
+            BOOL input = TRUE;
+            DWORD bytes = 0;
+            Check(SetThreadDesktop(desktop) && GetUserObjectInformationW(desktop, UOI_IO, &input,
+                sizeof(input), &bytes) && !input, "bind a private non-input desktop");
+            Check(SUCCEEDED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED)), "initialize UI COM");
+            struct Apartment { ~Apartment() { CoUninitialize(); } } apartment;
+            WidgetCanvas canvas;
+            for (unsigned dpi : {96u,120u,144u,192u})
+                for (auto gray : {0xffe6e6e6u,0xff252525u}) Scenario(canvas, dpi, gray);
+            if (argc == 2) Preview(canvas, argv[1]);
+        } catch (const std::exception& error) { failure = error.what(); }
+    });
+    worker.join();
+    CloseDesktop(desktop);
+    if (!failure.empty()) { std::cerr << "FAIL " << failure << '\n'; return 1; }
+    std::cout << "Tray panel passed at 96, 120, 144 and 192 DPI on light and dark backgrounds.\n";
+    return 0;
+}

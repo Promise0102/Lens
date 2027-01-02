@@ -9,12 +9,15 @@ namespace {
 using namespace application_settings::bridge;
 using widget::bridge::Files;
 using Center=platform::windows::ControlCenterWindow;
+thread_local bool useLensTrayPanel=true;
 extern "C" {
 void lens_center_appearance_load(CenterChoice*,const Files*,Str);
 void lens_center_appearance_state(const CenterChoice*,Writer);
 int lens_center_appearance_change(CenterChoice*,const Files*,Str,Wide);
 }
 }
+
+bool UseLensTrayPanel() noexcept { return useLensTrayPanel; }
 
 ControlCenterAppearance::ControlCenterAppearance(const std::string& dockPreferencesPath) {
     if (!dockPreferencesPath.empty()) {
@@ -26,6 +29,7 @@ ControlCenterAppearance::ControlCenterAppearance(const std::string& dockPreferen
     Apply();
 }
 void ControlCenterAppearance::Apply() const {
+    useLensTrayPanel=choice_.trayPanel;
     std::optional<Center::Material> material;
     if (choice_.id>=0) material=static_cast<Center::Material>(choice_.id);
     Center::SetMaterialOverride(material);

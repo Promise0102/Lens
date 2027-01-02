@@ -3,7 +3,8 @@
 #include "apps/shell/dock_session.h"
 #include "core/dock/dock_ffi.h"
 #include "platform/windows/control_center/control_center_window.h"
-#include "platform/windows/control_center/system_controls.h"
+#include "platform/windows/control_center/tray_panel.h"
+#include "apps/shell/control_center_appearance.h"
 #include "platform/windows/diagnostics/runtime_log.h"
 #include "platform/windows/dock/dock_sources.h"
 #include "platform/windows/taskbar_middle_close.h"
@@ -50,7 +51,6 @@ using dock::ffi::SessionEdit;
 namespace {
 struct TrayAnchor { POINT point; control_center::TrayPlacement placement; };
 extern "C" TrayAnchor lens_tray_anchor(RECT,RECT,dock::Edge,int) noexcept;
-std::atomic_bool openingNotificationArea = false;
 constexpr UINT IconsUpdated = WM_APP + 0x7b1, RecycleDropped = WM_APP + 0x7b5, SummonedDockDismissed = WM_APP + 0x7b6;
 constexpr UINT EdgeSummonRequested = WM_APP + 0x7b7;
 constexpr UINT_PTR SettleTimer = 0x7b2, PollTimer = 0x7b3, PrepareTimer = 0x7b4;
@@ -411,8 +411,10 @@ struct DockSession::Impl {
     HWND helper = nullptr;
     static constexpr UINT_PTR OverflowTimer=0x7c8;
     taskbar_visibility::OverflowGuard overflowGuard;
+    control_center::TrayPanel trayPanel;
     void ReleaseOverflow(){
         if(helper)KillTimer(helper,OverflowTimer);
+        trayPanel.Close();
         overflowGuard.Release();
     }
     HWINEVENTHOOK hook = nullptr, minimizeHook = nullptr;
@@ -1151,7 +1153,9 @@ struct DockSession::Impl {
         if (self && message == WM_HOTKEY && w == SummonHotkeyId) { self->BeginShortcutSummon(); return 0; }
         if (self && message == EdgeSummonRequested) { self->BeginEdgeSummon(false); return 0; }
         if(self&&message==WM_TIMER&&w==OverflowTimer){
-            if(!self->overflowGuard.Poll(openingNotificationArea.load()))KillTimer(hwnd,OverflowTimer);
+            const bool masking=self->overflowGuard.Poll(self->trayPanel.Opening());
+            const bool active=self->trayPanel.Poll(self->ControlCenterLook());
+            if(!active&&!masking)KillTimer(hwnd,OverflowTimer);
             return 0;
         }
         if (self && message == WM_TIMER && w == EdgeSummonTimer) { self->BeginEdgeSummon(true); return 0; }
@@ -1441,20 +1445,14 @@ struct DockSession::Impl {
             if (options.openNotificationAreaForTest) options.openNotificationAreaForTest(anchor);
             return;
         }
-        if (openingNotificationArea.exchange(true)) return;
-        if(helper&&overflowGuard.Begin()&&!SetTimer(helper,OverflowTimer,50,nullptr))overflowGuard.Release();
-        try {
-            // Explorer may take time to create the overflow. Keep the Dock's UI thread free.
-            std::thread([anchor, placement] {
-                try { control_center::OpenTrayOverflow(anchor, placement); }
-                catch (...) { diag::Log("dock-notification-area", "Explorer request failed"); }
-                openingNotificationArea = false;
-            }).detach();
-        } catch (...) {
-            openingNotificationArea = false;
-            ReleaseOverflow();
-            diag::Log("dock-notification-area", "Unable to start Explorer request");
-        }
+        if (trayPanel.Opening()) return;
+        ReleaseOverflow();
+        if (helper) overflowGuard.Begin();
+        // A custom flyout also needs ticks on a normal (already visible) taskbar.
+        const bool timer = helper && SetTimer(helper, OverflowTimer, 32, nullptr);
+        if (!timer) overflowGuard.Release();
+        if (!trayPanel.Open(instance, anchor, placement, GetDpiForWindow(ActiveDock().Handle()),
+                            timer && UseLensTrayPanel())) ReleaseOverflow();
     }
     void Activate(std::size_t index) {
         if (index >= items.size()) return;
@@ -1473,6 +1471,7 @@ struct DockSession::Impl {
         case Action::Collection: ShowCollection(item.path.substr(11)); return;
         case Action::Notification: OpenNotificationArea(index); return;
         case Action::ControlCenter: {
+            ReleaseOverflow();
             const auto anchor=session::lens_dock_control_anchor(ActiveDock().IconBounds(index),ActiveDock().ScreenBounds(),prefs.edge);
             controlCenter.Toggle(instance, ActiveDock().Handle(), anchor, ControlCenterLook(), prefs.edge);
             return;

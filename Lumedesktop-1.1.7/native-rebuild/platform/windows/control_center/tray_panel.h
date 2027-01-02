@@ -1,0 +1,37 @@
+#pragma once
+
+#include "platform/windows/control_center/control_center_window.h"
+#include "platform/windows/control_center/system_controls.h"
+#include "platform/windows/widget_ui/widget_canvas.h"
+#include <memory>
+#include <vector>
+
+namespace lume::platform::windows::control_center {
+
+// Top-left origin in physical pixels, excluding the Lens surround.
+struct TrayFrame {
+    WidgetBitmap icons;
+    std::vector<RECT> cells;
+    unsigned dpi = 96;
+};
+bool ExtractTrayFrame(const WidgetBitmap& source, unsigned dpi, const std::vector<RECT>& slots, TrayFrame& result);
+bool PaintTrayFrame(WidgetCanvas& canvas, const TrayFrame& frame, int hover, WidgetBitmap& foreground);
+
+// Only the Dock UI thread owns the panel. The native overflow remains the
+// keyboard, pointer, drag-and-drop and accessibility target for every icon.
+class TrayPanel final {
+public:
+    TrayPanel();
+    ~TrayPanel();
+    TrayPanel(const TrayPanel&) = delete;
+    TrayPanel& operator=(const TrayPanel&) = delete;
+    bool Open(HINSTANCE instance, POINT anchor, TrayPlacement placement, unsigned dpi, bool custom);
+    bool Opening() const noexcept;
+    bool Poll(ControlCenterWindow::Material dockLook);
+    void Close() noexcept;
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+} // namespace lume::platform::windows::control_center

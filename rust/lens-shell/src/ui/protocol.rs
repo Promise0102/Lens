@@ -382,6 +382,9 @@ impl Ui {
         if !data.is_object() {
             return None;
         }
+        if name == "controlCenter" && data.get("trayPanel").is_none() {
+            data["trayPanel"] = json!("follow");
+        }
         if name == "applicationSettings" {
             if let Some(settings) = data["performanceSettings"].as_object().cloned() {
                 for (k, v) in settings {
@@ -549,6 +552,14 @@ impl Ui {
                 out
             }
             ("controlCenter", "material") => scoped(scope, value.as_str()?, Value::Null),
+            ("controlCenter", "trayPanel") => {
+                let action = match value.as_str()? {
+                    "follow" => "tray-follow",
+                    "system" => "tray-system",
+                    _ => return None,
+                };
+                scoped(scope, action, Value::Null)
+            }
             (paste::SCOPE, _) => scoped("link", "pasteAppearance", self.paste_wire(key, value)?),
             ("clipboard", "enabled") => scoped("link", "pasteHistory", value),
             ("link" | "mifi" | "middleClose" | "bongoCat", "enabled") => {

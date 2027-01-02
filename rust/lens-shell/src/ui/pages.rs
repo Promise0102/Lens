@@ -348,14 +348,6 @@ impl Scene<'_> {
                         &format!("{}   ·   {material}", self.t("跟随 Dock", "Following Dock")),
                         DIM,
                     );
-                } else {
-                    self.note(
-                        self.t(
-                            "独立材质同时应用于设备电量等子页。",
-                            "Custom material applies to Control Center and device pages.",
-                        ),
-                        DIM,
-                    );
                 }
                 self.choice(
                     p,
@@ -369,15 +361,38 @@ impl Scene<'_> {
                         MATERIALS[3],
                     ],
                 );
+                self.choice(
+                    p,
+                    "trayPanel",
+                    self.t("托盘面板", "Tray panel"),
+                    &[
+                        ("follow", "跟随控制中心", "Follow Control Center"),
+                        ("system", "系统原样", "Windows default"),
+                    ],
+                );
+                self.note(
+                    if state["trayPanel"] == "system" {
+                        self.t(
+                            "使用 Windows 原生托盘，Lens 不读取托盘图标。",
+                            "Windows shows the tray. Lens does not read its icons.",
+                        )
+                    } else {
+                        self.t(
+                            "仅从 Dock 打开时在内存中处理托盘图标，读取失败会自动使用系统面板。",
+                            "Dock reads tray icons in memory on open. If it fails, Windows shows the tray.",
+                        )
+                    },
+                    DIM,
+                );
                 if !follow {
+                    self.surface_controls(p);
                     self.note(
                         self.t(
-                            "恢复跟随 Dock 会清除独立参数。",
-                            "Following Dock clears custom settings.",
+                            "设备电量页共用此材质。切回「跟随 Dock」会清除独立参数。",
+                            "Device pages share this material. Following Dock resets it.",
                         ),
                         DIM,
                     );
-                    self.surface_controls(p);
                 }
             }
             "bongoCat" => self.note(

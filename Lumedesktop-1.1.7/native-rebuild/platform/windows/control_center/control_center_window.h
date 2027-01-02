@@ -16,6 +16,9 @@ class ControlCenterWindow final {
     // A missing override follows the Dock's material and appearance settings.
     enum class Material { Liquid, Frosted, None, Acrylic };
     static void SetMaterialOverride(std::optional<Material> selection);
+    // Read on the Dock UI thread. An explicit selection also selects the
+    // control center's own glass, acrylic and corner settings.
+    static std::optional<Material> MaterialOverride();
     ControlCenterWindow();
     explicit ControlCenterWindow(std::shared_ptr<control_center::PanelWorker> worker, std::function<bool(HWND,const wchar_t*)> openSettings = {},
                                  std::shared_ptr<control_center::PanelWorker> bluetoothWorker = {});

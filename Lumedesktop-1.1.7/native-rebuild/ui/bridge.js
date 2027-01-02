@@ -345,7 +345,8 @@ export function validHostMessage(m) {
     (!Object.hasOwn(m,'showButton') || typeof m.showButton === 'boolean') &&
     (!Object.hasOwn(m,'material') || materials.includes(m.material)) &&
     ['','layer','runtime','save','rollback'].includes(m.error);
-  if (m.type === 'controlCenter-state') return exactKeys(m,['version','type','material','error']) &&
+  if (m.type === 'controlCenter-state') return exactKeys(m,['version','type','material','error'],['trayPanel']) &&
+    (!Object.hasOwn(m,'trayPanel') || ['follow','system'].includes(m.trayPanel)) &&
     (m.material==='follow' || materials.includes(m.material)) && ['','save'].includes(m.error);
   if (m.type === 'dynamicIsland-state') return validIslandState(m);
   if (m.type === 'lyric-overlay-state') return validLyricState(m);

@@ -354,3 +354,5 @@ mod tests {
         assert_eq!(clock(), 1272);
     }
 }
+
+mod icons;

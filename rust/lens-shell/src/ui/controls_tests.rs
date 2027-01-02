@@ -666,6 +666,33 @@ fn wechat_alone_can_request_access_but_never_requests_automatically() {
     assert_eq!(ui.access_action(), None);
 }
 #[test]
+fn tray_panel_choice_uses_the_center_scope_and_keeps_its_material() {
+    let mut ui = ready();
+    ui.open("controlCenter", "");
+    let mut state = json!({"version":1,"type":"controlCenter-state","material":"liquid-glass"});
+    ui.apply_snapshot(&state);
+    assert_eq!(ui.state("controlCenter")["trayPanel"], "follow");
+    for (index, value, action) in [(1, "system", "tray-system"), (0, "follow", "tray-follow")] {
+        assert_eq!(
+            press(&mut ui, &format!("choice/controlCenter/trayPanel/{index}")),
+            vec![Action::Post(
+                json!({"version":1,"scope":"controlCenter","action":action})
+            )]
+        );
+        assert!(ui.busy("controlCenter"));
+        state["trayPanel"] = json!(value);
+        ui.apply_snapshot(&state);
+        assert!(!ui.busy("controlCenter"));
+        assert_eq!(ui.state("controlCenter")["material"], "liquid-glass");
+        assert_eq!(ui.state("controlCenter")["trayPanel"], value);
+    }
+    assert!(
+        ui.dispatch("controlCenter", "trayPanel", json!("other"))
+            .is_none()
+    );
+}
+
+#[test]
 fn dock_and_island_controls_keep_distinct_scopes_and_stop_animating() {
     let mut ui = ready();
     ui.open("controlCenter", "");

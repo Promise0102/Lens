@@ -619,6 +619,7 @@ ControlCenterWindow::ControlCenterWindow(std::shared_ptr<cc::PanelWorker> worker
     :worker_(std::move(worker)),bluetoothWorker_(std::move(bluetoothWorker)),openSettings_(std::move(openSettings)){}
 ControlCenterWindow::~ControlCenterWindow(){if(impl_)impl_->Destroy();}
 void ControlCenterWindow::SetEnglish(bool value){english=value;}
+std::optional<ControlCenterWindow::Material> ControlCenterWindow::MaterialOverride(){return centerMaterial;}
 void ControlCenterWindow::SetMaterialOverride(std::optional<Material> selection){
     if(centerMaterial==selection)return;
     centerMaterial=selection;

@@ -51,5 +51,6 @@ bool SetOutput(const std::wstring& id);
 bool SetBrightness(const std::wstring& display, int percent);
 enum class TrayPlacement { Above, Below, Left, Right };
 // Opens the native notification overflow next to an anchor in screen pixels.
-bool OpenTrayOverflow(POINT anchor, TrayPlacement placement = TrayPlacement::Below);
+bool OpenTrayOverflow(POINT anchor, TrayPlacement placement = TrayPlacement::Below,
+                      HWND* opened = nullptr, int inset = 0);
 }  // namespace lume::platform::windows::control_center
