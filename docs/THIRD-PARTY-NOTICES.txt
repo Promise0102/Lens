@@ -1,4 +1,4 @@
-Lens 1.1.7.25
+Lens 1.1.7.26
 
 Binaryify / NetEase API
 

@@ -1,4 +1,4 @@
-param([string]$Package,[string]$Setup,[string]$PreviousPackage)
+param([string]$Package,[string]$Setup,[string]$PreviousPackage,[string]$PreviousRustPackage)
 $ErrorActionPreference='Stop'
 $repo=Split-Path -Parent $PSScriptRoot
 $manifest=Join-Path $repo 'rust\Cargo.toml'
@@ -23,6 +23,7 @@ if($PreviousPackage){
         throw 'Expected the unmodified public 1.1.7.24 Windows ZIP.'
     }
 }
+if($PreviousRustPackage -and !$Package){throw 'Supply the current installer and ZIP for a Rust upgrade test.'}
 
 function New-LauncherFixture([string]$File,[string]$Title,[string]$Company,[string]$Version) {
     $name=[IO.Path]::GetFileName($File)
@@ -63,6 +64,16 @@ END
 
 New-Item -ItemType Directory -Path $sandbox -ErrorAction Stop | Out-Null
 try {
+    if($PreviousRustPackage){
+        # Verify and extract the same private copy, never a live installation.
+        $rustArchive=Join-Path $sandbox 'prior-rust.zip'
+        [IO.File]::Copy((Resolve-Path -LiteralPath $PreviousRustPackage).Path,$rustArchive,$false)
+        if((Get-FileHash -LiteralPath $rustArchive -Algorithm SHA256).Hash -ine '941173820db1aafc634cb4701c696898451c44b728d8b3df3f65389bcd3ed5e7'){
+            throw 'Expected the unmodified public 1.1.7.25 Windows ZIP.'
+        }
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [IO.Compression.ZipFile]::ExtractToDirectory($rustArchive,(Join-Path $sandbox 'prior-rust'))
+    }
     New-Item -ItemType Directory -Path "$root\ui","$root\Data","$sandbox\newer" -Force | Out-Null
     $icon=Join-Path $repo 'Lumedesktop-1.1.7\native-rebuild\packaging\Lume-Prism.ico'
     Copy-Item -LiteralPath $icon -Destination "$root\Lens.ico"
@@ -70,9 +81,9 @@ try {
     [IO.File]::WriteAllText((Join-Path $root ('ui\'+[char]0x56fe+[char]0x6807+'.txt')),'package')
     [IO.File]::WriteAllText("$root\Data\mine.txt",'do not unpack')
     $oldTitle=([string][char]0x68f1)+[char]0x5149+[char]0x684c+[char]0x9762
-    New-LauncherFixture "$root\Lens.exe" 'Lens' 'Lens' '1.1.7.25'
+    New-LauncherFixture "$root\Lens.exe" 'Lens' 'Lens' '1.1.7.26'
     New-LauncherFixture "$sandbox\LumaDesk.exe" $oldTitle 'LumaDesk' '1.1.7.13'
-    New-LauncherFixture "$sandbox\newer\Lens.exe" 'Lens' 'Lens' '1.1.7.26'
+    New-LauncherFixture "$sandbox\newer\Lens.exe" 'Lens' 'Lens' '1.1.7.27'
     foreach ($rel in 'AppData\Engine\settings.ini','AppData\Engine\Mods\local@zen-startmenu-acrylic.ini',
         'AppData\Engine\Mods\local@zen-notificationcenter-acrylic.ini','AppData\Engine\Mods\local@windows-11-settings-styler-fork.ini',
         'AppData\Engine\Mods\64\local@zen-explorer-styler_1.dll','AppData\Engine\Mods\64\local@zen-startmenu-acrylic_2.dll',

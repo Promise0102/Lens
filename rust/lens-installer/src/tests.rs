@@ -465,6 +465,53 @@ fn rollback_conflict_preserves_modified_file_and_backup() {
     assert_eq!(app_version(&root.join(APP)), Some(VERSION));
 }
 
+// The first Rust release already ships the native Brim DLL and Android 1.8.2.
+// Test it independently of the older WebView2/managed Brim migration.
+fn check_previous_rust_upgrade(release: &Release, bytes: &[u8], fresh: &Path) {
+    let base = sandbox();
+    if !base.join("prior-rust.zip").is_file() {
+        return;
+    }
+    let prior = base.join(r"prior-rust\Lens");
+    let app = prior.join(APP);
+    assert_eq!(app_version(&app), Some([1, 1, 7, 25]));
+    let fingerprint = |dir: &Path| {
+        [
+            APP,
+            "THIRD-PARTY-NOTICES.txt",
+            r"Brim\lens_brim.dll",
+            r"Link\Android\LumaLink-1.8.2-Android.apk",
+            r"Glass\Windhawk\AppData\Engine\settings.ini",
+        ]
+        .map(|name| sha256(&dir.join(name)).unwrap())
+    };
+    let original = fingerprint(&prior);
+    let expected = fingerprint(fresh);
+    assert_ne!(original[0], expected[0]);
+    let settings = prior.join(r"Data\preferences.json");
+    let link = prior.join(r"Link\config.yaml");
+    let phones = prior.join(r"Link\phones.json");
+    put(&settings, r#"{"fixture":"local preferences"}"#);
+    put(&link, "fixture: local");
+    put(&phones, r#"[{"name":"fixture"}]"#);
+    let check_state = || {
+        assert_eq!(text(&settings), r#"{"fixture":"local preferences"}"#);
+        assert_eq!(text(&link), "fixture: local");
+        assert_eq!(text(&phones), r#"[{"name":"fixture"}]"#);
+    };
+    interrupt(release, bytes, &prior);
+    assert_eq!(fingerprint(&prior), original);
+    check_state();
+    let backup = install(release, bytes, &prior).unwrap().unwrap();
+    assert_eq!(sha256(&backup.join(APP)).unwrap(), original[0]);
+    assert_eq!(app_version(&app), Some(VERSION));
+    assert_eq!(fingerprint(&prior), expected);
+    check_state();
+    assert!(install(release, bytes, &prior).unwrap().is_none());
+    assert_eq!(fingerprint(&prior), expected);
+    check_state();
+}
+
 /// Optional acceptance of the actual setup/portable pair. Never start the app,
 /// change real shortcuts or pass a live installation to the installer.
 #[test]
@@ -493,6 +540,7 @@ fn staged_rust_package_upgrade_and_interrupted_rollback() {
     let root = sandbox().join("rust-release");
     let release = Release::default();
     assert!(install(&release, &bytes, &root).unwrap().is_none());
+    check_previous_rust_upgrade(&release, &bytes, &root);
     let app = root.join(APP);
     let launcher = sha256(&app).unwrap();
     let prior = sandbox().join(r"prior-release\Lens");

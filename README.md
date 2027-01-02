@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Promise0102/Lens/releases/tag/v1.1.7.25">更新日志</a>　·　
+  <a href="https://github.com/Promise0102/Lens/releases/tag/v1.1.7.26">更新日志</a>　·　
   <a href="使用说明.md">使用指南</a>　·　
   <a href="BUILD-LOCAL.md">本地构建</a>　·　
   <a href="https://github.com/Promise0102/Lens/issues">反馈问题</a>
@@ -17,12 +17,29 @@
 
 | 平台 | 下载文件 | 怎么选 |
 | :--- | :--- | :--- |
-| Windows x64 | **[Lens 1.1.7.25 安装包 ↗](https://github.com/Promise0102/Lens/releases/download/v1.1.7.25/Lens-1.1.7.25-Setup-x64.exe)** | 推荐首次安装或升级。更新时选择原目录 |
-| Windows x64 | **[Lens 1.1.7.25 免安装版 ↗](https://github.com/Promise0102/Lens/releases/download/v1.1.7.25/Lens-1.1.7.25-Windows-x64.zip)** | 完整解压到可写目录，双击 `Lens.exe` |
-| Android 8.0+ | **[棱光互联 1.8.2 APK ↗](https://github.com/Promise0102/Lens/releases/download/v1.1.7.25/LumaLink-1.8.2-Android.apk)** | 文件互传、剪贴板同步和手机提醒。电脑端也已附带这份 APK |
+| Windows x64 | **[Lens 1.1.7.26 安装包 ↗](https://github.com/Promise0102/Lens/releases/download/v1.1.7.26/Lens-1.1.7.26-Setup-x64.exe)** | 推荐首次安装或升级。更新时选择原目录 |
+| Windows x64 | **[Lens 1.1.7.26 免安装版 ↗](https://github.com/Promise0102/Lens/releases/download/v1.1.7.26/Lens-1.1.7.26-Windows-x64.zip)** | 完整解压到可写目录，双击 `Lens.exe` |
+| Android 8.0+ | **[棱光互联 1.8.2 APK ↗](https://github.com/Promise0102/Lens/releases/download/v1.1.7.26/LumaLink-1.8.2-Android.apk)** | 文件互传、剪贴板同步和手机提醒。电脑端也已附带这份 APK |
 
 > [!IMPORTANT]
-> 升级前请完成文件传输，从托盘退出旧版 Lens，备份安装目录中的 `Data` 和 `Link`。Windows 安装器未做代码签名，可对照 [SHA-256 校验值](https://github.com/Promise0102/Lens/releases/download/v1.1.7.25/SHA256SUMS.txt) 核对下载文件。安卓端沿用上版签名。
+> 升级前请完成文件传输，从托盘退出旧版 Lens，备份安装目录中的 `Data` 和 `Link`。Windows 安装器未做代码签名，可对照 [SHA-256 校验值](https://github.com/Promise0102/Lens/releases/download/v1.1.7.26/SHA256SUMS.txt) 核对下载文件。已安装棱光互联 1.8.2 的手机无需重复更新。
+
+## 这版有什么变化
+
+<table>
+  <tr>
+    <td width="42%">
+      <img src="docs/images/tray-panel.png" width="100%" alt="亚克力托盘面板，使用模拟图标和背景">
+    </td>
+    <td width="58%" valign="middle">
+      <p><strong>Dock 托盘跟随控制中心材质</strong></p>
+      <p>点击 Dock 的三点箭头展开隐藏图标。再次打开会先显示缓存，等 Windows 核对位置后再响应点击。点面板边缘或图标间隙时，系统灰底不会再盖住玻璃。</p>
+      <p>在 <strong>Dock 栏 → 控制中心 → 托盘面板</strong> 中选择「跟随控制中心」或「系统原样」。图示为亚克力模拟预览。</p>
+    </td>
+  </tr>
+</table>
+
+**灵动岛**　打开「置顶显示」并关闭「全屏时隐藏」后，切到普通或最大化窗口时，灵动岛仍能播放动画。修复消息已到期、画面却停在弹窗上的问题。
 
 ## 桌面，从需要的模块开始
 
@@ -72,6 +89,7 @@
 <details>
 <summary><strong>隐私与兼容性</strong></summary>
 
+- 托盘面板只在打开时提取系统托盘图标。最近一组图标和排列仅存于内存，锁屏、退出或切回「系统原样」时清除。
 - 微信、QQ 和 AI 通知正文只保留在本次运行的内存中。锁屏、关闭预览或退出时清除。微信摘要仅使用另行授权的会话列表信息，不打开聊天或读取聊天数据库。微信未提供的正文无法补回。
 - 长按粘贴默认在内存中保留 5 条文本，可调为 1–50 条。未标记为敏感的密码、验证码也可能进入记录，请按需暂停同步。
 - 原生管理中心和 WiFi 只读页面不依赖 WebView2。使用兼容 UDX710-TOOLS 设备的「完整操作」页面时仍需 Microsoft Edge WebView2。

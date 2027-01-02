@@ -1,7 +1,7 @@
 #include "core/weather/weather_geo.h"
 namespace lume::weather {
 using namespace bridge;
-Str bridge::LocationAgent() noexcept { return Text("Lens/1.1.7.25 (desktop weather)"); }
+Str bridge::LocationAgent() noexcept { return Text("Lens/1.1.7.26 (desktop weather)"); }
 extern "C" {
 bool lens_weather_reliable(const Fix*,Millis);
 void* lens_weather_resolver_new();

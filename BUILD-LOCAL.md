@@ -1,8 +1,8 @@
 # Lens 构建说明
 
-## 1.1.7.25 发行版构建前检查
+## 1.1.7.26 发行版构建前检查
 
-本版使用原生管理中心和 Rust 安装器。棱光互联的 Android 版本为 1.8.2，版本代码为 1080201。请用原应用签名构建手机端以保留配对。桌面端和手机端使用同一版本的定向投送协议。风传本身保持上游版本。
+本版更新了 Dock 托盘面板和灵动岛的渲染策略。请同时构建主程序与玻璃组件，打包时使用同一输出目录。棱光互联的 Android 版本为 1.8.2，版本代码为 1080201。请用原应用签名构建手机端以保留配对。桌面端和手机端使用同一版本的定向投送协议。风传本身保持上游版本。
 
 模拟验证可用 simulation/link-host/run.ps1、simulation/link-host/receive.ps1、simulation/island-link/run.ps1、simulation/paste-popup/preview.ps1 和 simulation/drop-interop/run.ps1。运行 `.\simulation\paste-popup\worker.ps1` 可编译并执行快捷键和浮窗工作线程测试，不访问系统剪贴板。
 
@@ -97,14 +97,14 @@ node .\simulation\home-opacity\test.cjs --built
 ```powershell
 $out = (Get-Location).Path
 $widget = "$out\Lumedesktop-1.1.7\native-rebuild\platform\windows\widget_ui"
-$notices = "$out\export-1.1.7.25\notices"
+$notices = "$out\export-1.1.7.26\notices"
 New-Item -ItemType Directory -Path $notices -Force | Out-Null
 Copy-Item -LiteralPath "$widget\LICENSE" -Destination "$notices\WidgetUI-LICENSE.txt"
 Copy-Item -LiteralPath "$widget\SOURCES.md" -Destination "$notices\WidgetUI-SOURCES.md"
 # 默认使用 windows-release 预设的输出。自定义构建可追加 -BuildDir 并指定包含 Lens.exe 和 Brim 的目录。
-.\package-local.ps1 -ExistingLume $notices -OutputRoot "$out\export-1.1.7.25"
+.\package-local.ps1 -ExistingLume $notices -OutputRoot "$out\export-1.1.7.26"
 py -3.12 .\make-release.py app --out "$out\release"
-.\installer\build.ps1 -Package "$out\release\Lens-1.1.7.25-Windows-x64.zip" -Output "$out\release\Lens-1.1.7.25-Setup-x64.exe"
+.\installer\build.ps1 -Package "$out\release\Lens-1.1.7.26-Windows-x64.zip" -Output "$out\release\Lens-1.1.7.26-Setup-x64.exe"
 py -3.12 .\make-release.py source --out "$out\release"
 ```
 
@@ -178,6 +178,8 @@ Brim 的播放状态、播放器交互、歌词解析、歌曲匹配、封面缓
 使用 installer/self-test.ps1 -Package <免安装版绝对路径> -Setup <安装包绝对路径> 进行验收。测试仅映射安装包资源，并在新建的专用临时目录中核对实际 ZIP、模拟配置保留、故障中断与回滚。省略两个参数时只做基础模拟回归。安卓构建与签名请参阅 WindSend-Android/BUILD-LOCAL.md。
 
 
-运行 `simulation/native-acceptance.ps1` 可构建并执行 62 项原生用例，再单独运行面板离线设置测试。传入 `-RunOnly` 可复用同一工作树的构建产物。若要验证旧架构迁移，传 `-PreviousPackage` 给安装器自测脚本，使用公开版 Lens-1.1.7.24-Windows-x64.zip。脚本先核对已发布文件的 SHA-256，再在临时目录测试升级和中断回滚。
+运行 `simulation/native-acceptance.ps1` 可构建并执行 62 项原生用例，再单独运行面板离线设置测试。传入 `-RunOnly` 可复用同一工作树的构建产物。若要验证旧架构迁移，传 `-PreviousPackage` 给安装器自测脚本，使用公开版 Lens-1.1.7.24-Windows-x64.zip。要同时验证上一版 Rust 安装升级，可再传 `-PreviousRustPackage` 并指定公开版 `Lens-1.1.7.25-Windows-x64.zip`。脚本先核对已发布文件的 SHA-256，再在临时目录测试升级和中断回滚。
+
+托盘面板的测试目标为 `lume-tray-panel-test`，可向该程序传入 PNG 输出路径生成合成预览。`lume-island-animation-updates-test` 覆盖置顶、最大化和通知自动收起。两个测试均使用隔离桌面，无需读取真实托盘或消息。
 
 使用未签名手机包做隔离验收时，把以 unsigned.apk 结尾的绝对路径传给 `package-local.ps1 -UnsignedAndroidFixture`。在 `make-release.py app` 命令中加 `--development --stage <输出根目录>`。标记为未签名的构建只能生成开发包，不能作为正式手机安装包。签名材料不要放入源码或交付目录。

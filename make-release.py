@@ -3,7 +3,7 @@ from pathlib import Path
 from zipfile import ZipFile, ZIP_DEFLATED, BadZipFile
 import argparse, configparser, hashlib, os, re, tomllib
 base = Path(__file__).resolve().parent
-ver = '1.1.7.25'
+ver = '1.1.7.26'
 title = 'Lens'
 stage = base / ('export-' + ver)
 glass_mods = {
@@ -185,7 +185,7 @@ def source():
                     continue
                 if (d/filename).relative_to(base).as_posix() not in exclude and not filename.startswith(('.icon-', '.package-', '.copy-')):
                     yield d/filename
-    for item in ['.gitignore','.gitattributes','RUST-HANDOFF.md','package-local.ps1','prepare-explorer-glass.ps1','BUILD-LOCAL.md','使用说明.md','make-release.py','README.md','LICENSE','docs/THIRD-PARTY-NOTICES.txt','docs/images/music.png','docs/images/notifications.png','docs/images/lens-banner.svg','docs/images/desktop.png']:
+    for item in ['.gitignore','.gitattributes','RUST-HANDOFF.md','package-local.ps1','prepare-explorer-glass.ps1','BUILD-LOCAL.md','使用说明.md','make-release.py','README.md','LICENSE','docs/THIRD-PARTY-NOTICES.txt','docs/images/music.png','docs/images/notifications.png','docs/images/lens-banner.svg','docs/images/desktop.png','docs/images/tray-panel.png']:
         yield base/item
     for item in ['ui-simulation.cjs','render-card.in','render-card.ps1','test-appearance.ps1','appearance-test.cpp',
                  'measure-card.ps1','rust-model.ps1','host-libs.ps1','native-acceptance.ps1',

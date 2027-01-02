@@ -28,7 +28,7 @@ weather::HttpResponse WeatherHttp::Get(const weather::HttpRequest& request, cons
         request.timeoutMs, request.direct};
     HttpResponse result;
     const Client client{
-        Text("Lens/1.1.7.25 (Windows desktop weather)"), &cancel,
+        Text("Lens/1.1.7.26 (Windows desktop weather)"), &cancel,
         [](const Cancellation* token) noexcept { return token->Cancelled(); },
         &result, [](HttpResponse* out, const Response* value) noexcept {
             try {

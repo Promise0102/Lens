@@ -15,7 +15,7 @@ use windows_sys::Win32::{
 pub const APP: &str = "Lens.exe";
 pub const ICON: &str = "Lens.ico";
 pub const OLD: &str = "LumaDesk.exe";
-pub const VERSION: [u16; 4] = [1, 1, 7, 25];
+pub const VERSION: [u16; 4] = [1, 1, 7, 26];
 
 pub fn sha256(path: &Path) -> Result<String> {
     no_link(path)?;

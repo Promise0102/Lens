@@ -72,6 +72,7 @@
 0x5a0        shared    platform/windows/material/material_api.h
 0x620        local     ../../rust/lens-widget-ui/src/canvas/desktop.rs
 0x620        local     platform/windows/widget_ui/native_widget_window.h
+0x65e        local     platform/windows/control_center/tray_panel.cpp
 0x6a4        shared    platform/windows/widget_ui/widget_snap_protocol.h
 0x6a5        reserved  platform/windows/widget_ui/widget_snap_protocol.h
 0x6b1        local     apps/shell/organizer_session.cpp
