@@ -509,13 +509,18 @@ bool ShellOverflow(HWND window) noexcept {
            GetAncestor(window, GA_ROOT) == window;
 }
 
-bool OpenTrayOverflow(POINT anchor, TrayPlacement placement, HWND* opened, int inset, const TrayCover& cover) {
+bool OpenTrayOverflow(POINT anchor, TrayPlacement placement, HWND* opened, int inset, const TrayCover& cover,
+                      const std::function<bool()>& awaitBacking) {
     if (opened) *opened = nullptr;
     const auto started=GetTickCount64();
     const auto finish=[started](bool ok,const char* stage){diag::Log("control-center-tray",std::string(stage)+(ok?" success":" failed")+" elapsed-ms="+std::to_string(GetTickCount64()-started));return ok;};
     const HWND tray=FindWindowW(L"Shell_TrayWnd",nullptr);
     if(!tray)return finish(false,"taskbar-missing");
-    struct Request { HWND tray,overflow; } request{tray,nullptr};
+    struct Request {
+        HWND tray, overflow;
+        const std::function<bool()>& ready;
+        bool CanInvoke() const { return !ready || ready(); }
+    } request{tray, nullptr, awaitBacking};
     const TrayPort port{&request,
         [](void* data) noexcept {
             auto& current=*static_cast<Request*>(data);
@@ -523,14 +528,17 @@ bool OpenTrayOverflow(POINT anchor, TrayPlacement placement, HWND* opened, int i
             return current.overflow!=nullptr;
         },
         [](void* data) noexcept {
+            const auto& current = *static_cast<Request*>(data);
             if(const HWND chevron=Win10Chevron())
-                return SendMessageTimeoutW(chevron,BM_CLICK,0,0,SMTO_ABORTIFHUNG,500,nullptr)!=0;
+                return current.CanInvoke() && SendMessageTimeoutW(chevron,BM_CLICK,0,0,SMTO_ABORTIFHUNG,500,nullptr)!=0;
             const HRESULT apartment=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
             if(FAILED(apartment)&&apartment!=RPC_E_CHANGED_MODE)return false;
             bool invoked=false;
             try {
-                const auto invoke=Win11Chevron(static_cast<Request*>(data)->tray);
-                invoked=invoke&&SUCCEEDED(invoke->Invoke());
+                // Resolve the button in parallel with the first glass frame.
+                // Only the action that makes Explorer visible has to wait.
+                const auto invoke=Win11Chevron(current.tray);
+                invoked=invoke && current.CanInvoke() && SUCCEEDED(invoke->Invoke());
             } catch (...) {}
             if(SUCCEEDED(apartment))CoUninitialize();
             return invoked;
@@ -540,6 +548,7 @@ bool OpenTrayOverflow(POINT anchor, TrayPlacement placement, HWND* opened, int i
     const auto result=lens_tray_request(&port);
     if(result!=TrayResult::Ready)
         return finish(false,result==TrayResult::Unconfirmed?"tray-open-unconfirmed":"overflow-button-unavailable");
+    if (!request.CanInvoke()) return finish(false, "cover-cancelled");
     const HWND overflow=request.overflow;
     RECT bounds{};
     if(!GetWindowRect(overflow, &bounds))return finish(false,"overflow-bounds");

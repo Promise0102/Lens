@@ -35,6 +35,7 @@ public:
     const WidgetBitmap* ForegroundForTest() const noexcept;
     HWND GuardForTest() const noexcept;
     bool Opening() const noexcept;
+    bool ShowingAt(POINT anchor, TrayPlacement placement, unsigned dpi) const noexcept;
     bool Poll(ControlCenterWindow::Material dockLook);
     // Ordinary dismissal retains the most recent extracted icons only.
     void Close() noexcept;

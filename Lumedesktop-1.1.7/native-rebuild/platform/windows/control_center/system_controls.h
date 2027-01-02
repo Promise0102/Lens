@@ -58,5 +58,6 @@ using TrayCover = std::function<HWND(HWND)>;
 // Returns a visible window that the native panel should be placed behind.
 // The ordinary Windows path does not prepare or consult a Lens cover.
 bool OpenTrayOverflow(POINT anchor, TrayPlacement placement = TrayPlacement::Below,
-                      HWND* opened = nullptr, int inset = 0, const TrayCover& cover = {});
+                      HWND* opened = nullptr, int inset = 0, const TrayCover& cover = {},
+                      const std::function<bool()>& awaitBacking = {});
 }  // namespace lume::platform::windows::control_center

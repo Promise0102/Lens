@@ -6,6 +6,7 @@
 #include "platform/windows/material/acrylic_background.h"
 #include "platform/windows/widget_ui/widget_corner.h"
 #include "platform/windows/diagnostics/runtime_log.h"
+#include "platform/windows/tray_window_ids.h"
 
 #include <dwmapi.h>
 #include <ole2.h>
@@ -27,7 +28,7 @@ WPARAM NextCookie() {
     static std::atomic<WPARAM> next{1};
     return next.fetch_add(1);
 }
-constexpr wchar_t ClassName[] = L"Lens.Dock.TrayPanel";
+constexpr auto ClassName = window_ids::TrayPanelClass;
 int Inset(unsigned dpi) { return MulDiv(TrayPanelSurface::PaddingDip, static_cast<int>(dpi), 96); }
 extern "C" unsigned lens_tray_icons(const std::uint32_t*, std::uint32_t*, int, int, unsigned,
                                     const RECT*, unsigned, RECT*, unsigned) noexcept;
@@ -170,6 +171,18 @@ struct Request {
     HWND cover = nullptr;
     WPARAM cookie = 0;
     unsigned anchorDpi = 96;
+    // One manual-reset event per opening. Only the Explorer worker waits.
+    HANDLE backingReady = nullptr;
+    bool released = false; // UI thread only
+    ~Request() { if (backingReady) CloseHandle(backingReady); }
+    void ReleaseBacking() noexcept {
+        if (!released && backingReady) released = SetEvent(backingReady) != FALSE;
+    }
+    void Cancel() noexcept { cancel = true; ReleaseBacking(); }
+    bool AwaitBacking() const noexcept {
+        if (cancel) return false;
+        return !backingReady || (WaitForSingleObject(backingReady, 1500) == WAIT_OBJECT_0 && !cancel);
+    }
     std::mutex mutex;
     std::shared_ptr<const TrayFrame> frame;
 
@@ -296,7 +309,8 @@ struct Request {
                     return !cancel && IsWindowVisible(cover) ? cover : nullptr;
                 };
             }
-            if (!cancel && OpenTrayOverflow(anchor, placement, &source, custom ? Inset(anchorDpi) : 0, prepare)) {
+            if (!cancel && OpenTrayOverflow(anchor, placement, &source, custom ? Inset(anchorDpi) : 0,
+                                            prepare, [this]() noexcept { return AwaitBacking(); })) {
                 thread = GetWindowThreadProcessId(source, nullptr);
                 opening = false;
                 if (custom && !cancel && thread) Stream();
@@ -319,7 +333,6 @@ struct TrayPanel::Impl {
     Material dockLook = Material::None;
     std::optional<Material> overrideLook;
     int hover = -1;
-    ULONGLONG started = 0;
     bool dirty = false;
 
     // Share a single immutable, extracted glyph layer with the renderer.
@@ -399,7 +412,6 @@ struct TrayPanel::Impl {
         struct Finish { bool& flag; ~Finish() { flag = false; } } finish{painting};
         bool moved = false;
         if (!Position(box, dpi, moved)) return false;
-        const auto now = GetTickCount64();
         const bool size = foreground.width != static_cast<unsigned>(w) ||
                           foreground.height != static_cast<unsigned>(h) || openingDpi != dpi;
         if (size) {
@@ -421,7 +433,7 @@ struct TrayPanel::Impl {
             }
             if (!canvas->Finish(foreground)) return false;
         }
-        if (surface.Check(now - started >= 1200) || source != preparingSource || size || moved || dirty) {
+        if (surface.Check() || source != preparingSource || size || moved || dirty) {
             dirty = false;
             if (!surface.Draw(window, source, dockLook, foreground, dpi, true)) return false;
             preparingSource = source;
@@ -436,14 +448,26 @@ struct TrayPanel::Impl {
         preparing = true;
         dockLook = look;
         overrideLook = ControlCenterWindow::MaterialOverride();
-        started = previewAt = GetTickCount64();
+        previewAt = GetTickCount64();
         sessionOwner = synthetic ? GetCurrentProcessId() : ShellOwner();
         if (cache && (!cacheEnabled || !sessionOwner || cacheOwner != sessionOwner)) Forget();
         const SIZE size = cache && cache->dpi == dpi
             ? SIZE{static_cast<LONG>(cache->icons.width), static_cast<LONG>(cache->icons.height)}
             : SIZE{MulDiv(previousSizeDip.cx, static_cast<int>(dpi), 96),
                    MulDiv(previousSizeDip.cy, static_cast<int>(dpi), 96)};
-        return Create() && Prepare(TrayTarget(point, side, size, Inset(dpi)), dpi, nullptr);
+        if (!Create()) return false;
+        HWND existing = nullptr;
+        if (!synthetic) {
+            for (const auto* cls : {L"TopLevelWindowForOverflowXamlIsland", L"NotifyIconOverflowWindow"}) {
+                const auto candidate = FindWindowW(cls, nullptr);
+                if (ShellOverflow(candidate) && IsWindowVisible(candidate)) {
+                    existing = candidate;
+                    SetPropW(window, window_ids::TrayOverflowSourceProp, candidate);
+                    break;
+                }
+            }
+        }
+        return Prepare(TrayTarget(point, side, size, Inset(dpi)), dpi, existing);
     }
 
     // Handle both the early Explorer SHOW event and the post-Invoke handoff.
@@ -454,6 +478,9 @@ struct TrayPanel::Impl {
         RECT box{};
         if (!GetWindowRect(source, &box) || IsRectEmpty(&box)) return nullptr;
         const SIZE size{box.right-box.left, box.bottom-box.top};
+        // Mark the shell source before it moves underneath the lens. The
+        // glass engine must never treat that opaque grid as a backdrop.
+        if (!SetPropW(window, window_ids::TrayOverflowSourceProp, source)) return nullptr;
         const auto target = TrayTarget(anchor, placement, size, Inset(request->anchorDpi));
         if (IsRectEmpty(&target)) return nullptr;
         if (early) {
@@ -529,7 +556,10 @@ struct TrayPanel::Impl {
         guard.Close();
         if (window) ShowWindow(window, SW_HIDE);
         surface.Detach();
-        if (window) DestroyWindow(window);
+        if (window) {
+            RemovePropW(window, window_ids::TrayOverflowSourceProp);
+            DestroyWindow(window);
+        }
         window = nullptr;
         shown.reset();
         foreground = {};
@@ -539,7 +569,6 @@ struct TrayPanel::Impl {
         preparingSource = nullptr;
         previewAt = acceptAfter = 0;
         previewIcons = false;
-        started = 0;
         dirty = false;
     }
 
@@ -551,10 +580,14 @@ struct TrayPanel::Impl {
         // non-click-through preview on the user's desktop.
         if (preparing && now - previewAt > 3600) return false;
         if (request->opening) {
-            if (preparing && window && (surface.Check(now - started >= 1200) || dirty)) {
+            if (preparing && window && (surface.Check() || dirty)) {
                 dirty = false;
                 if (!surface.Draw(window, preparingSource, dockLook, foreground, openingDpi, true))
                     return false;
+            }
+            if (surface.CanOpen() && !request->released) {
+                request->ReleaseBacking();
+                diag::Log("dock-tray", surface.Live() ? "Glass ready before shell" : "Backing fallback before shell");
             }
             return true;
         }
@@ -593,10 +626,9 @@ struct TrayPanel::Impl {
                 if (PtInRect(&snapshot->cells[i], point)) { hot = static_cast<int>(i); break; }
         }
         const auto selection = ControlCenterWindow::MaterialOverride();
-        if (dockLook != look || overrideLook != selection || !started) {
+        if (dockLook != look || overrideLook != selection) {
             dockLook = look;
             overrideLook = selection;
-            started = now;
             dirty = true;
         }
         const bool different = shown != snapshot;
@@ -614,7 +646,7 @@ struct TrayPanel::Impl {
             ((GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON) |
               GetAsyncKeyState(VK_MBUTTON)) & 0x8000);
         const bool wait = first && (now < acceptAfter || held);
-        const bool redraw = surface.Check(now - started >= 1200) || moved || dirty;
+        const bool redraw = surface.Check() || moved || dirty;
         if (redraw) {
             dirty = false;
             if (!surface.Draw(window, source, dockLook, foreground, dpi, wait)) return false;
@@ -663,12 +695,16 @@ bool TrayPanel::Open(HINSTANCE instance, POINT anchor, TrayPlacement placement, 
         job->anchorDpi = dpi;
         if (!custom) impl_->Forget();
         if (custom) {
-            if (impl_->BeginCover(anchor, placement, dpi, dockLook)) {
+            job->backingReady = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+            if (job->backingReady && impl_->BeginCover(anchor, placement, dpi, dockLook)) {
                 job->cover = impl_->window;
+                if (impl_->surface.CanOpen()) job->ReleaseBacking();
                 job->cookie = NextCookie();
                 diag::Log("dock-tray", impl_->previewIcons ? "Lens cached icons ready" : "Lens cover ready");
             } else {
                 impl_->ClearVisual();
+                job->ReleaseBacking();
+                custom = false;
             }
         }
         // The worker owns only a request, never the Dock session or UI state.
@@ -729,6 +765,17 @@ void TrayPanel::DisableCache() noexcept {
     Invalidate();
 }
 
+bool TrayPanel::ShowingAt(POINT point, TrayPlacement side, unsigned dpi) const noexcept {
+    // A second press on a still-open popup must not tear down its real
+    // backing and briefly uncover Explorer. A closed source starts fresh.
+    const auto& job = impl_->request;
+    RECT box{};
+    return job && job->presented && !job->done && !job->cancel && impl_->window &&
+           IsWindowVisible(impl_->window) && impl_->anchor.x == point.x &&
+           impl_->anchor.y == point.y && impl_->placement == side && job->anchorDpi == dpi &&
+           impl_->SourceRect(job->source, box);
+}
+
 bool TrayPanel::Opening() const noexcept {
     // Do not tear down a still-pending first frame on a rapid second click.
     return impl_->request && !impl_->request->done && !impl_->request->presented;
@@ -748,7 +795,7 @@ bool TrayPanel::Poll(Material dockLook) {
 }
 
 void TrayPanel::Close() noexcept {
-    if (auto job = std::move(impl_->request)) job->cancel = true;
+    if (auto job = std::move(impl_->request)) job->Cancel();
     impl_->ClearVisual();
     impl_->synthetic = false;
 }

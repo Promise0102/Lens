@@ -1,6 +1,7 @@
 // All input is synthetic. An optional PNG path enables a glass preview using
 // the same foreground renderer and a generated wallpaper on a non-input desktop.
 #include "platform/windows/control_center/tray_panel.h"
+#include "platform/windows/control_center/tray_panel_surface.h"
 #include "platform/windows/control_center/tray_opening.h"
 #include "platform/windows/material/acrylic_background.h"
 #include "platform/windows/material/glass_scope.h"
@@ -146,6 +147,81 @@ void CheckPixels(const WidgetBitmap& image) {
     }
 }
 
+void GlassOpeningScenarios() {
+    cc::TrayGlassGate gate;
+    const auto waiting = [&] { return !gate.CanOpen() && !gate.NeedsSolid() && !gate.Live(); };
+    const auto live = [&] { return gate.CanOpen() && !gate.NeedsSolid() && gate.Live(); };
+    const auto covered = [&] { return gate.CanOpen() && gate.NeedsSolid() && !gate.Live(); };
+    constexpr ULONGLONG start = 0x100000100ULL;
+    gate.Begin(true, start);
+    Check(waiting(), "transparent warmup keeps Explorer closed");
+    gate.Observe(false, false, true, start+2);
+    Check(waiting(), "correct stacking alone does not imply a presented glass frame");
+    gate.Observe(false, true, false, start+4);
+    Check(waiting(), "a committed but misplaced frame cannot cover the native tray");
+    gate.Observe(false, true, true, start+5);
+    Check(live(), "the first ordered glass frame opens immediately without a fade");
+    gate.Observe(false, true, true, start+6);
+    Check(live(), "an ordered frame stays visible during the source handoff");
+    gate.Observe(false, true, false, start+7);
+    Check(covered(), "lost stacking covers the already open tray immediately");
+    gate.Observe(false, true, true, start+8);
+    Check(live(), "restored stacking removes the solid backing on the same tick");
+    gate.Observe(false, false, true, start+9);
+    Check(covered(), "a missing frame cannot expose the open tray");
+
+    gate.Begin(true, start+1000);
+    Check(waiting(), "a subsequent opening starts with no stale cover state");
+    gate.Observe(false, false, false, start+1499);
+    Check(waiting(), "a slow material has its full warmup interval");
+    gate.Observe(false, false, false, start+1500);
+    Check(covered(), "500 ms timeout permits only a covered opening");
+    gate.Observe(false, true, true, start+1501);
+    Check(live(), "a late glass frame replaces the timeout backing immediately");
+
+    gate.Begin(true, start+2000);
+    gate.Observe(true, false, false, start+2001);
+    Check(covered(), "a failed renderer opens with an opaque backing without waiting");
+    gate.Observe(false, true, true, start+2002);
+    Check(live(), "recovered material can replace the failure backing");
+    gate.Begin(false, start+3000);
+    Check(gate.CanOpen(), "non-glass modes do not wait for a glass frame");
+}
+
+void GlassUnderlayPixels(WidgetCanvas& canvas, unsigned dpi) {
+    constexpr WidgetRect bounds{0,0,232,152};
+    const auto draw = [&](bool preparing, bool solid) {
+        WidgetBitmap image;
+        Check(canvas.Begin(bounds.width,bounds.height,dpi), "begin isolated glass background");
+        cc::PaintTrayUnderlay(canvas,bounds,22.f,preparing,solid);
+        Check(canvas.Finish(image), "read isolated glass background");
+        CheckPixels(image);
+        Check(!Pixel(image,0,0), "the underlay leaves the rounded corners clear");
+        return image;
+    };
+    const auto warm = draw(true,false), ready = draw(false,false);
+    const auto failed = draw(true,true), lost = draw(false,true);
+    const int pad = Px(12,dpi), right = Px(220,dpi), bottom = Px(140,dpi);
+    for (int y = pad; y < bottom; ++y) {
+        for (int x = pad; x < right; ++x) {
+            const auto alpha = Pixel(warm,x,y) >> 24;
+            Check(alpha && alpha <= 4, "warmup keeps only a faint pointer hit surface");
+            Check(!Pixel(ready,x,y), "ready glass has no tinted overlay");
+            Check((Pixel(failed,x,y) >> 24) == 255 && (Pixel(lost,x,y) >> 24) == 255,
+                "failure or lost coverage conceals the complete native icon area");
+        }
+    }
+    // Premultiplied colors and alpha bound the change over any backdrop.
+    Check(warm.pixels.size() == ready.pixels.size(), "warm and ready frames share one extent");
+    for (std::size_t i = 0; i < warm.pixels.size(); ++i) {
+        for (unsigned shift : {0u,8u,16u,24u}) {
+            const int a = static_cast<int>((warm.pixels[i] >> shift) & 255);
+            const int b = static_cast<int>((ready.pixels[i] >> shift) & 255);
+            Check(std::abs(a-b) <= 4, "reveal does not flash a blue-gray placeholder");
+        }
+    }
+}
+
 // Runs only on the fixture's non-input desktop. All test HWNDs belong to this
 // thread, so a hit-test query never sends input to another application.
 void PreviewHandoff(const cc::TrayFrame& frame) {
@@ -266,6 +342,11 @@ void PreviewHandoff(const cc::TrayFrame& frame) {
               "only an occupied final slot has a hit-test opening");
         return guard;
     };
+    Check(panel.ShowingAt(anchor, cc::TrayPlacement::Above, frame.dpi) &&
+          !panel.ShowingAt({anchor.x + 100, anchor.y}, cc::TrayPlacement::Above, frame.dpi) &&
+          !panel.ShowingAt(anchor, cc::TrayPlacement::Below, frame.dpi) &&
+          !panel.ShowingAt(anchor, cc::TrayPlacement::Above, frame.dpi + 24),
+          "repeat presses reuse only a still-open panel at the same Dock position");
     const auto guardA = checkGuard(window, false);
     Sleep(340); // Exercise the steady state after the old 300 ms opening guard.
     promoteSource();
@@ -273,6 +354,8 @@ void PreviewHandoff(const cc::TrayFrame& frame) {
           "an activation long after opening cannot cover the Lens panel");
     checkGuard(window, false);
     ShowWindow(source.hwnd,SW_HIDE);
+    Check(!panel.ShowingAt(anchor, cc::TrayPlacement::Above, frame.dpi),
+          "a hidden source can reopen even before the next Dock tick");
     Check(!panel.Poll(Material::None) && !IsWindow(window) && !find() &&
           !IsWindow(guardA) && !panel.GuardForTest(),
           "hiding the source removes the Lens panel and its input guard on the next poll");
@@ -513,11 +596,14 @@ int wmain(int argc, wchar_t** argv) {
             Check(SetThreadDesktop(desktop) && GetUserObjectInformationW(desktop, UOI_IO, &input,
                 sizeof(input), &bytes) && !input, "bind a private non-input desktop");
             FirstClickScenarios();
+            GlassOpeningScenarios();
             Check(SUCCEEDED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED)), "initialize UI COM");
             struct Apartment { ~Apartment() { CoUninitialize(); } } apartment;
             WidgetCanvas canvas;
-            for (unsigned dpi : {96u,120u,144u,192u})
+            for (unsigned dpi : {96u,120u,144u,192u}) {
+                GlassUnderlayPixels(canvas, dpi);
                 for (auto gray : {0xffe6e6e6u,0xff252525u}) Scenario(canvas, dpi, gray);
+            }
             if (argc == 2) Preview(canvas, argv[1]);
         } catch (const std::exception& error) { failure = error.what(); }
     });

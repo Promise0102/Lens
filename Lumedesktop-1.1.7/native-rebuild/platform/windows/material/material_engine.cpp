@@ -2,6 +2,7 @@
 #include "material_diagnostics.h"
 #include "context_mutex.h"
 #include "../lume_window_ids.h"
+#include "../tray_window_ids.h"
 #include "../widget_ui/desktop_peek.h"
 #include "annular_region.h"
 #include "capture_compatibility.h"
@@ -638,7 +639,7 @@ bool InitializeAndRun(GlassInstance* glass) {
   LogNative("D3D11CreateDevice");
   ComPtr<ID3D11Device> device = graphics->device;
   ComPtr<ID3D11DeviceContext> context = graphics->context;
-  GlassScene scene;
+  GlassScene scene(glass->owner);
   if (!scene.Initialize(graphics, glass->wake, surfaceLeft, surfaceTop, surfaceWidth, surfaceHeight)) {
     LogNative("SceneInitialize",E_FAIL);
     SignalInitialization(glass, false); return false;

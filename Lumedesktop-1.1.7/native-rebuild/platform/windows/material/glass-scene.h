@@ -2,6 +2,7 @@
 
 #include "desktop-window.h"
 #include "../lume_window_ids.h"
+#include "../tray_window_ids.h"
 
 // Window capture supplies pixels before glass composition, including the area
 // beneath a stationary lens. Monitor capture of that area contains glass itself.
@@ -54,6 +55,16 @@ class GlassScene {
   RECT previousLens{};
   bool pendingScene = false;
   bool presentable = false;
+  HWND trayPanel = nullptr;
+
+  static bool ShellOverflow(HWND window) {
+    wchar_t name[64]{};
+    DWORD shell = 0, pid = 0;
+    return GetClassNameW(window, name, ARRAYSIZE(name)) &&
+        (!wcscmp(name, L"TopLevelWindowForOverflowXamlIsland") || !wcscmp(name, L"NotifyIconOverflowWindow")) &&
+        GetAncestor(window, GA_ROOT) == window && GetWindowThreadProcessId(GetShellWindow(), &shell) && shell &&
+        GetWindowThreadProcessId(window, &pid) && pid == shell;
+  }
 
   static bool Bounds(HWND hwnd, RECT* bounds) {
     if (FAILED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, bounds, sizeof(*bounds))))
@@ -66,10 +77,15 @@ class GlassScene {
     std::vector<HWND> lowerGlassOwners;
     const HWND desktopHost = FindDesktopHost();
     const HWND desktopIconView = FindDesktopIconView(desktopHost);
+    // Keep the normal scene anchor and all intervening windows. Omit only
+    // this panel's own Explorer flyout, before it can occlude the background.
+    const HWND overflow = trayPanel && owner == trayPanel
+        ? static_cast<HWND>(GetPropW(trayPanel, lume::window_ids::TrayOverflowSourceProp)) : nullptr;
     // Opening a nearby stream allocates full-window WGC buffers, even if none
     // of its pixels are sampled. Only capture the lens and its optical margin.
     std::vector<RECT> uncovered = {lens};
     for (HWND hwnd = GetWindow(owner, GW_HWNDNEXT); hwnd; hwnd = GetWindow(hwnd, GW_HWNDNEXT)) {
+      if (hwnd == overflow && ShellOverflow(hwnd)) continue;
       const bool isDesktopHost = hwnd == desktopHost;
       // Add Explorer's desktop layers explicitly below. Their child view is
       // not part of the top-level Z-order walk, and treating the parent as a
@@ -177,6 +193,12 @@ class GlassScene {
   }
 
 public:
+  explicit GlassScene(HWND owner) {
+    DWORD pid = 0;
+    if (lume::window_ids::IsClass(owner, lume::window_ids::TrayPanelClass) &&
+        GetWindowThreadProcessId(owner, &pid) && pid == GetCurrentProcessId()) trayPanel = owner;
+  }
+
   unsigned sourceCount = 0, readyCount = 0, captureFrames = 0, deferredScenes = 0;
   unsigned desktopIconSources = 0, desktopIconReady = 0;
   ~GlassScene() {

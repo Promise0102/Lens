@@ -134,7 +134,8 @@ add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/LumeGlass.dll" "${CMAKE_BINARY_DI
   BYPRODUCTS "${CMAKE_BINARY_DIR}/material-shader-bytecode.h" "${CMAKE_BINARY_DIR}/material_policy.obj"
   COMMAND "${LUME_POWERSHELL}" -NoProfile -ExecutionPolicy Bypass -File
     "${CMAKE_CURRENT_SOURCE_DIR}/platform/windows/material/build-material.ps1" -OutputDirectory "${CMAKE_BINARY_DIR}"
-  DEPENDS ${LUME_MATERIAL_SOURCES} "${lens_rust_root}/lens-core/src/taskbar/studio_settings.rs"
+  DEPENDS ${LUME_MATERIAL_SOURCES} "${CMAKE_CURRENT_SOURCE_DIR}/platform/windows/tray_window_ids.h"
+          "${lens_rust_root}/lens-core/src/taskbar/studio_settings.rs"
   VERBATIM)
 add_custom_target(lume-material-dll ALL DEPENDS "${CMAKE_BINARY_DIR}/LumeGlass.dll" "${CMAKE_BINARY_DIR}/LumeGlass.NOTICE")
 

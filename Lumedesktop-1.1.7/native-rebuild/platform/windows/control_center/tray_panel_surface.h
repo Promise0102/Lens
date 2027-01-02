@@ -5,8 +5,33 @@
 
 namespace lume::platform::windows::control_center {
 
-// The Dock UI thread owns both this surface and its layered HWND. The caller
-// enables click-through only once the real, aligned icons have been painted.
+// Wait for a submitted, visible glass surface, not for Explorer or WGC icon
+// extraction. Normal presentation never needs to paint an opaque substitute.
+class TrayGlassGate final {
+public:
+    void Begin(bool glass, ULONGLONG now) noexcept {
+        started_ = now;
+        glass_ = glass;
+        open_ = !glass;
+        live_ = false;
+    }
+    void Observe(bool failed, bool frameReady, bool ordered, ULONGLONG now) noexcept {
+        if (!glass_) return;
+        live_ = !failed && frameReady && ordered;
+        if (failed || live_ || now - started_ >= 500) open_ = true;
+    }
+    bool CanOpen() const noexcept { return open_; }
+    bool NeedsSolid() const noexcept { return glass_ && open_ && !live_; }
+    bool Live() const noexcept { return live_; }
+private:
+    ULONGLONG started_ = 0;
+    bool glass_ = false, open_ = true, live_ = false;
+};
+
+void PaintTrayUnderlay(WidgetCanvas& canvas, WidgetRect bounds, float radius, bool preparing, bool solid);
+
+// The Dock thread draws the icon layer. The native target stays behind the
+// companion and only receives input after the new icon grid is verified.
 class TrayPanelSurface final {
 public:
     static constexpr int PaddingDip = 12;
@@ -15,30 +40,22 @@ public:
     void Detach();
     bool Draw(HWND popup, HWND source, ControlCenterWindow::Material dockLook,
               const WidgetBitmap& foreground, unsigned dpi, bool preparing = false);
-    // The visible material companion, if available. Explorer belongs below it.
     HWND Backing() const noexcept;
     float RadiusPixels() const noexcept { return radiusPixels_; }
-    // Redraw on a transition between the opaque cover and a presented glass frame.
-    bool Check(bool expired);
+    bool Check();
+    bool CanOpen() const noexcept { return gate_.CanOpen(); }
+    bool Live() const noexcept { return gate_.Live(); }
 
 private:
-    enum class Glass { Off, Starting, Ready, Failed };
-    HWND popup_ = nullptr;
-    HWND source_ = nullptr;
-    HWND stableBacking_ = nullptr;
-    std::uint32_t priorFrames_ = 0;
-    ULONGLONG revealAt_ = 0;
-    bool preparing_ = false;
-    RECT bounds_{};
-    ControlCenterWindow::Material look_ = ControlCenterWindow::Material::None;
+    HWND popup_ = nullptr, source_ = nullptr;
     std::uint32_t scope_ = glass_scope::None;
-    Glass glass_ = Glass::Off;
+    ControlCenterWindow::Material look_ = ControlCenterWindow::Material::None;
+    float radiusPixels_ = 0;
+    bool failed_ = false;
+    TrayGlassGate gate_;
     WidgetMaterialRuntime material_;
     LayeredSurface surface_;
     std::unique_ptr<WidgetCanvas> canvas_;
-    std::shared_ptr<const WidgetBitmap> cover_;
-    float radiusPixels_ = 0;
-    float coverRadius_ = 0;
 };
 
 } // namespace lume::platform::windows::control_center

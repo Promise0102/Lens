@@ -1449,13 +1449,14 @@ struct DockSession::Impl {
             if (options.openNotificationAreaForTest) options.openNotificationAreaForTest(anchor);
             return;
         }
-        if (trayPanel.Opening()) return;
+        const auto panelDpi = GetDpiForWindow(ActiveDock().Handle());
+        if (trayPanel.Opening() || (UseLensTrayPanel() && trayPanel.ShowingAt(anchor, placement, panelDpi))) return;
         ReleaseOverflow();
         if (helper) overflowGuard.Begin();
         // A custom flyout also needs ticks on a normal (already visible) taskbar.
         const bool timer = helper && SetTimer(helper, OverflowTimer, 32, nullptr);
         if (!timer) overflowGuard.Release();
-        if (!trayPanel.Open(instance, anchor, placement, GetDpiForWindow(ActiveDock().Handle()),
+        if (!trayPanel.Open(instance, anchor, placement, panelDpi,
                             timer && UseLensTrayPanel(), ControlCenterLook())) ReleaseOverflow();
     }
     void Activate(std::size_t index) {
