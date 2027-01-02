@@ -1,3 +1,4 @@
+#include "apps/shell/render_rules.h"
 #include "platform/windows/dynamic_island/island_window.h"
 #include <objbase.h>
 #include <gdiplus.h>
@@ -195,6 +196,132 @@ void CheckHoverBurst(IslandWindow& subject, HWND reference) {
     Pump(350, hwnd, reference);
     Check(Equal(before, subject.Frame()), "hover returns to the requested row without a periodic refresh");
 }
+
+void OverlayNoticeDuringPause(bool animations) {
+    namespace layer = window_layer;
+    using shell::game::Scope;
+    IslandMonitor monitor{};
+    monitor.bounds = {0,0,1280,800};
+    monitor.work = {0,0,1280,760};
+    monitor.primary = true;
+    layer::Context context{};
+    context.display = monitor.bounds;
+    context.foregroundBounds = monitor.work;
+    context.foreignForeground = context.maximized = true;
+    shell::render::Environment environment{};
+    environment.battery = Scope::All;
+    bool battery = false;
+    layer::contextReader = [&] { return context; };
+    layer::balancedPolicy = [&](const layer::Context& state) {
+        const bool full = !state.fullscreen.empty();
+        const shell::game::Choice rule{full ? Scope::All : state.maximized ? Scope::Monitor : Scope::Keep, full, false};
+        layer::renderPlan = shell::render::Resolve(state, rule, environment, battery, false, {}, monitor.bounds);
+        return layer::renderPlan.hideAll;
+    };
+    struct ResetPolicy {
+        ~ResetPolicy() { window_layer::Stop(); window_layer::contextReader = {}; }
+    } reset;
+    layer::Start(false);
+
+    bool presented = false;
+    IslandWindow island(GetModuleHandleW(nullptr), {}, [] { return true; });
+    island.SetMonitor(monitor);
+    IslandDisplay display;
+    display.topmost = true;
+    display.hideFullscreen = display.autoHide = display.compactTimeEnabled = false;
+    display.material = IslandMaterial::None;
+    widget::Preferences preferences;
+    preferences.enabled = true;
+    Check(island.Start(preferences, display), "start a synthetic overlay on a maximized monitor");
+    const HWND hwnd = island.Handle();
+    SuppressFallback(hwnd);
+    layer::Refresh();
+    FinishNaturally(hwnd, nullptr);
+    Check(island.Shown() && IsWindowVisible(hwnd) && !layer::RenderPaused(hwnd),
+          "a maximized foreground leaves the opted-in overlay live");
+    RECT compact{};
+    const auto idle = island.Frame();
+    Check(GetClientRect(hwnd, &compact) && compact.bottom > 0 && !idle.pixels.empty(),
+          "capture the initial compact foreground from the fixture");
+
+    // The production notice and exit timers must restore both the lease and the
+    // submitted frame. There is no forced settling or manually posted timeout.
+    const auto message = [&](const char* id) {
+        IslandNotification notice{id, L"Fixture", L"Synthetic message", {}, "qq"};
+        notice.presented = [&](bool value) { presented = value; };
+        Check(island.ShowNotification(notice) && presented, "accept a synthetic message over a maximized app");
+        const auto frames = Pump(550, hwnd);
+        RECT popup{};
+        Check(presented && !layer::RenderPaused(hwnd) && GetClientRect(hwnd, &popup) &&
+              popup.bottom > compact.bottom && !Equal(idle, island.Frame()),
+              "switching to the temporary notification layer keeps the message live");
+        if (animations) Check(frames > 0, "the visible message posts real compositor frames");
+    };
+    const auto awaitDismissal = [&] {
+        const auto deadline = GetTickCount64() + 5000;
+        while (presented && GetTickCount64() < deadline) Pump(10, hwnd);
+        Check(!presented, "message releases its presentation without user input");
+        FinishNaturally(hwnd, nullptr);
+        RECT restored{};
+        Check(island.Handle() == hwnd && IsWindowVisible(hwnd) && GetClientRect(hwnd, &restored) &&
+              EqualRect(&compact, &restored) && Equal(idle, island.Frame()),
+              "message pixels and expanded bounds disappear on the original island HWND");
+    };
+    display.hideFullscreen = true;
+    Check(island.SetDisplay(display), "toggle fullscreen hiding on without recreating the island");
+    layer::Refresh();
+    Pump(60, hwnd);
+    Check(layer::RenderPaused(hwnd), "the configured desktop pause is active on a maximized screen");
+    display.hideFullscreen = false;
+    Check(island.SetDisplay(display), "disable fullscreen hiding on the same HWND");
+    layer::Refresh();
+    FinishNaturally(hwnd, nullptr);
+    Check(!layer::RenderPaused(hwnd) && island.Handle() == hwnd, "the live overlay resumes on the existing window");
+    message("qq:maximized");
+    awaitDismissal();
+
+    context.maximized = false;
+    context.foregroundBounds = {10,40,850,650};
+    layer::Refresh();
+    message("qq:ordinary");
+    awaitDismissal();
+
+    message("qq:paused");
+    battery = true;
+    layer::Refresh();
+    Check(layer::RenderPaused(hwnd) && !layer::Suppressed(hwnd), "battery pause still parks a visible overlay");
+    awaitDismissal();
+    Check(layer::RenderPaused(hwnd), "clearing the popup does not override the battery rule");
+    battery = false;
+    context.maximized = false;
+    context.fullscreen = {monitor.bounds};
+    context.foregroundBounds = monitor.bounds;
+    layer::Refresh();
+    Pump(50, hwnd);
+    Check(!island.ShowNotification({"qq:blocked", L"Fixture", L"Private message", {}, "qq"}),
+          "ordinary fullscreen still protects private notifications on the target monitor");
+    Check(layer::balancedIdle && !layer::RenderPaused(hwnd) && island.Shown(),
+          "the global desktop budget keeps the visible overlay active");
+    island.Expand(true);
+    const auto overGame = Pump(550, hwnd);
+    Check(island.Expanded() && (!animations || overGame != 0),
+          "the overlay animates while ordinary fullscreen pauses desktop rendering");
+    island.Expand(false);
+    context.fullscreen.clear();
+    context.foregroundBounds = {50,80,1050,730};
+    layer::Refresh();
+    display.autoHide = true;
+    Check(island.SetDisplay(display), "restore automatic tucking");
+    FinishNaturally(hwnd, nullptr);
+    message("qq:after-fullscreen");
+    const auto deadline = GetTickCount64() + 5000;
+    while (presented && GetTickCount64() < deadline) Pump(10, hwnd);
+    FinishNaturally(hwnd, nullptr);
+    RECT after{};
+    Check(!presented && GetClientRect(hwnd, &after) && after.bottom <= compact.bottom &&
+          !layer::RenderPaused(hwnd), "auto-hide also retracts the notice after exiting fullscreen");
+}
+
 void Scenario(IslandShape shape, bool animations) {
     Inputs inputs;
     IslandWindow subject(GetModuleHandleW(nullptr), {}), reference(GetModuleHandleW(nullptr), {});
@@ -271,6 +398,7 @@ void Run() {
     try {
         Scenario(IslandShape::Capsule, animations != FALSE);
         Scenario(IslandShape::Standard, animations != FALSE);
+        OverlayNoticeDuringPause(animations != FALSE);
     } catch (...) {
         Gdiplus::GdiplusShutdown(token);
         CoUninitialize();
@@ -294,6 +422,10 @@ int main() {
     std::thread runner([&] {
         try {
             Check(SetThreadDesktop(desktop) != FALSE, "bind fixture thread to isolated desktop");
+            BOOL input = TRUE;
+            DWORD bytes = 0;
+            Check(GetUserObjectInformationW(desktop, UOI_IO, &input, sizeof(input), &bytes) && !input,
+                  "the fixture runs only on a non-input desktop");
             Run();
         } catch (const std::exception& error) { failure = error.what(); }
     });

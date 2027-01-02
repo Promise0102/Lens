@@ -33,12 +33,14 @@ inline RenderPlan Resolve(const Context& state,game::Choice window,const Environ
         !state.fullscreen.empty() || window.explicitRule;
     if(window.scope==Scope::All) {
         if(window.hide)result.hideAll=true;
-        else result.all=true;
+        else if(window.explicitRule)result.all=true;
+        else result.foregroundAll=true;
     }else if(window.scope==Scope::Monitor) {
         if(window.hide) {
             for(const auto& item:state.fullscreen) Add(result.hidden,item);
             if(result.hidden.empty())Add(result.hidden,screen);
-        }else Add(result.paused,screen);
+        }else if(window.explicitRule)Add(result.paused,screen);
+        else result.foregroundScreen=screen;
     }
     if(battery) {
         if(env.battery==Scope::All)result.all=true;
@@ -52,7 +54,7 @@ inline RenderPlan Resolve(const Context& state,game::Choice window,const Environ
     // GUID_CONSOLE_DISPLAY_STATE reports the whole console, never a specific
     // monitor. In its OFF state all display surfaces in this session sleep.
     if(displayOff && env.displayOff!=Scope::Keep)result.all=true;
-    if(result.all || result.hideAll || !result.paused.empty() || !result.hidden.empty())
+    if(result.HasSoftPause() || result.hideAll || !result.hidden.empty())
         result.skipCoverage=true;
     return result;
 }

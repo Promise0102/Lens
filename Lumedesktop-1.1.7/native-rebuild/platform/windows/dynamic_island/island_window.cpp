@@ -366,6 +366,13 @@ struct IslandWindow::Impl : std::enable_shared_from_this<Impl>, island_motion::A
     bool Glass() const { return display.material == IslandMaterial::Liquid || display.material == IslandMaterial::Frosted; }
     bool Acrylic() const { return display.material == IslandMaterial::Acrylic; }
     bool AboveApplications() const { return display.topmost || transientLayer || captionLayer; }
+    bool LiveOverlay() const { return display.topmost && !display.hideFullscreen; }
+    bool ReduceMotionForIdle() const {
+        // A global fullscreen budget parks desktop widgets, but an island
+        // deliberately kept above applications still needs its own animation.
+        return window_layer::balancedIdle && !(LiveOverlay() && !Paused() &&
+            !suppressed && !window_layer::Suppressed(hwnd));
+    }
     bool CaptionPlayback() const { return view.media.playing && dynamic_island::HasLyrics(view.media); }
     bool KeepMediaVisible()const{
         // This affects idle tucking only. Above-game priority still requires lyrics.
@@ -611,7 +618,7 @@ struct IslandWindow::Impl : std::enable_shared_from_this<Impl>, island_motion::A
             dynamic_island::HasExpandedWidget(display.expandedWidgets,dynamic_island::ExpandedWidget::Music));
         const auto schedule=island_motion::lens_island_pulse(&blink,{
             captionState.end-captionState.now,shown,expanded,overlay,static_cast<bool>(notice),voice,notice&&notice->voiceCaption,
-            display.compactTimeEnabled,HasFace(),HasCompactWidgets(),faceMotion,window_layer::balancedIdle,
+            display.compactTimeEnabled,HasFace(),HasCompactWidgets(),faceMotion,ReduceMotionForIdle(),
             view.media.playing,HasMedia(),CaptionPlayback(),music,CompactCaption(),
             Rolling(),captionState.ink&&CaptionSurface()
         },GetTickCount64(),tick);
@@ -802,7 +809,7 @@ struct IslandWindow::Impl : std::enable_shared_from_this<Impl>, island_motion::A
         const auto lane=island_paint::lens_island_compact(paint,&media,{
             compactData.time,blink.start,w,h,alpha,shape.x,ClockMix(),MediaMix(),Feedback(styleAt),
             static_cast<unsigned char>(display.face),static_cast<unsigned char>(display.timeFont),
-            faceMotion,window_layer::balancedIdle,ShowingRow(),display.leftWidget!=dynamic_island::CompactWidget::None,
+            faceMotion,ReduceMotionForIdle(),ShowingRow(),display.leftWidget!=dynamic_island::CompactWidget::None,
             display.rightWidget!=dynamic_island::CompactWidget::None,MediaLane(),
             !expanded&&!view.media.playing&&MusicEnabled(2)
         });
@@ -962,7 +969,7 @@ struct IslandWindow::Impl : std::enable_shared_from_this<Impl>, island_motion::A
     double StartFeedback(double seconds=.17){
         if(Paused())return -1;
         const auto plan=island_window::lens_island_animation_start({Seconds(),feedbackUntil,seconds,MotionStyle().speed,
-            hwnd!=nullptr,visible,suppressed,sampleRendering,faceMotion,window_layer::balancedIdle});
+            hwnd!=nullptr,visible,suppressed,sampleRendering,faceMotion,ReduceMotionForIdle()});
         if(plan.timer&&!SetTimer(hwnd,ContentTimer,plan.timer,nullptr))return -1;
         feedbackUntil=plan.until;
         return plan.start;
@@ -1224,7 +1231,7 @@ struct IslandWindow::Impl : std::enable_shared_from_this<Impl>, island_motion::A
         captionLayer=caption;
         captionFullscreen=fullscreen;
         if (!hwnd) return;
-        window_layer::ConfigureIsland(hwnd, AboveApplications(), HideInFullscreen());
+        window_layer::ConfigureIsland(hwnd, AboveApplications(), HideInFullscreen(), LiveOverlay());
         if(!force&&wasAbove==AboveApplications())return;
         if (AboveApplications()) {
             RemovePropW(hwnd, lume::window_ids::DesktopWidgetProp);
@@ -1349,7 +1356,17 @@ struct IslandWindow::Impl : std::enable_shared_from_this<Impl>, island_motion::A
         Publish(pending,keep);
         if(notice){ArmNotice();return;}
         SyncNoticeLayer();
-        Activity(LeaveDelay);
+        Activity(LeaveDelay, false);
+        if (hwnd && previous->transient && Paused() && visible && !suppressed &&
+            !window_layer::Suppressed(hwnd)) {
+            // A soft pause retains the submitted pixels. Once the notice is
+            // gone, replace those pixels once, then leave the island parked.
+            ParkRendering();
+            const bool prior = std::exchange(userFrame, true);
+            Settle();
+            userFrame = prior;
+            return;
+        }
         Animate();
     }
     island_paint::Tabs Tabs() const {
@@ -2352,7 +2369,7 @@ struct IslandWindow::Impl : std::enable_shared_from_this<Impl>, island_motion::A
             static_cast<unsigned>(arrivingFiles.size()),static_cast<unsigned>(page),
             linkSheet.Active(),id==CopyFeedbackTimer&&pressed==299&&GetCapture()==hwnd,expanded,clock.Running(),
             id==ToolReorderTimer&&toolPointer&&(GetAsyncKeyState(VK_ESCAPE)&0x8000),
-            window_layer::balancedIdle,id==TickTimer&&window_layer::balancedIdle&&window_layer::Suppressed(hwnd),
+            ReduceMotionForIdle(),id==TickTimer&&window_layer::balancedIdle&&window_layer::Suppressed(hwnd),
             captionFullscreen,suppressed,visible,id==ClockFlipTimer&&ClockFlipShown(),
             id==ClockFlipTimer&&clockFlip.Active(now),finished,pulseInterval!=0,notice&&notice->voiceCaption,
             id==BarsTimer&&!finished&&pulseInterval&&LyricLayoutChanged(),
@@ -2763,7 +2780,7 @@ void IslandWindow::Update(IslandPresentation view) {
     }
     if(had!=impl_->HasMedia()||plan.animate||impl_->LyricLayoutChanged())impl_->Animate();
     else if (impl_->visible && !impl_->clock.Running() && !IsIconic(impl_->hwnd) &&
-             !(window_layer::balancedIdle&&impl_->pulseInterval&&!impl_->expanded)) impl_->Place();
+             !(impl_->ReduceMotionForIdle()&&impl_->pulseInterval&&!impl_->expanded)) impl_->Place();
 }
 void IslandWindow::Expand(bool expanded) { impl_->Expand(expanded); }
 void IslandWindow::SetTodoSource(IslandTodoSource source) {

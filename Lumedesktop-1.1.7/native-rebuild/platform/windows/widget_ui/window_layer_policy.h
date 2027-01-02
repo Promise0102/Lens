@@ -152,6 +152,13 @@ inline thread_local bool pauseFullscreen=true;
 struct RenderPlan {
     bool active=false, all=false, hideAll=false, skipCoverage=false;
     std::vector<RECT> paused, hidden;
+    // The foreground desktop budget may pause windows behind an application.
+    // Keep it separate from battery, display, audio and explicit app rules.
+    bool foregroundAll = false;
+    RECT foregroundScreen{};
+    bool HasSoftPause() const {
+        return all || foregroundAll || !paused.empty() || !IsRectEmpty(&foregroundScreen);
+    }
     static bool Targets(const RECT& bounds, const std::vector<RECT>& displays) {
         if (displays.empty() || IsRectEmpty(&bounds)) return false;
         const POINT center{bounds.left+(bounds.right-bounds.left)/2,
@@ -159,7 +166,15 @@ struct RenderPlan {
         for (const auto& r:displays) if (PtInRect(&r,center)) return true;
         return false;
     }
-    bool Freezes(const RECT& bounds) const {return all || Targets(bounds,paused);}
+    bool Freezes(const RECT& bounds, bool liveOverlay = false) const {
+        if (all || Targets(bounds, paused)) return true;
+        if (liveOverlay) return false;
+        if (foregroundAll) return true;
+        if (IsRectEmpty(&foregroundScreen) || IsRectEmpty(&bounds)) return false;
+        const POINT center{bounds.left + (bounds.right-bounds.left)/2,
+                           bounds.top + (bounds.bottom-bounds.top)/2};
+        return PtInRect(&foregroundScreen, center) != FALSE;
+    }
     bool Hides(const RECT& bounds) const {return hideAll || Targets(bounds,hidden);}
 };
 inline thread_local RenderPlan renderPlan;
@@ -196,6 +211,9 @@ struct Entry {
     RECT coverageBounds{};
     bool covered = false;
     bool retryRestore = false;
+    // Transient content has a stricter fullscreen privacy gate than the
+    // base island. It must not change the base overlay's motion preference.
+    bool liveIsland = false;
 };
 inline thread_local std::unordered_map<HWND, Entry> windows;
 inline const Entry* IslandPolicy(const Entry& entry) {
@@ -399,9 +417,12 @@ inline void Apply(HWND window) {
     if (enabled && resident && !found->second.fullscreenBypass && !context.captureOverlay) {
         RECT bounds{};
         if (renderPlan.active) {
-            const bool freeze = renderPlan.all || (!renderPlan.paused.empty() &&
-                GetWindowRect(window,&bounds) && renderPlan.Freezes(bounds));
-            paused = freeze || blocked;
+            const auto& entry = found->second;
+            const bool live = entry.kind == Kind::Island && entry.aboveApplications &&
+                              (entry.liveIsland || !entry.hideFullscreen);
+            if (!renderPlan.paused.empty() || (!live && !IsRectEmpty(&renderPlan.foregroundScreen)))
+                GetWindowRect(window, &bounds);
+            paused = blocked || renderPlan.Freezes(bounds, live);
         } else {
             paused = blocked;
         }
@@ -532,7 +553,7 @@ inline bool VisibleCaptureLayer() {
 inline void PreparePolicy(Context& state,bool detectOverlays) {
     if(!state.captureOverlay && detectOverlays &&
        (state.exclusive || !state.fullscreen.empty() || balancedPolicyIdle || balancedIdle ||
-        renderPlan.all || state.maximized || !renderPlan.paused.empty() || !renderPlan.hidden.empty()))
+        renderPlan.HasSoftPause() || state.maximized || !renderPlan.hidden.empty()))
         state.captureOverlay=VisibleCaptureLayer();
     if(state.captureOverlay)ApplyForegroundProtection(state,false,QUNS_ACCEPTS_NOTIFICATIONS);
     // Without a screen-sized foreground window, an exclusive notification
@@ -655,10 +676,11 @@ inline bool Register(HWND window, Kind kind, HWND owner = nullptr, bool aboveApp
     if (enabled) { context = ReadContext(); Apply(window); }
     return true;
 }
-inline void ConfigureIsland(HWND window,bool aboveApplications,bool hideFullscreen) {
+inline void ConfigureIsland(HWND window,bool aboveApplications,bool hideFullscreen,bool liveIsland=false) {
     const auto found=windows.find(window);
     if(found==windows.end()||found->second.kind!=Kind::Island)return;
     found->second.aboveApplications=aboveApplications;found->second.hideFullscreen=hideFullscreen;
+    found->second.liveIsland=liveIsland;
     if(enabled){context=ReadContext();Apply(window);}
 }
 inline bool SetFullscreenBypass(HWND window,bool bypass) {

@@ -72,6 +72,15 @@ void PerMonitorRules(){
     update();
     Check(!balancedIdle && RenderPaused(a)&&!RenderPaused(b)&&!Suppressed(a)&&IsWindowVisible(a),
         "maximized freezes the visible frame only on its monitor");
+    Check(ContentVisible(captions),"a maximized app cannot park an explicitly visible island");
+    ConfigureIsland(captions,true,true,true);update();
+    Check(ContentVisible(captions),"notification privacy gating does not freeze a live overlay");
+    ConfigureIsland(captions,true,true);update();
+    Check(RenderPaused(captions),"changing the island preference restores ordinary window budgets");
+    ConfigureIsland(captions,true,false);update();
+    settings.performanceSettings.maximizedBehavior="pause";configure();update();
+    Check(RenderPaused(a)&&RenderPaused(b)&&ContentVisible(captions),"only the live island bypasses the foreground all-screen budget");
+    settings.performanceSettings.maximizedBehavior="monitor";configure();update();
     fg.display=right;update();
     Check(!RenderPaused(a)&&RenderPaused(b)&&IsWindowVisible(b),"maximized app follows its new monitor");
     fg.display=left;fg.maximized=false;fg.fullscreen={left};update();
@@ -96,6 +105,9 @@ void PerMonitorRules(){
     settings.performanceSettings.batteryBehavior="monitor";
     configure();update();
     Check(IsWindowVisible(a)&&RenderPaused(a)&&!RenderPaused(b),"focus pause resumes fullscreen owner but keeps its frame");
+    Check(ContentVisible(captions),"normal focused windows preserve visible overlay motion");
+    audio={left};update();
+    Check(RenderPaused(captions),"audio pause still applies on the same display as the foreground");
     audio={right};update();
     Check(RenderPaused(a)&&RenderPaused(b)&&!Suppressed(a)&&!Suppressed(b),"independent audio and window rules combine");
     fg.captureOverlay=true;update();
@@ -105,9 +117,10 @@ void PerMonitorRules(){
     audio.clear();battery=true;update();
     Check(ContentVisible(a)&&RenderPaused(b),"battery with primary fallback");
     fg.display=left;update();
-    Check(RenderPaused(a)&&ContentVisible(b),"battery follows foreground monitor");
+    Check(RenderPaused(a)&&ContentVisible(b)&&RenderPaused(captions),"battery follows foreground monitor");
     battery=false;off=true;update();
-    Check(RenderPaused(a)&&RenderPaused(b)&&IsWindowVisible(a)&&IsWindowVisible(b),"display power pauses without closing");
+    Check(RenderPaused(a)&&RenderPaused(b)&&RenderPaused(captions)&&IsWindowVisible(a)&&IsWindowVisible(b),
+          "display power pauses without closing, including visible islands");
     off=false;update();
     Check(ContentVisible(a)&&ContentVisible(b)&&!RenderPaused(captions),"display wake resumes all participants");
     const auto negative=Resolve({}, {Scope::Monitor,false,false}, env,false,false,{}, {-1920,-90,0,990});
