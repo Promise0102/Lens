@@ -412,9 +412,10 @@ struct DockSession::Impl {
     static constexpr UINT_PTR OverflowTimer=0x7c8;
     taskbar_visibility::OverflowGuard overflowGuard;
     control_center::TrayPanel trayPanel;
-    void ReleaseOverflow(){
+    void ReleaseOverflow(bool forgetIcons = false) noexcept {
         if(helper)KillTimer(helper,OverflowTimer);
-        trayPanel.Close();
+        if(forgetIcons)trayPanel.Invalidate();
+        else trayPanel.Close();
         overflowGuard.Release();
     }
     HWINEVENTHOOK hook = nullptr, minimizeHook = nullptr;
@@ -518,7 +519,7 @@ struct DockSession::Impl {
         return result;
     }
     void StopDocks() {
-        ReleaseOverflow();
+        ReleaseOverflow(true);
         EndSummon();
         for (auto& window : docks) window->Stop();
         projected.clear();
@@ -1109,7 +1110,7 @@ struct DockSession::Impl {
         for (const auto timer : {PollTimer, SettleTimer, PrepareTimer}) KillTimer(helper, timer);
     }
     void DestroyHelper(bool keepIcons = false) {
-        ReleaseOverflow();
+        ReleaseOverflow(true);
         pendingMenu.reset();
         if(BinEvent(session::BinEvent::Cancel))pendingRecycle={};
         if (summonHotkeyRegistered && helper) UnregisterHotKey(helper, SummonHotkeyId);
@@ -1397,6 +1398,7 @@ struct DockSession::Impl {
     bool Apply(dock::Preferences next) {
         if (stopped || applying || !dock::Valid(next, pathKey)) return false;
         if (!Configure(&next)) return false;
+        if (!prefs.showNotificationArea) ReleaseOverflow(true);
         restoreAttempts=0;
         load="loaded";
         SyncPopup();
@@ -2073,6 +2075,11 @@ bool DockSession::Running() const { return impl_->Running(); }
 HWND DockSession::Handle() const { return impl_->ActiveDock().Handle(); }
 void DockSession::SetGameIdle(bool idle) { impl_->SetGameIdle(idle); }
 void DockSession::Refresh() { impl_->Refresh(); }
+void DockSession::InvalidateTrayCache() noexcept { impl_->ReleaseOverflow(true); }
+void DockSession::DisableTrayCache() noexcept {
+    impl_->ReleaseOverflow(true);
+    impl_->trayPanel.DisableCache();
+}
 bool DockSession::ToggleLaunchpad() { return impl_->ToggleLaunchpad(); }
 const dock::Preferences& DockSession::Snapshot() const { return impl_->prefs; }
 void DockSession::Shutdown() { impl_->Shutdown(); }

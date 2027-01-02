@@ -31,6 +31,7 @@ add_library(lume-control-center STATIC
   platform/windows/control_center/control_center_window.cpp
   platform/windows/control_center/tray_panel.cpp
   platform/windows/control_center/tray_icon_source.cpp
+  platform/windows/control_center/tray_input_guard.cpp
   platform/windows/control_center/tray_panel_surface.cpp
   platform/windows/control_center/system_controls.cpp
   platform/windows/control_center/network_controls.cpp)

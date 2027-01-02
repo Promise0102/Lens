@@ -32,9 +32,15 @@ public:
     bool OpenForTest(HINSTANCE instance, POINT anchor, TrayPlacement placement, unsigned dpi,
                      ControlCenterWindow::Material dockLook, HWND syntheticSource);
     void SupplyForTest(const TrayFrame& frame);
+    const WidgetBitmap* ForegroundForTest() const noexcept;
+    HWND GuardForTest() const noexcept;
     bool Opening() const noexcept;
     bool Poll(ControlCenterWindow::Material dockLook);
+    // Ordinary dismissal retains the most recent extracted icons only.
     void Close() noexcept;
+    // Session changes, an Explorer restart and opt-out also evict the icons.
+    void Invalidate() noexcept;
+    void DisableCache() noexcept;
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

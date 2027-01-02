@@ -1,8 +1,10 @@
 #include "platform/windows/application_tray.h"
+#include "platform/windows/diagnostics/runtime_log.h"
 #include "platform/windows/lume_window_ids.h"
 #include "platform/windows/widget_ui/LumeWidgetMenu.h"
 #include "platform/windows/lume_resource.h"
 #include <shellapi.h>
+#include <wtsapi32.h>
 #include <utility>
 namespace lume::platform::windows {
 namespace {
@@ -46,18 +48,27 @@ bool ApplicationTray::ShowNotice(const std::wstring& title, const std::wstring& 
     return Shell_NotifyIconW(NIM_MODIFY,&notice)!=FALSE;
 }
 bool ApplicationTray::Create(HINSTANCE instance, std::function<void(TrayAction)> handler,
-    std::function<void()> heartbeat) {
+    std::function<void()> heartbeat, std::function<void()> invalidateTrayCache) {
     handler_ = std::move(handler);
     heartbeat_ = std::move(heartbeat);
+    invalidateTrayCache_ = std::move(invalidateTrayCache);
+    taskbarCreated_ = RegisterWindowMessageW(L"TaskbarCreated");
+    if (!taskbarCreated_) diag::Log("dock-tray", "TaskbarCreated registration failed");
     WNDCLASSW wc{}; wc.hInstance=instance; wc.lpfnWndProc=WindowProc; wc.lpszClassName=kTrayClass;
     if (!RegisterClassW(&wc) && GetLastError()!=ERROR_CLASS_ALREADY_EXISTS) return false;
     window_=CreateWindowExW(WS_EX_TOOLWINDOW,kTrayClass,L"Lens",WS_POPUP,0,0,0,0,nullptr,nullptr,instance,this);
     if (!window_) return false;
+    if (invalidateTrayCache_) {
+        sessionNotifications_ = WTSRegisterSessionNotification(window_, NOTIFY_FOR_THIS_SESSION) != FALSE;
+        if (!sessionNotifications_)
+            diag::Log("dock-tray", "Session notification registration failed, win32=" + std::to_string(GetLastError()));
+    }
     if(heartbeat_)SetTimer(window_,kHeartbeatTimer,5000,nullptr);
     return AddIcon();
 }
 ApplicationTray::~ApplicationTray() {
     if (!window_) return;
+    if (sessionNotifications_) WTSUnRegisterSessionNotification(window_);
     NOTIFYICONDATAW icon{}; icon.cbSize=sizeof(icon); icon.hWnd=window_; icon.uID=1;
     Shell_NotifyIconW(NIM_DELETE,&icon); DestroyWindow(window_);
 }
@@ -65,7 +76,25 @@ LRESULT CALLBACK ApplicationTray::WindowProc(HWND hwnd,UINT message,WPARAM wpara
     if(message==WM_NCCREATE) SetWindowLongPtrW(hwnd,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(reinterpret_cast<CREATESTRUCTW*>(lparam)->lpCreateParams));
     auto* self=reinterpret_cast<ApplicationTray*>(GetWindowLongPtrW(hwnd,GWLP_USERDATA));
     if (!self) return DefWindowProcW(hwnd,message,wparam,lparam);
-    if (message == RegisterWindowMessageW(L"TaskbarCreated")) { self->AddIcon(); return 0; }
+    if (self->taskbarCreated_ && message == self->taskbarCreated_) {
+        if (self->invalidateTrayCache_) self->invalidateTrayCache_();
+        self->AddIcon();
+        return 0;
+    }
+    if (message == WM_WTSSESSION_CHANGE && self->invalidateTrayCache_) {
+        switch (wparam) {
+        case WTS_SESSION_LOCK:
+        case WTS_SESSION_UNLOCK:
+        case WTS_SESSION_LOGOFF:
+        case WTS_CONSOLE_DISCONNECT:
+        case WTS_CONSOLE_CONNECT:
+        case WTS_REMOTE_DISCONNECT:
+        case WTS_REMOTE_CONNECT:
+            self->invalidateTrayCache_();
+            break;
+        }
+        return 0;
+    }
     if(message==WM_TIMER&&wparam==kHeartbeatTimer) {
         if(self->heartbeat_)self->heartbeat_();
         return 0;

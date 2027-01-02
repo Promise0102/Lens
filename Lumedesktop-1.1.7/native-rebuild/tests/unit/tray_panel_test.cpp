@@ -146,7 +146,7 @@ void CheckPixels(const WidgetBitmap& image) {
     }
 }
 
-// Runs only on the fixture's non-input desktop. Both HWNDs belong to this
+// Runs only on the fixture's non-input desktop. All test HWNDs belong to this
 // thread, so a hit-test query never sends input to another application.
 void PreviewHandoff(const cc::TrayFrame& frame) {
     using Material = ControlCenterWindow::Material;
@@ -170,23 +170,41 @@ void PreviewHandoff(const cc::TrayFrame& frame) {
     ControlCenterWindow::SetMaterialOverride(std::nullopt);
     cc::TrayPanel panel;
     const auto find = [] { return FindWindowW(L"Lens.Dock.TrayPanel", nullptr); };
-    const auto open = [&] {
-        Check(!find(), "start without a leftover preview");
-        panel.OpenForTest(instance, anchor, cc::TrayPlacement::Above, frame.dpi, Material::None, source.hwnd);
-        const auto window = find();
+    const auto blocked = [&](HWND window) {
         Check(window && GetWindowThreadProcessId(window,nullptr) == GetCurrentThreadId() &&
-            IsWindowVisible(window) && panel.Opening(), "show the Lens cover before icons arrive");
+            IsWindowVisible(window) && panel.Opening(), "the preview stays visible until input handoff");
         const auto style = GetWindowLongPtrW(window,GWL_EXSTYLE);
         Check((style & WS_EX_NOACTIVATE) && !(style & WS_EX_TRANSPARENT) && GetActiveWindow() != window,
             "preview blocks click-through without taking activation");
         RECT bounds{};
         Check(GetWindowRect(window,&bounds) && !IsRectEmpty(&bounds), "preview covers a visible area");
-        const auto point = MAKELPARAM((bounds.left + bounds.right)/2, (bounds.top + bounds.bottom)/2);
-        Check(SendMessageW(window,WM_NCHITTEST,0,point) != HTTRANSPARENT,
-            "an undisplayed icon cannot receive a click through the preview");
+        const auto point = MAKELPARAM(bounds.left + pad + 24, bounds.top + pad + 24);
+        Check(SendMessageW(window,WM_NCHITTEST,0,point) == HTCLIENT &&
+            SendMessageW(window,WM_MOUSEACTIVATE,reinterpret_cast<WPARAM>(window),
+                         MAKELPARAM(HTCLIENT,WM_LBUTTONDOWN)) == MA_NOACTIVATEANDEAT,
+            "the preview consumes a press over the first slot without activating");
+    };
+    const auto open = [&] {
+        Check(!find(), "start without a leftover preview");
+        Check(panel.OpenForTest(instance, anchor, cc::TrayPlacement::Above, frame.dpi,
+            Material::None, source.hwnd), "open a synthetic preview");
+        const auto window = find();
+        blocked(window);
+        Check(!panel.GuardForTest(), "the blocking preview has no icon holes or separate guard");
         return window;
     };
+    const auto icon = [&](std::size_t index) {
+        const auto* image = panel.ForegroundForTest();
+        Check(image != nullptr, "the preview has a foreground before its first poll");
+        const auto& slot = frame.cells.at(index);
+        return Pixel(*image, pad + (slot.left + slot.right)/2, pad + (slot.top + slot.bottom)/2);
+    };
+    const auto checkA = [&] {
+        Check(icon(0) == Colors[0] && icon(1) == Colors[1] && icon(Count-1) == Colors[Count-1],
+            "the first successful grid is visible without waiting for another capture");
+    };
     const auto early = open();
+    Check(!icon(0) && !icon(1), "the cold preview has no cached icons");
     panel.Close();
     Check(!IsWindow(early) && !find() && !panel.Opening() && IsWindowVisible(source.hwnd),
         "early close removes the preview and leaves the source alone");
@@ -225,12 +243,101 @@ void PreviewHandoff(const cc::TrayFrame& frame) {
     Check((style & WS_EX_TRANSPARENT) && (style & WS_EX_NOACTIVATE) && GetActiveWindow() != window &&
         SendMessageW(window,WM_NCHITTEST,0,MAKELPARAM(actual.left+pad+24,actual.top+pad+24)) == HTTRANSPARENT,
         "presented icons pass clicks through to the source without activating Lens");
+    const auto checkGuard = [&](HWND cover, bool lastSlotEmpty) {
+        const HWND guard = panel.GuardForTest();
+        RECT pane{}, bounds{};
+        Check(guard && IsWindowVisible(guard) && GetWindowThreadProcessId(guard,nullptr) == GetCurrentThreadId() &&
+              GetWindowRect(cover,&pane) && GetWindowRect(guard,&bounds) && higher(guard, source.hwnd),
+              "the input guard sits above the synthetic flyout");
+        struct Region {
+            HRGN shape = CreateRectRgn(0,0,0,0);
+            ~Region() { if (shape) DeleteObject(shape); }
+        } region;
+        Check(region.shape && GetWindowRgn(guard, region.shape) == COMPLEXREGION,
+              "the input guard has an explicit region with cutouts");
+        const auto intercepts = [&](int x, int y) {
+            return PtInRegion(region.shape, pane.left - bounds.left + x, pane.top - bounds.top + y) != FALSE;
+        };
+        Check(intercepts(1, pad+height/2) && intercepts(pad+44, pad+24) && intercepts(pad+144, pad+104),
+              "the surround, inter-icon gap and unused slot block the native flyout");
+        Check(!intercepts(pad+24, pad+24) && !intercepts(0, 0),
+              "the first icon and the transparent outer corner remain open");
+        Check(intercepts(pad+104, pad+104) == lastSlotEmpty,
+              "only an occupied final slot has a hit-test opening");
+        return guard;
+    };
+    const auto guardA = checkGuard(window, false);
+    Sleep(340); // Exercise the steady state after the old 300 ms opening guard.
     promoteSource();
     Check(panel.Poll(Material::None) && higher(window, source.hwnd),
-          "late Explorer activation cannot cover the first icon frame");
+          "an activation long after opening cannot cover the Lens panel");
+    checkGuard(window, false);
     ShowWindow(source.hwnd,SW_HIDE);
-    Check(!panel.Poll(Material::None) && !IsWindow(window) && !find(),
-        "hiding the source removes the Lens panel on the next poll");
+    Check(!panel.Poll(Material::None) && !IsWindow(window) && !find() &&
+          !IsWindow(guardA) && !panel.GuardForTest(),
+          "hiding the source removes the Lens panel and its input guard on the next poll");
+
+    // Closing via the source is a normal dismissal. Reopening must already
+    // show A when OpenForTest returns, before a fresh request gets any data.
+    ShowWindow(source.hwnd, SW_SHOWNOACTIVATE);
+    const auto cancelled = open();
+    checkA();
+    Check(panel.Poll(Material::None) && find() == cancelled, "an empty request keeps the preview");
+    blocked(cancelled);
+    checkA();
+    panel.Close();
+    Check(!find() && !panel.ForegroundForTest(), "cancel drops only the active presentation");
+    const auto warm = open();
+    checkA();
+
+    // B has identical window geometry but two swapped icons and one removed
+    // slot. The old slot must lose both its glyph and its translucent tile.
+    auto changed = frame;
+    changed.cells.pop_back();
+    for (auto& pixel : changed.icons.pixels) {
+        if (pixel == Colors[0]) pixel = Colors[1];
+        else if (pixel == Colors[1]) pixel = Colors[0];
+        else if (pixel == Colors[Count-1]) pixel = 0;
+    }
+    const auto checkB = [&] {
+        Check(icon(0) == Colors[1] && icon(1) == Colors[0] && !icon(Count-1),
+            "the refreshed foreground replaces both reordered and removed slots");
+    };
+    panel.SupplyForTest(changed);
+    Check(panel.Poll(Material::None) && find() == warm, "replace the cache on the same cover");
+    checkB();
+    blocked(warm);
+    Sleep(60);
+    Check(panel.Poll(Material::None) && !panel.Opening() && find() == warm &&
+          (GetWindowLongPtrW(warm, GWL_EXSTYLE) & WS_EX_TRANSPARENT) &&
+          SendMessageW(warm, WM_NCHITTEST, 0, MAKELPARAM(actual.left+pad+24,actual.top+pad+24)) == HTTRANSPARENT,
+          "only the committed replacement grid passes clicks to the source");
+    checkB();
+    const auto guardB = checkGuard(warm, true);
+    panel.Close();
+    Check(!IsWindow(guardB) && !panel.GuardForTest(), "normal close leaves no guard behind");
+    open();
+    checkB();
+    panel.Invalidate();
+    Check(!find() && !panel.Opening() && !panel.ForegroundForTest(),
+          "explicit invalidation retires the warm preview");
+    open();
+    Check(!icon(0) && !icon(1) && !icon(Count-1), "invalidation also clears the saved grid");
+
+    // Changing physical dimensions makes a preview stale even at the same DPI.
+    panel.SupplyForTest(frame);
+    Check(panel.Poll(Material::None) && !panel.Opening(), "seed the cache after invalidation");
+    panel.Close();
+    const auto resized = open();
+    checkA();
+    Check(SetWindowPos(source.hwnd, nullptr, 0, 0, width+40, height,
+          SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) && panel.Poll(Material::None) && find() == resized,
+          "realign the original preview with a wider synthetic tray");
+    blocked(resized);
+    const auto* resizedImage = panel.ForegroundForTest();
+    Check(resizedImage && resizedImage->width == width+40+2*pad && !icon(0) && !icon(1),
+          "a wrong-size cached grid is never stretched over new hit targets");
+    panel.Close();
 }
 
 void Scenario(WidgetCanvas& canvas, unsigned dpi, std::uint32_t gray) {

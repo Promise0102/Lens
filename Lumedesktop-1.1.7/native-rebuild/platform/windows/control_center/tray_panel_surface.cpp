@@ -175,6 +175,7 @@ bool TrayPanelSurface::Draw(HWND popup, HWND source, Material dockLook,
     // Keep the curved edge outside the native flyout, even at the largest
     // user radius. PaddingDip covers the inset of a 30 DIP quarter circle.
     const float radius = std::min({widget_corner::Resolve(scope, 22.f), 30.f, width / 2, height / 2});
+    radiusPixels_ = radius / dip;
     const WidgetRect bounds{0, 0, width, height};
     const bool glass = look == Material::Liquid || look == Material::Frosted;
     LumeMaterialParameters p{};

@@ -378,8 +378,8 @@ impl Scene<'_> {
                         )
                     } else {
                         self.t(
-                            "仅从 Dock 打开时在内存中处理托盘图标，读取失败会自动使用系统面板。",
-                            "Dock reads tray icons in memory on open. If it fails, Windows shows the tray.",
+                            "再次打开先显示缓存图标，确认位置后可点击。锁屏或退出会清除缓存。",
+                            "Icons appear from memory. Input waits for the live layout. Lock or exit to clear.",
                         )
                     },
                     DIM,

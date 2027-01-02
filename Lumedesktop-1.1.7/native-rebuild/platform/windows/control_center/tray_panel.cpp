@@ -1,5 +1,6 @@
 #include "platform/windows/control_center/tray_panel.h"
 #include "platform/windows/control_center/tray_icon_source.h"
+#include "platform/windows/control_center/tray_input_guard.h"
 #include "platform/windows/control_center/tray_opening.h"
 #include "platform/windows/control_center/tray_panel_surface.h"
 #include "platform/windows/material/acrylic_background.h"
@@ -96,6 +97,19 @@ bool PaintTrayFrame(WidgetCanvas& canvas, const TrayFrame& frame, int hover, Wid
 }
 
 namespace {
+bool SameIcons(const TrayFrame& a, const TrayFrame& b) {
+    return a.dpi == b.dpi && a.icons.width == b.icons.width && a.icons.height == b.icons.height &&
+        a.cells.size() == b.cells.size() && std::equal(a.cells.begin(), a.cells.end(), b.cells.begin(),
+            [](const RECT& x, const RECT& y) { return EqualRect(&x, &y) != FALSE; }) &&
+        a.icons.pixels == b.icons.pixels;
+}
+
+DWORD ShellOwner() noexcept {
+    DWORD pid = 0;
+    const HWND shell = GetShellWindow();
+    return shell && GetWindowThreadProcessId(shell, &pid) ? pid : 0;
+}
+
 bool Visible(HWND hwnd, DWORD tid, RECT& box) {
     DWORD cloaked = 0;
     return hwnd && tid && GetWindowThreadProcessId(hwnd, nullptr) == tid &&
@@ -245,8 +259,7 @@ struct Request {
                     if (found) {
                         invalidSince = 0;
                         reason = "not-presented";
-                        if (!last || last->dpi != dpi || last->icons.width != input.width ||
-                            last->icons.height != input.height || last->icons.pixels != next->icons.pixels) {
+                        if (!last || !SameIcons(*last, *next)) {
                             last = std::move(next);
                             std::lock_guard lock(mutex);
                             frame = last;
@@ -309,14 +322,35 @@ struct TrayPanel::Impl {
     ULONGLONG started = 0;
     bool dirty = false;
 
-    // Only geometry survives a close. Never show stale icons or retain an
-    // image across openings, screen locks or account changes.
+    // Share a single immutable, extracted glyph layer with the renderer.
+    // Raw captures, hover state, glass surfaces and HWNDs never enter the cache.
+    // This is a preview only: never hand it to Request::frame or the input path.
+    std::shared_ptr<const TrayFrame> cache;
+    TrayInputGuard guard;
+    DWORD cacheOwner = 0, sessionOwner = 0;
+    bool cacheEnabled = true, previewIcons = false;
+    ULONGLONG acceptAfter = 0;
+    void Forget() noexcept {
+        cache.reset();
+        cacheOwner = 0;
+        previousSizeDip = {208, 128};
+    }
+    void Remember(const std::shared_ptr<const TrayFrame>& frame) noexcept {
+        // One normal 5 x 3 tray costs 104 KiB. Bound unusual grids to 4 MiB.
+        if (!cacheEnabled || !sessionOwner || frame->icons.pixels.size() > 1024u * 1024u) {
+            cache.reset();
+            return;
+        }
+        cache = frame;
+        cacheOwner = sessionOwner;
+    }
+
     SIZE previousSizeDip{208, 128};
     POINT anchor{};
     TrayPlacement placement{};
     unsigned openingDpi = 96;
     HWND preparingSource = nullptr;
-    ULONGLONG previewAt = 0, presentedAt = 0;
+    ULONGLONG previewAt = 0;
     bool preparing = false, painting = false, synthetic = false;
 
     bool SourceRect(HWND source, RECT& box) const {
@@ -369,6 +403,13 @@ struct TrayPanel::Impl {
         const bool size = foreground.width != static_cast<unsigned>(w) ||
                           foreground.height != static_cast<unsigned>(h) || openingDpi != dpi;
         if (size) {
+            previewIcons = cache && cache->dpi == dpi &&
+                cache->icons.width == static_cast<unsigned>(box.right - box.left) &&
+                cache->icons.height == static_cast<unsigned>(box.bottom - box.top) &&
+                PaintTrayFrame(*canvas, *cache, -1, foreground);
+            openingDpi = dpi;
+        }
+        if (size && !previewIcons) {
             const float unit = 96.f / dpi, width = w * unit, height = h * unit;
             if (!canvas->Begin(width, height, dpi)) return false;
             // A small lens glint while waiting for fresh glyphs. These are
@@ -379,7 +420,6 @@ struct TrayPanel::Impl {
                                 0xf3f7ff, i == 0 ? .90f : .5f);
             }
             if (!canvas->Finish(foreground)) return false;
-            openingDpi = dpi;
         }
         if (surface.Check(now - started >= 1200) || source != preparingSource || size || moved || dirty) {
             dirty = false;
@@ -397,8 +437,12 @@ struct TrayPanel::Impl {
         dockLook = look;
         overrideLook = ControlCenterWindow::MaterialOverride();
         started = previewAt = GetTickCount64();
-        const SIZE size{MulDiv(previousSizeDip.cx, static_cast<int>(dpi), 96),
-                        MulDiv(previousSizeDip.cy, static_cast<int>(dpi), 96)};
+        sessionOwner = synthetic ? GetCurrentProcessId() : ShellOwner();
+        if (cache && (!cacheEnabled || !sessionOwner || cacheOwner != sessionOwner)) Forget();
+        const SIZE size = cache && cache->dpi == dpi
+            ? SIZE{static_cast<LONG>(cache->icons.width), static_cast<LONG>(cache->icons.height)}
+            : SIZE{MulDiv(previousSizeDip.cx, static_cast<int>(dpi), 96),
+                   MulDiv(previousSizeDip.cy, static_cast<int>(dpi), 96)};
         return Create() && Prepare(TrayTarget(point, side, size, Inset(dpi)), dpi, nullptr);
     }
 
@@ -482,6 +526,7 @@ struct TrayPanel::Impl {
     }
 
     void ClearVisual() noexcept {
+        guard.Close();
         if (window) ShowWindow(window, SW_HIDE);
         surface.Detach();
         if (window) DestroyWindow(window);
@@ -492,7 +537,8 @@ struct TrayPanel::Impl {
         hover = -1;
         preparing = false;
         preparingSource = nullptr;
-        previewAt = presentedAt = 0;
+        previewAt = acceptAfter = 0;
+        previewIcons = false;
         started = 0;
         dirty = false;
     }
@@ -515,7 +561,9 @@ struct TrayPanel::Impl {
         RECT box{};
         const auto source = request->source;
         if (!SourceRect(source, box)) return !synthetic && !request->presented;
-        if (preparing || (presentedAt && now - presentedAt < 300)) KeepBehindCover(source);
+        // Explorer may raise the flyout after a click or a menu dismissal
+        // at any point during the lifetime of the panel.
+        KeepBehindCover(source);
         const auto dpi = GetDpiForWindow(source);
         if (!dpi) return false;
         std::shared_ptr<const TrayFrame> snapshot;
@@ -551,16 +599,27 @@ struct TrayPanel::Impl {
             started = now;
             dirty = true;
         }
-        if (first || shown != snapshot || hover != hot) {
+        const bool different = shown != snapshot;
+        if (first && previewIcons && !shown && cache && !SameIcons(*cache, *snapshot))
+            acceptAfter = now + 32;
+        if (first || different || hover != hot) {
             if (!PaintTrayFrame(*canvas, *snapshot, hot, foreground)) return false;
             hover = hot;
             shown = snapshot;
             dirty = true;
         }
-        if (surface.Check(now - started >= 1200) || moved || dirty) {
+        // Never replay a click from the preview. Give changed icons a paint
+        // interval to settle before permitting native pointer input.
+        const bool held = first && previewIcons && !synthetic &&
+            ((GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON) |
+              GetAsyncKeyState(VK_MBUTTON)) & 0x8000);
+        const bool wait = first && (now < acceptAfter || held);
+        const bool redraw = surface.Check(now - started >= 1200) || moved || dirty;
+        if (redraw) {
             dirty = false;
-            if (!surface.Draw(window, source, dockLook, foreground, dpi)) return false;
+            if (!surface.Draw(window, source, dockLook, foreground, dpi, wait)) return false;
         }
+        if (wait) return true;
         if (first) {
             RECT latest{};
             if (!SourceRect(source, latest) || !EqualRect(&latest, &box) || GetDpiForWindow(source) != dpi) {
@@ -575,12 +634,17 @@ struct TrayPanel::Impl {
                 return true;
             }
             if (!IsWindowVisible(window)) ShowWindow(window, SW_SHOWNOACTIVATE);
-            if (!IsWindowVisible(window) || !PassInput()) return false;
-            presentedAt = GetTickCount64();
+            if (!IsWindowVisible(window)) return false;
+        }
+        if ((first || redraw) && !guard.Sync(window, *snapshot, Inset(dpi), surface.RadiusPixels()))
+            return false;
+        if (first) {
+            if (!PassInput()) return false;
             request->presented = true;
             previousSizeDip = {MulDiv(w, 96, static_cast<int>(dpi)), MulDiv(h, 96, static_cast<int>(dpi))};
             diag::Log("dock-tray", "Lens panel ready");
         }
+        if (first || different) Remember(snapshot);
         return true;
     }
 };
@@ -597,11 +661,12 @@ bool TrayPanel::Open(HINSTANCE instance, POINT anchor, TrayPlacement placement, 
         auto job = std::make_shared<Request>();
         impl_->request = job;
         job->anchorDpi = dpi;
+        if (!custom) impl_->Forget();
         if (custom) {
             if (impl_->BeginCover(anchor, placement, dpi, dockLook)) {
                 job->cover = impl_->window;
                 job->cookie = NextCookie();
-                diag::Log("dock-tray", "Lens cover ready");
+                diag::Log("dock-tray", impl_->previewIcons ? "Lens cached icons ready" : "Lens cover ready");
             } else {
                 impl_->ClearVisual();
             }
@@ -644,6 +709,24 @@ bool TrayPanel::OpenForTest(HINSTANCE instance, POINT anchor, TrayPlacement plac
 void TrayPanel::SupplyForTest(const TrayFrame& frame) {
     if (impl_->synthetic && impl_->request)
         impl_->request->frame = std::make_shared<TrayFrame>(frame);
+}
+
+const WidgetBitmap* TrayPanel::ForegroundForTest() const noexcept {
+    return impl_->synthetic && !impl_->foreground.pixels.empty() ? &impl_->foreground : nullptr;
+}
+
+HWND TrayPanel::GuardForTest() const noexcept {
+    return impl_->synthetic ? impl_->guard.Handle() : nullptr;
+}
+
+void TrayPanel::Invalidate() noexcept {
+    Close();
+    impl_->Forget();
+}
+
+void TrayPanel::DisableCache() noexcept {
+    impl_->cacheEnabled = false;
+    Invalidate();
 }
 
 bool TrayPanel::Opening() const noexcept {

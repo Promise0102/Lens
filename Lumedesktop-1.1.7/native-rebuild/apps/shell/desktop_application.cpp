@@ -637,7 +637,11 @@ struct DesktopApplication::State {
                 Post(*result);return;
             }
             if(const auto result=mifi.HandleMessage(message)){Post(*result);Wake();return;}
-            if(const auto result=controlCenterAppearance.HandleMessage(message)){Post(*result);Wake();return;}
+            const bool lensTray = UseLensTrayPanel();
+            if(const auto result=controlCenterAppearance.HandleMessage(message)){
+                if(lensTray && !UseLensTrayPanel()) dock.InvalidateTrayCache();
+                Post(*result);Wake();return;
+            }
             if(const auto result=bongoCat.HandleMessage(message)){Post(*result);Wake();return;}
             if(const auto result=dock.HandleMiddleCommand(message)){Post(*result);Wake();return;}
             if(const auto command=ui::ParseApplicationSettingsPageJson(message)) {
@@ -1387,11 +1391,17 @@ struct DesktopApplication::State {
             break;
         case C::MusicTimer:SyncExternalMusicTimer();return externalMusicTimer!=0;
         case C::StartReminders:reminders.UpdateAppearance(Appearance());remindersStarted=true;reminders.Start();break;
-        case C::CreateTray:
+        case C::CreateTray: {
             tray=std::make_unique<ApplicationTray>();
-            return tray->Create(instance,[this](TrayAction selected){
+            std::function<void()> invalidate;
+            if(!options.verification) invalidate=[this]{dock.InvalidateTrayCache();};
+            const bool created=tray->Create(instance,[this](TrayAction selected){
                 lens_desktop_tray(driver.get(),static_cast<std::uint32_t>(selected));
-            });
+            },{},std::move(invalidate));
+            // Preserve ordinary tray operation even if its cache cannot be safely invalidated.
+            if(!options.verification && !tray->CanWatchTrayCache()) dock.DisableTrayCache();
+            return created;
+        }
         case C::LogPath:
             if(const auto directory=diag::Directory();!directory.empty())
                 ui_stall::SetLogPath((directory/L"launchpad-frames.log").wstring());

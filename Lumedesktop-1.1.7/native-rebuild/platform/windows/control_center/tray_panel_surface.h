@@ -17,6 +17,7 @@ public:
               const WidgetBitmap& foreground, unsigned dpi, bool preparing = false);
     // The visible material companion, if available. Explorer belongs below it.
     HWND Backing() const noexcept;
+    float RadiusPixels() const noexcept { return radiusPixels_; }
     // Redraw on a transition between the opaque cover and a presented glass frame.
     bool Check(bool expired);
 
@@ -36,6 +37,7 @@ private:
     LayeredSurface surface_;
     std::unique_ptr<WidgetCanvas> canvas_;
     std::shared_ptr<const WidgetBitmap> cover_;
+    float radiusPixels_ = 0;
     float coverRadius_ = 0;
 };
 
