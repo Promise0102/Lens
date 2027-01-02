@@ -25,7 +25,13 @@ public:
     ~TrayPanel();
     TrayPanel(const TrayPanel&) = delete;
     TrayPanel& operator=(const TrayPanel&) = delete;
-    bool Open(HINSTANCE instance, POINT anchor, TrayPlacement placement, unsigned dpi, bool custom);
+    bool Open(HINSTANCE instance, POINT anchor, TrayPlacement placement, unsigned dpi, bool custom,
+              ControlCenterWindow::Material dockLook);
+    void OnShellShow(HWND window) noexcept;
+    // Synthetic input only: no shell invocation or capture, private desktop only.
+    bool OpenForTest(HINSTANCE instance, POINT anchor, TrayPlacement placement, unsigned dpi,
+                     ControlCenterWindow::Material dockLook, HWND syntheticSource);
+    void SupplyForTest(const TrayFrame& frame);
     bool Opening() const noexcept;
     bool Poll(ControlCenterWindow::Material dockLook);
     void Close() noexcept;

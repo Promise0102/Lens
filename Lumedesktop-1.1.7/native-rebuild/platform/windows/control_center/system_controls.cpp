@@ -489,7 +489,27 @@ bool SetBrightness(const std::wstring& display,int percent) {
     }
     return false;
 }
-bool OpenTrayOverflow(POINT anchor, TrayPlacement placement, HWND* opened, int inset) {
+RECT TrayTarget(POINT anchor, TrayPlacement placement, SIZE size, int inset) {
+    MONITORINFO monitor{sizeof(monitor)};
+    if (size.cx <= 0 || size.cy <= 0 || size.cx > 4096 || size.cy > 4096 ||
+        !GetMonitorInfoW(MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST), &monitor)) return {};
+    const auto margin = std::clamp(inset, 0, 96);
+    const auto point = lens_tray_position(anchor, placement, monitor.rcMonitor,
+                                          size.cx + 2 * margin, size.cy + 2 * margin);
+    return {point.x + margin, point.y + margin, point.x + margin + size.cx, point.y + margin + size.cy};
+}
+
+bool ShellOverflow(HWND window) noexcept {
+    wchar_t name[80]{};
+    if (!window || !GetClassNameW(window,name,ARRAYSIZE(name)) ||
+        (wcscmp(name,L"TopLevelWindowForOverflowXamlIsland") && wcscmp(name,L"NotifyIconOverflowWindow"))) return false;
+    DWORD shellPid=0, owner=0;
+    return GetWindowThreadProcessId(GetShellWindow(), &shellPid) && shellPid &&
+           GetWindowThreadProcessId(window, &owner) && owner == shellPid &&
+           GetAncestor(window, GA_ROOT) == window;
+}
+
+bool OpenTrayOverflow(POINT anchor, TrayPlacement placement, HWND* opened, int inset, const TrayCover& cover) {
     if (opened) *opened = nullptr;
     const auto started=GetTickCount64();
     const auto finish=[started](bool ok,const char* stage){diag::Log("control-center-tray",std::string(stage)+(ok?" success":" failed")+" elapsed-ms="+std::to_string(GetTickCount64()-started));return ok;};
@@ -523,22 +543,34 @@ bool OpenTrayOverflow(POINT anchor, TrayPlacement placement, HWND* opened, int i
     const HWND overflow=request.overflow;
     RECT bounds{};
     if(!GetWindowRect(overflow, &bounds))return finish(false,"overflow-bounds");
-    const int width = bounds.right - bounds.left, height = bounds.bottom - bounds.top;
-    MONITORINFO monitor{sizeof(monitor)};
-    if(width<=0||height<=0||!GetMonitorInfoW(MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST), &monitor))return finish(false,"overflow-monitor");
-    DWORD shellPid = 0, trayPid = 0, popupPid = 0;
-    GetWindowThreadProcessId(GetShellWindow(), &shellPid);
-    GetWindowThreadProcessId(tray, &trayPid);
-    GetWindowThreadProcessId(overflow, &popupPid);
-    if (!shellPid || shellPid != trayPid || shellPid != popupPid) return finish(false,"overflow-owner");
-    // Keep the native hit targets inside the padded Lens surface even at a
-    // monitor edge. No window style, region, alpha or taskbar setting is changed.
-    const auto margin = std::clamp(inset, 0, 96);
-    auto position=lens_tray_position(anchor,placement,monitor.rcMonitor,width+margin*2,height+margin*2);
-    position.x += margin;
-    position.y += margin;
-    if(!SetWindowPos(overflow,HWND_TOPMOST,position.x,position.y,0,0,SWP_NOSIZE|SWP_NOACTIVATE))return finish(false,"overflow-position");
-    SetForegroundWindow(overflow);
+    DWORD taskbarOwner = 0, popupOwner = 0;
+    if (!ShellOverflow(overflow) || !GetWindowThreadProcessId(tray, &taskbarOwner) ||
+        !GetWindowThreadProcessId(overflow, &popupOwner) || taskbarOwner != popupOwner)
+        return finish(false, "overflow-owner");
+    // The regular command preserves Windows' positioning and activation.
+    // In custom mode ask the Lens UI for its already painted backing first.
+    const auto behind = cover ? cover(overflow) : nullptr;
+    DWORD pid = 0;
+    const bool covered = behind && GetWindowThreadProcessId(behind, &pid) &&
+                         pid == GetCurrentProcessId() && IsWindowVisible(behind);
+    if (!ShellOverflow(overflow) || !GetWindowRect(overflow, &bounds))
+        return finish(false, "overflow-closed");
+    const auto target = TrayTarget(anchor, placement,
+        {bounds.right - bounds.left, bounds.bottom - bounds.top}, inset);
+    if (IsRectEmpty(&target)) return finish(false, "overflow-monitor");
+    constexpr UINT flags = SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+    if (covered) {
+        // Foreground activation can raise Explorer above its cover. Do this
+        // before the final placement and never promote it to HWND_TOPMOST.
+        if (GetForegroundWindow() != overflow) SetForegroundWindow(overflow);
+        if (!SetWindowPos(overflow, behind, target.left, target.top, 0, 0, flags) &&
+            !SetWindowPos(overflow, nullptr, target.left, target.top, 0, 0, flags | SWP_NOZORDER))
+            return finish(false, "overflow-position");
+    } else {
+        if (!SetWindowPos(overflow, HWND_TOPMOST, target.left, target.top, 0, 0, flags))
+            return finish(false, "overflow-position");
+        SetForegroundWindow(overflow);
+    }
     const bool visible = VisibleTrayWindow(overflow);
     if (visible && opened) *opened = overflow;
     return finish(visible,"overflow-visible");

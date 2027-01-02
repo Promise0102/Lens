@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
 #include <thread>
 
@@ -144,6 +145,94 @@ void CheckPixels(const WidgetBitmap& image) {
             ((pixel >> 16) & 255) <= alpha, "foreground stores premultiplied BGRA");
     }
 }
+
+// Runs only on the fixture's non-input desktop. Both HWNDs belong to this
+// thread, so a hit-test query never sends input to another application.
+void PreviewHandoff(const cc::TrayFrame& frame) {
+    using Material = ControlCenterWindow::Material;
+    constexpr POINT anchor{360,400};
+    constexpr int pad = 12, width = 208, height = 128;
+    const auto instance = GetModuleHandleW(nullptr);
+    struct DpiContext {
+        DPI_AWARENESS_CONTEXT previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_UNAWARE);
+        ~DpiContext() { if (previous) SetThreadDpiAwarenessContext(previous); }
+    } dpi;
+    Check(dpi.previous && frame.dpi == 96 && frame.icons.width == width && frame.icons.height == height,
+        "use a fixed 96 DPI synthetic popup");
+    struct Fixture {
+        HWND hwnd;
+        ~Fixture() { if (hwnd) DestroyWindow(hwnd); }
+    } source{CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"STATIC", L"", WS_POPUP,
+        anchor.x - width/2, anchor.y - pad - height, width, height, nullptr, nullptr, instance, nullptr)};
+    Check(source.hwnd && GetDpiForWindow(source.hwnd) == frame.dpi, "create a local popup at fixture DPI");
+    ShowWindow(source.hwnd, SW_SHOWNOACTIVATE);
+    Check(IsWindowVisible(source.hwnd) != FALSE, "synthetic source is visible on the private desktop");
+    ControlCenterWindow::SetMaterialOverride(std::nullopt);
+    cc::TrayPanel panel;
+    const auto find = [] { return FindWindowW(L"Lens.Dock.TrayPanel", nullptr); };
+    const auto open = [&] {
+        Check(!find(), "start without a leftover preview");
+        panel.OpenForTest(instance, anchor, cc::TrayPlacement::Above, frame.dpi, Material::None, source.hwnd);
+        const auto window = find();
+        Check(window && GetWindowThreadProcessId(window,nullptr) == GetCurrentThreadId() &&
+            IsWindowVisible(window) && panel.Opening(), "show the Lens cover before icons arrive");
+        const auto style = GetWindowLongPtrW(window,GWL_EXSTYLE);
+        Check((style & WS_EX_NOACTIVATE) && !(style & WS_EX_TRANSPARENT) && GetActiveWindow() != window,
+            "preview blocks click-through without taking activation");
+        RECT bounds{};
+        Check(GetWindowRect(window,&bounds) && !IsRectEmpty(&bounds), "preview covers a visible area");
+        const auto point = MAKELPARAM((bounds.left + bounds.right)/2, (bounds.top + bounds.bottom)/2);
+        Check(SendMessageW(window,WM_NCHITTEST,0,point) != HTTRANSPARENT,
+            "an undisplayed icon cannot receive a click through the preview");
+        return window;
+    };
+    const auto early = open();
+    panel.Close();
+    Check(!IsWindow(early) && !find() && !panel.Opening() && IsWindowVisible(source.hwnd),
+        "early close removes the preview and leaves the source alone");
+
+    const auto window = open();
+    const auto higher = [](HWND above, HWND below) {
+        for (unsigned i = 0; above && i < 64; ++i) {
+            above = GetWindow(above, GW_HWNDNEXT);
+            if (above == below) return true;
+        }
+        return false;
+    };
+    const auto promoteSource = [&] {
+        Check(SetWindowPos(source.hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+              SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) != FALSE, "simulate asynchronous shell activation");
+        if (!higher(source.hwnd, window)) {
+            Check(SetWindowPos(window, source.hwnd, 0, 0, 0, 0,
+                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) != FALSE,
+                  "place test panel under the mock tray");
+        }
+        Check(higher(source.hwnd, window), "fixture has exposed the native layer");
+    };
+    promoteSource();
+    Check(panel.Poll(Material::None) && panel.Opening() && higher(window, source.hwnd),
+          "keep the native flyout underneath the first Lens paint");
+    panel.SupplyForTest(frame);
+    Check(panel.Poll(Material::None) && !panel.Opening() && find() == window &&
+        IsWindowVisible(window), "present icons on the original preview HWND");
+    RECT expected{}, actual{};
+    Check(GetWindowRect(source.hwnd,&expected) && GetWindowRect(window,&actual),
+        "read private popup positions");
+    InflateRect(&expected,pad,pad);
+    Check(EqualRect(&expected,&actual) && actual.bottom == anchor.y &&
+        (actual.left + actual.right)/2 == anchor.x, "align icons with the source inside the Lens padding");
+    const auto style = GetWindowLongPtrW(window,GWL_EXSTYLE);
+    Check((style & WS_EX_TRANSPARENT) && (style & WS_EX_NOACTIVATE) && GetActiveWindow() != window &&
+        SendMessageW(window,WM_NCHITTEST,0,MAKELPARAM(actual.left+pad+24,actual.top+pad+24)) == HTTRANSPARENT,
+        "presented icons pass clicks through to the source without activating Lens");
+    promoteSource();
+    Check(panel.Poll(Material::None) && higher(window, source.hwnd),
+          "late Explorer activation cannot cover the first icon frame");
+    ShowWindow(source.hwnd,SW_HIDE);
+    Check(!panel.Poll(Material::None) && !IsWindow(window) && !find(),
+        "hiding the source removes the Lens panel on the next poll");
+}
+
 void Scenario(WidgetCanvas& canvas, unsigned dpi, std::uint32_t gray) {
     const auto slots = Slots(dpi);
     const auto w = static_cast<unsigned>(Px(208,dpi)), h = static_cast<unsigned>(Px(128,dpi));
@@ -195,6 +284,7 @@ void Scenario(WidgetCanvas& canvas, unsigned dpi, std::uint32_t gray) {
     Check(!Pixel(hover,pad+Px(144,dpi),pad+Px(104,dpi)), "no ghost tile in the incomplete row");
     Check(cc::PaintTrayFrame(canvas, frame, -1, cleared) && cleared.pixels == idle.pixels,
         "moving off a slot clears the highlight on a reused canvas");
+    if (dpi == 96 && gray == 0xffe6e6e6u) PreviewHandoff(frame);
     auto stale = slots;
     stale.back() = stale.front();
     Check(!cc::ExtractTrayFrame(source, dpi, stale, frame), "reject overlapping button locations");

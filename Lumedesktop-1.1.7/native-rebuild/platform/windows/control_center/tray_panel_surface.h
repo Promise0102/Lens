@@ -5,8 +5,8 @@
 
 namespace lume::platform::windows::control_center {
 
-// The Dock UI thread owns both this surface and its click-through layered HWND.
-// Explorer retains its own window, icon state and input handling.
+// The Dock UI thread owns both this surface and its layered HWND. The caller
+// enables click-through only once the real, aligned icons have been painted.
 class TrayPanelSurface final {
 public:
     static constexpr int PaddingDip = 12;
@@ -14,7 +14,9 @@ public:
     ~TrayPanelSurface() { Detach(); }
     void Detach();
     bool Draw(HWND popup, HWND source, ControlCenterWindow::Material dockLook,
-              const WidgetBitmap& foreground, unsigned dpi);
+              const WidgetBitmap& foreground, unsigned dpi, bool preparing = false);
+    // The visible material companion, if available. Explorer belongs below it.
+    HWND Backing() const noexcept;
     // Redraw on a transition between the opaque cover and a presented glass frame.
     bool Check(bool expired);
 
@@ -22,12 +24,19 @@ private:
     enum class Glass { Off, Starting, Ready, Failed };
     HWND popup_ = nullptr;
     HWND source_ = nullptr;
+    HWND stableBacking_ = nullptr;
+    std::uint32_t priorFrames_ = 0;
+    ULONGLONG revealAt_ = 0;
+    bool preparing_ = false;
+    RECT bounds_{};
     ControlCenterWindow::Material look_ = ControlCenterWindow::Material::None;
     std::uint32_t scope_ = glass_scope::None;
     Glass glass_ = Glass::Off;
     WidgetMaterialRuntime material_;
     LayeredSurface surface_;
     std::unique_ptr<WidgetCanvas> canvas_;
+    std::shared_ptr<const WidgetBitmap> cover_;
+    float coverRadius_ = 0;
 };
 
 } // namespace lume::platform::windows::control_center

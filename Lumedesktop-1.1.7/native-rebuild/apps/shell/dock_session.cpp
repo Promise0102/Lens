@@ -1132,6 +1132,8 @@ struct DockSession::Impl {
     }
     static void CALLBACK WindowEvent(HWINEVENTHOOK, DWORD event, HWND window, LONG object, LONG child, DWORD, DWORD) {
         if (!current || !current->helper || object != OBJID_WINDOW || child != CHILDID_SELF || !window) return;
+        if (event==EVENT_OBJECT_SHOW && current->trayPanel.Opening())
+            current->trayPanel.OnShellShow(window);
         const auto delay=session::lens_dock_event_delay(current->gameIdle,
             event==EVENT_SYSTEM_MINIMIZESTART||event==EVENT_SYSTEM_MINIMIZEEND);
         if(delay&&GetAncestor(window,GA_PARENT)==GetDesktopWindow())SetTimer(current->helper,SettleTimer,delay,nullptr);
@@ -1452,7 +1454,7 @@ struct DockSession::Impl {
         const bool timer = helper && SetTimer(helper, OverflowTimer, 32, nullptr);
         if (!timer) overflowGuard.Release();
         if (!trayPanel.Open(instance, anchor, placement, GetDpiForWindow(ActiveDock().Handle()),
-                            timer && UseLensTrayPanel())) ReleaseOverflow();
+                            timer && UseLensTrayPanel(), ControlCenterLook())) ReleaseOverflow();
     }
     void Activate(std::size_t index) {
         if (index >= items.size()) return;

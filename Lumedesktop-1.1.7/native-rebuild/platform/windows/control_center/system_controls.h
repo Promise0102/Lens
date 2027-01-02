@@ -1,6 +1,7 @@
 #pragma once
 #include <windows.h>
 #include <optional>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -50,7 +51,12 @@ bool SetMute(bool muted);
 bool SetOutput(const std::wstring& id);
 bool SetBrightness(const std::wstring& display, int percent);
 enum class TrayPlacement { Above, Below, Left, Right };
-// Opens the native notification overflow next to an anchor in screen pixels.
+// Both the first Lens paint and Explorer use the same monitor clamp.
+RECT TrayTarget(POINT anchor, TrayPlacement placement, SIZE size, int inset);
+bool ShellOverflow(HWND window) noexcept;
+using TrayCover = std::function<HWND(HWND)>;
+// Returns a visible window that the native panel should be placed behind.
+// The ordinary Windows path does not prepare or consult a Lens cover.
 bool OpenTrayOverflow(POINT anchor, TrayPlacement placement = TrayPlacement::Below,
-                      HWND* opened = nullptr, int inset = 0);
+                      HWND* opened = nullptr, int inset = 0, const TrayCover& cover = {});
 }  // namespace lume::platform::windows::control_center

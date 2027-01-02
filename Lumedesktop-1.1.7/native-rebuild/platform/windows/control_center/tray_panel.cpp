@@ -21,6 +21,11 @@ namespace lume::platform::windows::control_center {
 namespace {
 using Material = ControlCenterWindow::Material;
 constexpr unsigned MaxCells = 128;
+constexpr UINT AlignCoverMessage = WM_APP + 0x65e;
+WPARAM NextCookie() {
+    static std::atomic<WPARAM> next{1};
+    return next.fetch_add(1);
+}
 constexpr wchar_t ClassName[] = L"Lens.Dock.TrayPanel";
 int Inset(unsigned dpi) { return MulDiv(TrayPanelSurface::PaddingDip, static_cast<int>(dpi), 96); }
 extern "C" unsigned lens_tray_icons(const std::uint32_t*, std::uint32_t*, int, int, unsigned,
@@ -148,6 +153,9 @@ struct Request {
     std::atomic_bool opening{true}, presented{false}, cancel{false}, done{false};
     HWND source = nullptr;
     DWORD thread = 0;
+    HWND cover = nullptr;
+    WPARAM cookie = 0;
+    unsigned anchorDpi = 96;
     std::mutex mutex;
     std::shared_ptr<const TrayFrame> frame;
 
@@ -260,9 +268,22 @@ struct Request {
                 " rejected=" + std::to_string(rejected) + " elapsed-ms=" + std::to_string(GetTickCount64() - start));
         }
     }
-    void Run(POINT anchor, TrayPlacement placement, unsigned dpi, bool custom) noexcept {
+    void Run(POINT anchor, TrayPlacement placement, bool custom) noexcept {
         try {
-            if (!cancel && OpenTrayOverflow(anchor, placement, &source, custom ? Inset(dpi) : 0)) {
+            TrayCover prepare;
+            if (cover) {
+                prepare = [this](HWND overflow) -> HWND {
+                    DWORD pid = 0;
+                    if (cancel || !GetWindowThreadProcessId(cover, &pid) || pid != GetCurrentProcessId())
+                        return nullptr;
+                    DWORD_PTR result = 0;
+                    if (SendMessageTimeoutW(cover, AlignCoverMessage, cookie, reinterpret_cast<LPARAM>(overflow),
+                        SMTO_ABORTIFHUNG | SMTO_BLOCK | SMTO_ERRORONEXIT, 100, &result) && result)
+                        return reinterpret_cast<HWND>(result);
+                    return !cancel && IsWindowVisible(cover) ? cover : nullptr;
+                };
+            }
+            if (!cancel && OpenTrayOverflow(anchor, placement, &source, custom ? Inset(anchorDpi) : 0, prepare)) {
                 thread = GetWindowThreadProcessId(source, nullptr);
                 opening = false;
                 if (custom && !cancel && thread) Stream();
@@ -288,14 +309,144 @@ struct TrayPanel::Impl {
     ULONGLONG started = 0;
     bool dirty = false;
 
+    // Only geometry survives a close. Never show stale icons or retain an
+    // image across openings, screen locks or account changes.
+    SIZE previousSizeDip{208, 128};
+    POINT anchor{};
+    TrayPlacement placement{};
+    unsigned openingDpi = 96;
+    HWND preparingSource = nullptr;
+    ULONGLONG previewAt = 0, presentedAt = 0;
+    bool preparing = false, painting = false, synthetic = false;
+
+    bool SourceRect(HWND source, RECT& box) const {
+        if (synthetic) {
+            return source == request->source && IsWindowVisible(source) && GetWindowRect(source, &box);
+        }
+        return Visible(source, request->thread, box);
+    }
+
+    HWND Front() const noexcept {
+        if (const auto backing = surface.Backing()) return backing;
+        return window;
+    }
+
+    void KeepBehindCover(HWND source) const {
+        // Activation is asynchronous across Explorer's input queue. If a late
+        // activation put the tray back above us, lower only that flyout, never
+        // raise Lens over another application, context menu or tooltip.
+        if (!window || !source || (!synthetic && !ShellOverflow(source))) return;
+        HWND above = window;
+        for (int i = 0; i != 16; ++i) {
+            above = GetWindow(above, GW_HWNDPREV);
+            if (!above) break;
+            if (above != source) continue;
+            SetWindowPos(source, Front(), 0, 0, 0, 0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS);
+            break;
+        }
+    }
+
+    bool Position(RECT box, unsigned dpi, bool& moved) {
+        const int pad = Inset(dpi);
+        InflateRect(&box, pad, pad);
+        RECT current{};
+        moved = !GetWindowRect(window, &current) || !EqualRect(&current, &box);
+        return !moved || SetWindowPos(window, HWND_TOPMOST, box.left, box.top,
+            box.right - box.left, box.bottom - box.top, SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+    }
+
+    bool Prepare(RECT box, unsigned dpi, HWND source) {
+        if (!window || !preparing || painting || IsRectEmpty(&box) || dpi < 48 || dpi > 768) return false;
+        const int w = box.right - box.left + 2 * Inset(dpi);
+        const int h = box.bottom - box.top + 2 * Inset(dpi);
+        if (w < 16 || h < 16 || w > 2240 || h > 2240) return false;
+        painting = true;
+        struct Finish { bool& flag; ~Finish() { flag = false; } } finish{painting};
+        bool moved = false;
+        if (!Position(box, dpi, moved)) return false;
+        const auto now = GetTickCount64();
+        const bool size = foreground.width != static_cast<unsigned>(w) ||
+                          foreground.height != static_cast<unsigned>(h) || openingDpi != dpi;
+        if (size) {
+            const float unit = 96.f / dpi, width = w * unit, height = h * unit;
+            if (!canvas->Begin(width, height, dpi)) return false;
+            // A small lens glint while waiting for fresh glyphs. These are
+            // deliberately not a clickable grid of placeholder applications.
+            for (int i = -1; i <= 1; ++i) {
+                const float r = i == 0 ? 2.8f : 2.1f;
+                canvas->Ellipse({width * .5f + i * 10.f - r, height * .5f - r, 2 * r, 2 * r},
+                                0xf3f7ff, i == 0 ? .90f : .5f);
+            }
+            if (!canvas->Finish(foreground)) return false;
+            openingDpi = dpi;
+        }
+        if (surface.Check(now - started >= 1200) || source != preparingSource || size || moved || dirty) {
+            dirty = false;
+            if (!surface.Draw(window, source, dockLook, foreground, dpi, true)) return false;
+            preparingSource = source;
+        }
+        if (!IsWindowVisible(window)) ShowWindow(window, SW_SHOWNOACTIVATE);
+        return IsWindowVisible(window) != FALSE;
+    }
+
+    bool BeginCover(POINT point, TrayPlacement side, unsigned dpi, Material look) {
+        anchor = point;
+        placement = side;
+        preparing = true;
+        dockLook = look;
+        overrideLook = ControlCenterWindow::MaterialOverride();
+        started = previewAt = GetTickCount64();
+        const SIZE size{MulDiv(previousSizeDip.cx, static_cast<int>(dpi), 96),
+                        MulDiv(previousSizeDip.cy, static_cast<int>(dpi), 96)};
+        return Create() && Prepare(TrayTarget(point, side, size, Inset(dpi)), dpi, nullptr);
+    }
+
+    // Handle both the early Explorer SHOW event and the post-Invoke handoff.
+    // Never move an unknown window, or change an Explorer window's styles.
+    HWND CoverSource(HWND source, bool early) {
+        if (!request || !request->opening || !request->cover || !preparing || !window || synthetic ||
+            !ShellOverflow(source) || !IsWindowVisible(source)) return nullptr;
+        RECT box{};
+        if (!GetWindowRect(source, &box) || IsRectEmpty(&box)) return nullptr;
+        const SIZE size{box.right-box.left, box.bottom-box.top};
+        const auto target = TrayTarget(anchor, placement, size, Inset(request->anchorDpi));
+        if (IsRectEmpty(&target)) return nullptr;
+        if (early) {
+            // Do not wait on Explorer from its accessibility callback.
+            SetWindowPos(source, Front(), target.left, target.top, 0, 0,
+                SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS);
+            return window;
+        }
+        if (!Prepare(target, request->anchorDpi, source)) return nullptr;
+        return Front();
+    }
+
+    bool PassInput() {
+        if (!preparing) return true;
+        const auto style = GetWindowLongPtrW(window, GWL_EXSTYLE);
+        SetLastError(ERROR_SUCCESS);
+        if (!SetWindowLongPtrW(window, GWL_EXSTYLE, style | WS_EX_TRANSPARENT) &&
+            GetLastError() != ERROR_SUCCESS) return false;
+        preparing = false;
+        return true;
+    }
+
     static LRESULT CALLBACK Proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         auto* self = reinterpret_cast<Impl*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
         if (message == WM_NCCREATE) {
             self = static_cast<Impl*>(reinterpret_cast<CREATESTRUCTW*>(lp)->lpCreateParams);
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
         }
-        if (message == WM_NCHITTEST) return HTTRANSPARENT;
-        if (message == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
+        if (message == WM_NCHITTEST) return self && self->preparing ? HTCLIENT : HTTRANSPARENT;
+        if (message == WM_MOUSEACTIVATE) return self && self->preparing ? MA_NOACTIVATEANDEAT : MA_NOACTIVATE;
+        if (message == AlignCoverMessage) {
+            if (self && self->request && wp && self->request->cookie == wp) {
+                try { return reinterpret_cast<LRESULT>(self->CoverSource(reinterpret_cast<HWND>(lp), false)); }
+                catch (...) { return 0; }
+            }
+            return 0;
+        }
         if (self) {
             if (message == LumeAcrylicChangedMessage || message == widget_corner::Message()) {
                 self->dirty = true;
@@ -319,10 +470,10 @@ struct TrayPanel::Impl {
         wc.lpfnWndProc = Proc;
         wc.lpszClassName = ClassName;
         if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return false;
-        // Never take focus, mouse capture or a keyboard hook. Explorer's
-        // accessible icons, menus, tooltips and reordering remain interactive.
-        constexpr DWORD flags = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST |
-                                WS_EX_LAYERED | WS_EX_TRANSPARENT;
+        // Never activate. Block blind clicks during the preview only. Once
+        // the icons match their targets, input goes directly to Explorer.
+        const DWORD flags = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST |
+                            WS_EX_LAYERED | (preparing ? 0u : WS_EX_TRANSPARENT);
         window = CreateWindowExW(flags, ClassName, L"", WS_POPUP, 0, 0, 0, 0,
                                  nullptr, nullptr, instance, this);
         if (!window) return false;
@@ -339,56 +490,68 @@ struct TrayPanel::Impl {
         foreground = {};
         canvas.reset();
         hover = -1;
+        preparing = false;
+        preparingSource = nullptr;
+        previewAt = presentedAt = 0;
         started = 0;
         dirty = false;
     }
 
     bool Update(Material look) {
         if (!request || request->done) return false;
-        if (request->opening) return true;
+        if (painting) return true;
+        const auto now = GetTickCount64();
+        // A stalled Explorer or a cancelled operation must not leave a
+        // non-click-through preview on the user's desktop.
+        if (preparing && now - previewAt > 3600) return false;
+        if (request->opening) {
+            if (preparing && window && (surface.Check(now - started >= 1200) || dirty)) {
+                dirty = false;
+                if (!surface.Draw(window, preparingSource, dockLook, foreground, openingDpi, true))
+                    return false;
+            }
+            return true;
+        }
         RECT box{};
         const auto source = request->source;
-        // The worker owns the startup deadline. A single poll during a
-        // XAML show/hide transition cannot cancel the first-click request.
-        if (!Visible(source, request->thread, box)) return !request->presented;
+        if (!SourceRect(source, box)) return !synthetic && !request->presented;
+        if (preparing || (presentedAt && now - presentedAt < 300)) KeepBehindCover(source);
+        const auto dpi = GetDpiForWindow(source);
+        if (!dpi) return false;
         std::shared_ptr<const TrayFrame> snapshot;
         {
             std::lock_guard lock(request->mutex);
             snapshot = request->frame;
         }
-        if (!snapshot) return true;
         const int w = box.right - box.left, h = box.bottom - box.top;
-        if (w != static_cast<int>(snapshot->icons.width) || h != static_cast<int>(snapshot->icons.height) ||
-            GetDpiForWindow(source) != snapshot->dpi) {
+        if (!snapshot || w != static_cast<int>(snapshot->icons.width) ||
+            h != static_cast<int>(snapshot->icons.height) || dpi != snapshot->dpi) {
+            // During the system transition keep the cover, but never let a
+            // stale icon be used against a changed grid after presentation.
+            if (preparing) return Prepare(box, dpi, source);
             if (window) ClearVisual();
             return true;
         }
-        const int pad = Inset(snapshot->dpi);
-        const int x = box.left - pad, y = box.top - pad;
-        RECT current{};
-        const bool initial = !window;
-        if (initial && !Create()) return false;
-        const bool moved = initial || !GetWindowRect(window, &current) ||
-            current.left != x || current.top != y || current.right != x+w+2*pad || current.bottom != y+h+2*pad;
-        if (moved && !SetWindowPos(window, HWND_TOPMOST, x, y, w+2*pad, h+2*pad,
-                                   SWP_NOACTIVATE | SWP_NOOWNERZORDER)) return false;
+        const bool first = !request->presented || !window;
+        if (!window && !Create()) return false;
+        bool moved = false;
+        if (!Position(box, dpi, moved)) return false;
         POINT point{};
         int hot = -1;
-        if (GetCursorPos(&point)) {
+        if (!synthetic && GetCursorPos(&point)) {
             point.x -= box.left;
             point.y -= box.top;
             for (std::size_t i = 0; i < snapshot->cells.size(); ++i)
                 if (PtInRect(&snapshot->cells[i], point)) { hot = static_cast<int>(i); break; }
         }
         const auto selection = ControlCenterWindow::MaterialOverride();
-        const auto now = GetTickCount64();
-        if (initial || dockLook != look || overrideLook != selection) {
+        if (dockLook != look || overrideLook != selection || !started) {
             dockLook = look;
             overrideLook = selection;
             started = now;
             dirty = true;
         }
-        if (shown != snapshot || hover != hot) {
+        if (first || shown != snapshot || hover != hot) {
             if (!PaintTrayFrame(*canvas, *snapshot, hot, foreground)) return false;
             hover = hot;
             shown = snapshot;
@@ -396,23 +559,26 @@ struct TrayPanel::Impl {
         }
         if (surface.Check(now - started >= 1200) || moved || dirty) {
             dirty = false;
-            if (!surface.Draw(window, source, dockLook, foreground, snapshot->dpi)) return false;
+            if (!surface.Draw(window, source, dockLook, foreground, dpi)) return false;
         }
-        if (initial) {
+        if (first) {
             RECT latest{};
-            if (!Visible(source, request->thread, latest) || !EqualRect(&latest, &box) ||
-                GetDpiForWindow(source) != snapshot->dpi) {
-                // A hidden, half-created HWND must not count as presented.
-                // Recreate it at the settled coordinates on the next tick.
+            if (!SourceRect(source, latest) || !EqualRect(&latest, &box) || GetDpiForWindow(source) != dpi) {
+                // Explorer moved between composition and the flip. Keep the
+                // same window and realign without showing native chrome.
+                shown.reset();
+                if (preparing) {
+                    foreground = {};
+                    return true;
+                }
                 ClearVisual();
                 return true;
             }
-            ShowWindow(window, SW_SHOWNOACTIVATE);
-            if (!IsWindowVisible(window)) {
-                ClearVisual();
-                return true;
-            }
+            if (!IsWindowVisible(window)) ShowWindow(window, SW_SHOWNOACTIVATE);
+            if (!IsWindowVisible(window) || !PassInput()) return false;
+            presentedAt = GetTickCount64();
             request->presented = true;
+            previousSizeDip = {MulDiv(w, 96, static_cast<int>(dpi)), MulDiv(h, 96, static_cast<int>(dpi))};
             diag::Log("dock-tray", "Lens panel ready");
         }
         return true;
@@ -422,21 +588,62 @@ struct TrayPanel::Impl {
 TrayPanel::TrayPanel() : impl_(std::make_unique<Impl>()) {}
 TrayPanel::~TrayPanel() { Close(); }
 
-bool TrayPanel::Open(HINSTANCE instance, POINT anchor, TrayPlacement placement, unsigned dpi, bool custom) {
+bool TrayPanel::Open(HINSTANCE instance, POINT anchor, TrayPlacement placement, unsigned dpi, bool custom,
+                     Material dockLook) {
     if (Opening()) return false;
     Close();
     impl_->instance = instance;
     try {
         auto job = std::make_shared<Request>();
         impl_->request = job;
-        // The worker never holds a Dock pointer, posts to a recycled HWND or
-        // blocks the UI thread while the shell creates or closes the flyout.
-        std::thread([job, anchor, placement, dpi, custom] { job->Run(anchor, placement, dpi, custom); }).detach();
+        job->anchorDpi = dpi;
+        if (custom) {
+            if (impl_->BeginCover(anchor, placement, dpi, dockLook)) {
+                job->cover = impl_->window;
+                job->cookie = NextCookie();
+                diag::Log("dock-tray", "Lens cover ready");
+            } else {
+                impl_->ClearVisual();
+            }
+        }
+        // The worker owns only a request, never the Dock session or UI state.
+        std::thread([job, anchor, placement, custom] { job->Run(anchor, placement, custom); }).detach();
         return true;
     } catch (...) {
         Close();
         return false;
     }
+}
+
+void TrayPanel::OnShellShow(HWND hwnd) noexcept {
+    try { impl_->CoverSource(hwnd, true); } catch (...) {}
+}
+
+bool TrayPanel::OpenForTest(HINSTANCE instance, POINT anchor, TrayPlacement placement, unsigned dpi,
+                            Material dockLook, HWND source) {
+    BOOL input = TRUE;
+    DWORD size = 0;
+    const auto thread = GetCurrentThreadId();
+    if (!source || GetWindowThreadProcessId(source, nullptr) != thread ||
+        !GetUserObjectInformationW(GetThreadDesktop(thread), UOI_IO, &input, sizeof(input), &size) ||
+        input || !IsWindowVisible(source)) return false;
+    Close();
+    impl_->instance = instance;
+    impl_->synthetic = true;
+    auto job = std::make_shared<Request>();
+    job->source = source;
+    job->thread = thread;
+    job->anchorDpi = dpi;
+    job->opening = false;
+    impl_->request = job;
+    if (impl_->BeginCover(anchor, placement, dpi, dockLook)) return true;
+    Close();
+    return false;
+}
+
+void TrayPanel::SupplyForTest(const TrayFrame& frame) {
+    if (impl_->synthetic && impl_->request)
+        impl_->request->frame = std::make_shared<TrayFrame>(frame);
 }
 
 bool TrayPanel::Opening() const noexcept {
@@ -460,5 +667,6 @@ bool TrayPanel::Poll(Material dockLook) {
 void TrayPanel::Close() noexcept {
     if (auto job = std::move(impl_->request)) job->cancel = true;
     impl_->ClearVisual();
+    impl_->synthetic = false;
 }
 } // namespace lume::platform::windows::control_center
