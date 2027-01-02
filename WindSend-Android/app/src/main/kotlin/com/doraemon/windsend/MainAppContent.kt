@@ -7,6 +7,14 @@ import android.content.Intent
 import android.os.Build
 import com.doraemon.windsend.ui.rust.rustMotion
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.ui.platform.LocalConfiguration
+import com.doraemon.windsend.ui.home.LensBlue
+import com.doraemon.windsend.ui.home.LensColors
+import com.doraemon.windsend.ui.home.LensCommand
+import com.doraemon.windsend.ui.home.LensNavigation
+import com.doraemon.windsend.ui.home.lensField
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.background
 import androidx.compose.material3.MaterialTheme
@@ -39,6 +47,7 @@ import com.doraemon.windsend.platform.FilePickerLaunchCoordinator
 import com.doraemon.windsend.platform.PickerDiagnosticEvent
 import com.doraemon.windsend.platform.classifyErrorKind
 import com.doraemon.windsend.runtime.AppGraph
+import com.doraemon.windsend.runtime.AppUiSettings
 import com.doraemon.windsend.shortcut.LauncherShortcuts
 import com.doraemon.windsend.ui.backup.BackupScreen
 import com.doraemon.windsend.ui.device.CertificateDetailScreen
@@ -167,6 +176,8 @@ internal fun MainAppContent(
             saveableStateHolder.SaveableStateProvider(current.stateKey()) {
                 when (current) {
                     AppRoute.Home -> HomeScreen(
+                        graph = graph,
+                        onOpenRecent = { opId -> onRouteChange(current.openHistory(opId)) },
                         isDarkTheme = effectiveDark,
                         isCurrentRoute = isCurrentScreen,
                         feedback = activeFeedback.takeIf { route == AppRoute.Home },
@@ -235,65 +246,69 @@ internal fun MainAppContent(
                         }
                     }
 
-                    AppRoute.Settings -> SettingsScreen(
-                        shortcuts = shortcuts,
-                        settings = settings,
-                        devices = devices,
-                        startupMetrics = startupMetrics,
-                        recordedEventCount = graph.diagnostics.recordedCount(),
-                        onBack = { onRouteChange(current.parent()) },
-                        onOpenBackup = { onRouteChange(AppRoute.Backup(AppRoute.Settings)) },
-                        onLocalDeviceNameChanged = settingsStore::updateLocalDeviceName,
-                        onVpnRoutingChanged = settingsStore::updateVpnRouting,
-                        onFileSaveTreeChanged = settingsStore::updateFileSaveTreeUri,
-                        onImageSaveTreeChanged = settingsStore::updateImageSaveTreeUri,
-                        onFilePickerPreferenceChanged = settingsStore::updateFilePickerPreference,
-                        onPullSyncTargetChanged = settingsStore::updatePullSyncTarget,
-                        onEnableTransferNotifications = {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                                !settingsStore.settings.value.notificationPermissionPrompted
-                            ) {
-                                settingsStore.markNotificationPermissionPrompted()
-                                onRequestNotificationPermission()
-                            } else {
-                                onOpenNotificationSettings()
-                            }
-                        },
-                        onLanguageChanged = settingsStore::updateAppLanguage,
-                        onFollowSystemThemeChanged = { followSystem ->
-                            val next = when {
-                                followSystem -> ThemePreference.FOLLOW_SYSTEM
-                                effectiveDark -> ThemePreference.DARK
-                                else -> ThemePreference.LIGHT
-                            }
-                            settingsStore.updateThemePreference(next)
-                        },
-                        onDynamicColorChanged = settingsStore::updateUseDynamicColor,
-                        onHistoryMaxDaysChanged = settingsStore::updateHistoryMaxDays,
-                        onHistoryMaxCountChanged = settingsStore::updateHistoryMaxCount,
-                        onOpenHistory = { onRouteChange(current.openHistory()) },
-                        onDiagnosticLevelChanged = settingsStore::updateDiagnosticMinLevel,
-                        onOpenDiagnostics = { onRouteChange(current.openDiagnostics()) },
-                        onPostFeedback = results::postFeedback,
-                        nextDiagnosticOpId = graph.diagnostics::nextOperationId,
-                        onRecordPickerFailure = { purpose, opId, err ->
-                            recordPickerDiagnostic(
-                                graph = graph,
-                                event = PickerDiagnosticEvent(
-                                    level = DiagnosticLevel.ERROR,
-                                    event = "ui.folder_picker.launch_failed",
-                                    opId = opId,
-                                    errorKind = FilePickerLaunchCoordinator.classifyLaunchError(err),
-                                    fields = mapOf(
-                                        "purpose" to purpose,
-                                        "action" to Intent.ACTION_OPEN_DOCUMENT_TREE,
-                                        "errorType" to err::class.java.simpleName,
-                                        "errorMessage" to (err.message ?: "no message"),
+                    AppRoute.Settings -> LensPrimarySection(
+                        current, effectiveDark, settings, isCurrentScreen, onRouteChange,
+                    ) {
+                        SettingsScreen(
+                            shortcuts = shortcuts,
+                            settings = settings,
+                            devices = devices,
+                            startupMetrics = startupMetrics,
+                            recordedEventCount = graph.diagnostics.recordedCount(),
+                            onBack = { onRouteChange(current.parent()) },
+                            onOpenBackup = { onRouteChange(AppRoute.Backup(AppRoute.Settings)) },
+                            onLocalDeviceNameChanged = settingsStore::updateLocalDeviceName,
+                            onVpnRoutingChanged = settingsStore::updateVpnRouting,
+                            onFileSaveTreeChanged = settingsStore::updateFileSaveTreeUri,
+                            onImageSaveTreeChanged = settingsStore::updateImageSaveTreeUri,
+                            onFilePickerPreferenceChanged = settingsStore::updateFilePickerPreference,
+                            onPullSyncTargetChanged = settingsStore::updatePullSyncTarget,
+                            onEnableTransferNotifications = {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                    !settingsStore.settings.value.notificationPermissionPrompted
+                                ) {
+                                    settingsStore.markNotificationPermissionPrompted()
+                                    onRequestNotificationPermission()
+                                } else {
+                                    onOpenNotificationSettings()
+                                }
+                            },
+                            onLanguageChanged = settingsStore::updateAppLanguage,
+                            onFollowSystemThemeChanged = { followSystem ->
+                                val next = when {
+                                    followSystem -> ThemePreference.FOLLOW_SYSTEM
+                                    effectiveDark -> ThemePreference.DARK
+                                    else -> ThemePreference.LIGHT
+                                }
+                                settingsStore.updateThemePreference(next)
+                            },
+                            onDynamicColorChanged = settingsStore::updateUseDynamicColor,
+                            onHistoryMaxDaysChanged = settingsStore::updateHistoryMaxDays,
+                            onHistoryMaxCountChanged = settingsStore::updateHistoryMaxCount,
+                            onOpenHistory = { onRouteChange(current.openHistory()) },
+                            onDiagnosticLevelChanged = settingsStore::updateDiagnosticMinLevel,
+                            onOpenDiagnostics = { onRouteChange(current.openDiagnostics()) },
+                            onPostFeedback = results::postFeedback,
+                            nextDiagnosticOpId = graph.diagnostics::nextOperationId,
+                            onRecordPickerFailure = { purpose, opId, err ->
+                                recordPickerDiagnostic(
+                                    graph = graph,
+                                    event = PickerDiagnosticEvent(
+                                        level = DiagnosticLevel.ERROR,
+                                        event = "ui.folder_picker.launch_failed",
+                                        opId = opId,
+                                        errorKind = FilePickerLaunchCoordinator.classifyLaunchError(err),
+                                        fields = mapOf(
+                                            "purpose" to purpose,
+                                            "action" to Intent.ACTION_OPEN_DOCUMENT_TREE,
+                                            "errorType" to err::class.java.simpleName,
+                                            "errorMessage" to (err.message ?: "no message"),
+                                        ),
                                     ),
-                                ),
-                            )
-                        },
-                    )
+                                )
+                            },
+                        )
+                    }
 
                     is AppRoute.Diagnostics -> DiagnosticsScreen(
                         recorder = graph.diagnostics,
@@ -319,44 +334,48 @@ internal fun MainAppContent(
                         },
                     )
 
-                    is AppRoute.TransferHistory -> HistoryScreen(
-                        repository = graph.transferHistory,
-                        diagnostics = graph.diagnostics,
-                        isCurrentRoute = route == current,
-                        incomingOpId = current.incomingOpId,
-                        onIncomingRequestConsumed = { onRouteChange(current.copy(incomingOpId = null)) },
-                        settings = settings,
-                        devices = devices,
-                        onRecordActionFailure = { deviceId, opId, err ->
-                            recordUiFailure(graph, "ui.history_resend.failed", deviceId, opId, err)
-                        },
-                        onRecordLoadFailure = { opId, err ->
-                            recordUiFailure(graph, "ui.history_query.failed", deviceId = null, opId = opId, err = err)
-                        },
-                        onIncomingCopied = results::onHistoryCopied,
-                        onCopyDownload = { opId, item ->
-                            graph.copyRecovery.withCopyClaim(opId) { at -> graph.localCopy.publishSavedItem(item, at) }
-                        },
-                        onCopyText = { text, opId ->
-                            graph.clipboardBridge.writeText("WindSend", text, opId)
-                        },
-                        onCopyImage = { uri, fileName, mimeType ->
-                            graph.clipboardBridge.writeImageFromUri(uri, fileName, mimeType) != null
-                        },
-                        onSendTextToDevice = { deviceId, text ->
-                            graph.deviceOperations.sendTextToDevice(deviceId, text)
-                        },
-                        onUploadFilesToDevice = { deviceId, uris, uriAccess ->
-                            graph.startFileUpload(
-                                deviceId = deviceId,
-                                uris = uris,
-                                uriAccess = uriAccess,
-                            )
-                        },
-                        onPostFeedback = results::postFeedback,
-                        onOpenDiagnostics = { onRouteChange(current.openDiagnostics(it)) },
-                        onBack = { onRouteChange(current.parent()) },
-                    )
+                    is AppRoute.TransferHistory -> LensPrimarySection(
+                        current, effectiveDark, settings, isCurrentScreen, onRouteChange,
+                    ) {
+                        HistoryScreen(
+                            repository = graph.transferHistory,
+                            diagnostics = graph.diagnostics,
+                            isCurrentRoute = route == current,
+                            incomingOpId = current.incomingOpId,
+                            onIncomingRequestConsumed = { onRouteChange(current.copy(incomingOpId = null)) },
+                            settings = settings,
+                            devices = devices,
+                            onRecordActionFailure = { deviceId, opId, err ->
+                                recordUiFailure(graph, "ui.history_resend.failed", deviceId, opId, err)
+                            },
+                            onRecordLoadFailure = { opId, err ->
+                                recordUiFailure(graph, "ui.history_query.failed", deviceId = null, opId = opId, err = err)
+                            },
+                            onIncomingCopied = results::onHistoryCopied,
+                            onCopyDownload = { opId, item ->
+                                graph.copyRecovery.withCopyClaim(opId) { at -> graph.localCopy.publishSavedItem(item, at) }
+                            },
+                            onCopyText = { text, opId ->
+                                graph.clipboardBridge.writeText("WindSend", text, opId)
+                            },
+                            onCopyImage = { uri, fileName, mimeType ->
+                                graph.clipboardBridge.writeImageFromUri(uri, fileName, mimeType) != null
+                            },
+                            onSendTextToDevice = { deviceId, text ->
+                                graph.deviceOperations.sendTextToDevice(deviceId, text)
+                            },
+                            onUploadFilesToDevice = { deviceId, uris, uriAccess ->
+                                graph.startFileUpload(
+                                    deviceId = deviceId,
+                                    uris = uris,
+                                    uriAccess = uriAccess,
+                                )
+                            },
+                            onPostFeedback = results::postFeedback,
+                            onOpenDiagnostics = { onRouteChange(current.openDiagnostics(it)) },
+                            onBack = { onRouteChange(current.parent()) },
+                        )
+                    }
 
                     is AppRoute.DeviceSettings -> DeviceSettingsScreen(
                         shortcuts = shortcuts,
@@ -448,6 +467,41 @@ internal fun MainAppContent(
                     .imePadding()
                     .padding(bottom = feedbackBottomClearance.dp),
             )
+        }
+    }
+}
+
+/** Keep the three main destinations reachable without disturbing a nested
+ * history visit from a sync, recovery or diagnostic workflow. */
+@Composable
+private fun LensPrimarySection(
+    current: AppRoute,
+    dark: Boolean,
+    settings: AppUiSettings,
+    active: Boolean,
+    navigate: (AppRoute) -> Unit,
+    content: @Composable () -> Unit,
+) {
+    if (current is AppRoute.TransferHistory && current.returnRoute != AppRoute.Home &&
+        current.returnRoute != AppRoute.Settings) {
+        content()
+        return
+    }
+    val configuration = LocalConfiguration.current
+    val tint = if (settings.useDynamicColor || settings.colorSeed != com.doraemon.windsend.ui.theme.AppColorSeed.BASELINE)
+        MaterialTheme.colorScheme.primary else LensBlue
+    val c = remember(dark, tint) { LensColors(dark, tint) }
+    val selected = if (current == AppRoute.Settings) LensCommand.Settings else LensCommand.History
+    Column(Modifier.fillMaxSize().lensField(c).navigationBarsPadding()) {
+        Box(Modifier.weight(1f).fillMaxSize()) { content() }
+        LensNavigation(c, selected, configuration.screenHeightDp < 680,
+            if (configuration.screenWidthDp < 355) 15.dp else 20.dp) {
+            if (active && it != selected) when (it) {
+                LensCommand.Settings -> navigate(AppRoute.Settings)
+                LensCommand.Devices -> navigate(AppRoute.Home)
+                LensCommand.History -> navigate(AppRoute.Home.openHistory())
+                else -> Unit
+            }
         }
     }
 }

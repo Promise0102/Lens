@@ -37,7 +37,7 @@ internal class LumaLinkService : Service() {
         val name = owner?.uiState?.value?.deviceName.orEmpty().take(48)
         return NotificationCompat.Builder(this, LIVE)
             .setSmallIcon(R.drawable.ic_sync_alt)
-            .setContentTitle("棱光互联 · $name")
+            .setContentTitle("Lens · $name")
             .setContentText(status).setContentIntent(open())
             .setOngoing(true).setOnlyAlertOnce(true).setSilent(true)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
@@ -58,7 +58,7 @@ internal class LumaLinkService : Service() {
         scope.launch {
             if (owner?.background?.value != true || !permitted()) return@launch
             val redacted = NotificationCompat.Builder(this@LumaLinkService, ALERTS)
-                .setSmallIcon(R.drawable.ic_sync_alt).setContentTitle("棱光互联").setContentText("收到一条电脑提醒").build()
+                .setSmallIcon(R.drawable.ic_sync_alt).setContentTitle("Lens").setContentText("收到一条电脑提醒").build()
             val card = NotificationCompat.Builder(this@LumaLinkService, ALERTS)
                 .setSmallIcon(R.drawable.ic_sync_alt).setContentTitle(title.take(128))
                 .setContentText(text.take(220)).setStyle(NotificationCompat.BigTextStyle().bigText(text.take(2400)))

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="lens_sync_pause_title">Pause clipboard sync?</string>
+    <string name="lens_sync_pause_message">This also stops background file transfers and alerts from this computer. You can restart the connection on the sync page.</string>
+    <string name="lens_sync_pause">Pause sync</string>
+    <string name="lens_sync_stop_title">Stop the background connection?</string>
+    <string name="lens_sync_stop_message">Clipboard sync will stop while you are away from the sync page. You will no longer receive files or alerts in the background.</string>
+    <string name="lens_sync_stop">Stop connection</string>
+    <string name="lens_sync_other_title">Another computer is connected</string>
+    <string name="lens_sync_other_message">Only one computer can sync in the background. Open the current connection and stop it before switching computers.</string>
+    <string name="lens_sync_manage">Manage connection</string>
+</resources>

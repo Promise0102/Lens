@@ -1,4 +1,4 @@
-# Android 8.0+ release build. No install, ADB, or emulator commands.
+# Lens Android 8.0+ release build. No install, ADB, or emulator commands.
 param(
     [string]$SdkRoot='',
     [string]$GradlePath='',
@@ -31,7 +31,7 @@ $bin=Split-Path (Get-Command javac.exe -ErrorAction Stop).Source
 $java=Join-Path $bin 'java.exe'
 $identity=Join-Path $env:LOCALAPPDATA 'LumaDeskSigning\WindSend-Android'
 $stage=Join-Path $base 'app\build\outputs\apk\release\app-release-unsigned.apk'
-if(!$OutputPath){$OutputPath=Join-Path $base 'dist\LumaLink-1.8.2-Android.apk'}
+if(!$OutputPath){$OutputPath=Join-Path $base 'dist\Lens-1.8.3-Android.apk'}
 $OutputPath=[IO.Path]::GetFullPath($OutputPath)
 if([IO.Path]::GetExtension($OutputPath) -ne '.apk' -or $OutputPath -eq $stage){throw 'Choose a separate APK output.'}
 $old=@{}
@@ -79,7 +79,7 @@ try {
             $bytes=[Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes($secret),$null,$context)
             [Environment]::SetEnvironmentVariable($slot,[Convert]::ToBase64String($bytes),'Process')
         }
-        $signed=Join-Path $base 'app\build\outputs\apk\release\lumalink-signed.apk'
+        $signed=Join-Path $base 'app\build\outputs\apk\release\lens-signed.apk'
         & $java -jar "$bt\lib\apksigner.jar" sign --ks $store --ks-key-alias $alias --ks-pass "env:$slot" --key-pass "env:$slot" --v4-signing-enabled false --out $signed $stage
         Assert-AndroidStep 'apksigner sign'
     }finally{
@@ -91,7 +91,7 @@ try {
     & "$bt\zipalign.exe" -c 4 $signed
     Assert-AndroidStep 'zipalign'
     # Classic aapt.exe accepts a relative ASCII path even under a Unicode project root.
-    $info=& "$bt\aapt.exe" dump badging 'app\build\outputs\apk\release\lumalink-signed.apk'
+    $info=& "$bt\aapt.exe" dump badging 'app\build\outputs\apk\release\lens-signed.apk'
     Assert-AndroidStep 'manifest verification'
     if(!($info -match "^package: name='cn\.lumadesk\.windsend'")){throw 'Unexpected application ID.'}
     $info|Select-String '^(package:|sdkVersion:|targetSdkVersion:|application-label:|uses-permission:)'

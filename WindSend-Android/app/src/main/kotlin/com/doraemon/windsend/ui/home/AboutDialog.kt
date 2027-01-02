@@ -8,13 +8,13 @@ import com.doraemon.windsend.ui.rust.RustUi
 import com.doraemon.windsend.BuildConfig
 import com.doraemon.windsend.R
 
-private const val WINDSEND_GITHUB_URL: String = "https://github.com/doraemonkeys/WindSend"
-private const val WINDSEND_RELEASES_URL: String = "https://github.com/doraemonkeys/WindSend/releases"
+private const val LENS_GITHUB_URL: String = "https://github.com/Promise0102/Lens"
+private const val LENS_RELEASES_URL: String = "https://github.com/Promise0102/Lens/releases"
 private const val WINDSEND_DONATE_URL: String = "https://doraemonkeys.github.io/donate_page"
 
 private enum class AboutLink(val icon: String, val title: Int, val subtitle: Int, val url: String) {
-    Code("code", R.string.about_link_github_title, R.string.about_link_github_subtitle, WINDSEND_GITHUB_URL),
-    Releases("download", R.string.about_link_releases_title, R.string.about_link_releases_subtitle, WINDSEND_RELEASES_URL),
+    Code("code", R.string.about_link_github_title, R.string.about_link_github_subtitle, LENS_GITHUB_URL),
+    Releases("download", R.string.about_link_releases_title, R.string.about_link_releases_subtitle, LENS_RELEASES_URL),
     Donate("favorite", R.string.about_link_donate_title, R.string.about_link_donate_subtitle, WINDSEND_DONATE_URL),
 }
 

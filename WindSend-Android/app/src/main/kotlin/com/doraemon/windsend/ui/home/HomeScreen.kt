@@ -1,5 +1,17 @@
 package com.doraemon.windsend.ui.home
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Text
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.unit.dp
+import com.doraemon.windsend.runtime.AppGraph
+import com.doraemon.windsend.ui.device.deviceAddressLabel
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -19,11 +31,9 @@ import com.doraemon.windsend.ui.rust.HomeCommand
 import com.doraemon.windsend.ui.rust.bit
 import com.doraemon.windsend.sync.canReceiveIslandFiles
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.foundation.layout.width
 import com.doraemon.windsend.ui.rust.HomeTree
 import android.os.Build
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -35,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalDensity
 import com.doraemon.windsend.R
@@ -49,15 +60,12 @@ import com.doraemon.windsend.transfer.TransferId
 import com.doraemon.windsend.ui.feedback.ActionFeedback
 import com.doraemon.windsend.ui.theme.AppColorSeed
 
-/**
- * High-frequency primary surface modeled directly after WindSend's existing home shell:
- * TopAppBar + immediate Device List canvas (pull-to-refresh swaps clipboard) + Add Device FAB.
- *
- * Diagnostics, save-directory customization, and device configuration stay tucked behind dedicated
- * screens so low-frequency controls never crowd the primary Copy / Push / Transfer workflow.
- */
+// The main dashboard and all-devices view share one Rust action plan.
+// Permission and clipboard sessions are still owned by the original routes.
 @Composable
 internal fun HomeScreen(
+    graph: AppGraph,
+    onOpenRecent: (String?) -> Unit,
     isDarkTheme: Boolean,
     isCurrentRoute: Boolean,
     feedback: ActionFeedback?,
@@ -113,7 +121,8 @@ internal fun HomeScreen(
     var options by remember { mutableStateOf<DeviceProfile?>(null) }
     val cursor = rememberSaveable { intArrayOf(0, 0) }
     val viewport = remember(cursor) { DeviceViewport(cursor) }
-    val inTitle = devices.isNotEmpty() && homeFeedbackNeedsTitle(viewport, feedback, feedbackActions.review != null)
+    var manageDevices by rememberSaveable { mutableStateOf(false) }
+    val inTitle = manageDevices && devices.isNotEmpty() && homeFeedbackNeedsTitle(viewport, feedback, feedbackActions.review != null)
     val titleFeedback = feedback?.takeIf { inTitle }
     val count = when (deviceStoreState) {
         DeviceStoreState.Failed -> -2
@@ -203,35 +212,234 @@ internal fun HomeScreen(
     val slots = remember(devices, recipients) { TransferSlots(devices.map { it.id }, recipients) }
     val density = LocalDensity.current
     val colors = MaterialTheme.colorScheme
-    val bottom = (tree.bottom * density.density).roundToInt()
     val running = pullSyncTarget?.let { actions.runningAction(it.id) }
-    key(colors, density, resources.configuration.locales, layoutDirection) {
-        AndroidView(
-            modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
-            factory = { HomeWindow(NativeFeed(it, resources, colors), viewport) },
-            update = { window ->
-                window.bind(tree, header, isDarkTheme, menu, choices, swatches, { if (popup == menu) popup = null },
-                    feedback, feedbackActions, inTitle, run)
-                val shown = isCurrentRoute && tree.body == Body.Content
-                val host = window.content
-                val gesture = host.bind(pullSyncTarget, shown && running == null, shown && running == HomeAction.PULL_SWAP) {
-                    pullSyncTarget?.let { actions.start(it, HomeAction.PULL_SWAP) }
+    val accent = if (settings.useDynamicColor || settings.colorSeed != AppColorSeed.BASELINE)
+        colors.primary else LensBlue
+    val lens = remember(isDarkTheme, accent) { LensColors(isDarkTheme, accent) }
+    var selecting by remember { mutableStateOf(false) }
+    var receiveFrom by remember { mutableStateOf<DeviceProfile?>(null) }
+    var chosen by rememberSaveable { mutableStateOf<String?>(null) }
+    val peer = devices.firstOrNull { it.id == chosen }
+        ?: devices.firstOrNull { it.id == inboxStatus.id }
+        ?: devices.firstOrNull()
+    val row = if (peer == null) null else tree.rows[devices.indexOf(peer)]
+    val summary = if (peer == null || row == null) null else LensPeer(
+        name = peer.name,
+        address = deviceAddressLabel(resources, peer),
+        state = row.state,
+        canSend = (DeviceButton.Files to true) in row.buttons,
+        canReceive = (DeviceButton.Copy to true) in row.buttons || row.state != 0,
+        canConnect = (DeviceButton.Connect to true) in row.buttons,
+        canRetry = (DeviceButton.Retry to true) in row.buttons,
+        foreground = row.selected && !inboxStatus.background,
+    )
+    // Reset all pending UI actions when the actual peer changes, even if the
+    // replacement has the same display name. Only its ID is saveable.
+    val currentPeer by rememberUpdatedState(peer.takeIf { isCurrentRoute })
+    fun valid(device: DeviceProfile): Boolean {
+        val now = currentPeer ?: return false
+        return now == device && graph.deviceRepository.findById(device.id) == device
+    }
+    fun select(device: DeviceProfile) {
+        selecting = false
+        if (!isCurrentRoute || graph.deviceRepository.findById(device.id) != device) return
+        chosen = device.id
+        val inbox = graph.islandInbox.state.value
+        if (!inbox.background && inbox.id != device.id && device.canReceiveIslandFiles()) onInboxSelect(device.id)
+    }
+    // A saved pull target is explicit authorization for that computer only.
+    // Changing the dashboard selection must not redirect clipboard exchange.
+    val dashboardPull = pullSyncTarget?.takeIf { it.id == peer?.id }
+    val visible = isCurrentRoute && !manageDevices
+    // Both the dashboard and the advanced device menu must preserve the current
+    // background session until its owner explicitly stops it.
+    var otherOwner by remember(isCurrentRoute, inboxStatus.id, inboxStatus.background) { mutableStateOf<String?>(null) }
+    fun openSync(id: String) {
+        if (!isCurrentRoute || graph.deviceRepository.findById(id) == null) return
+        val live = graph.islandInbox.state.value
+        if (!live.background || live.id == id) onOpenClipboardSync(id)
+        else otherOwner = live.id
+    }
+    otherOwner?.let { id ->
+        ShowPrompt(resources.confirmationPrompt(
+            R.string.lens_sync_other_title, resources.getString(R.string.lens_sync_other_message),
+            R.string.lens_sync_manage, dismiss = { otherOwner = null }, owner = id,
+        ) {
+            val live = graph.islandInbox.state.value
+            if (otherOwner == id && live.background && live.id == id) openSync(id)
+            otherOwner = null
+        })
+    }
+    val sync = rememberLensSync(graph, peer, visible, ::openSync)
+    val recent = rememberLensRecent(graph.transferHistory, settings, visible)
+    val open: (LensCommand) -> Unit = command@{ cmd ->
+        if (!visible) return@command
+        when (cmd) {
+            LensCommand.Devices -> if (devices.isEmpty()) run(HomeCommand.Add) else selecting = true
+            LensCommand.Add -> run(HomeCommand.Add)
+            LensCommand.Theme -> run(HomeCommand.Brightness)
+            LensCommand.Manage -> run(HomeCommand.More)
+            LensCommand.Palette -> run(HomeCommand.Palette)
+            LensCommand.History -> run(HomeCommand.History)
+            LensCommand.Settings -> run(HomeCommand.Settings)
+            LensCommand.Reload -> run(HomeCommand.Retry)
+            LensCommand.Restore -> run(HomeCommand.Restore)
+            LensCommand.Diagnostics -> run(HomeCommand.Diagnostics)
+            else -> {
+                val target = peer?.takeIf { valid(it) } ?: return@command
+                when (cmd) {
+                    LensCommand.Options -> options = target
+                    LensCommand.Connect -> {
+                        val inbox = graph.islandInbox.state.value
+                        if (!inbox.background && (inbox.id == target.id) == row?.selected)
+                            onInboxSelect(target.id.takeUnless { it == inbox.id })
+                    }
+                    LensCommand.Retry -> if (!graph.islandInbox.state.value.background) onInboxSelect(target.id)
+                    LensCommand.Send, LensCommand.Folder -> if (summary?.canSend == true) {
+                        if (cmd == LensCommand.Folder) filePickers.pickFolder(target.id)
+                        else filePickers.pickFiles(target.id, settings.filePickerPreference)
+                    }
+                    LensCommand.Receive -> receiveFrom = target
+                    LensCommand.Background -> sync.onBackground()
+                    LensCommand.Clipboard -> sync.onClipboard()
                 }
-                host.list.bind(devices, tree, transfers, slots, bottom, shown, gesture, onCancelTransfer) { device, button, hold ->
-                    when (button) {
-                        DeviceButton.Header -> if (hold) options = device else onToggleDeviceExpanded(device.id, !device.unfolded)
-                        DeviceButton.More -> options = device
-                        DeviceButton.Compose -> onOpenTextComposer(device.id)
-                        DeviceButton.Connect -> onInboxSelect(device.id.takeUnless { inboxStatus.id == it })
-                        DeviceButton.Retry -> onInboxSelect(device.id)
-                        DeviceButton.Copy -> actions.start(device, HomeAction.COPY)
-                        DeviceButton.Push -> actions.start(device, HomeAction.PUSH)
-                        DeviceButton.Files -> if (hold) filePickers.pickFolder(device.id)
-                            else filePickers.pickFiles(device.id, settings.filePickerPreference)
+            }
+        }
+    }
+    if (manageDevices) {
+        BackHandler(isCurrentRoute && menu == null) { manageDevices = false }
+        Column(Modifier.fillMaxSize().background(colors.surface).windowInsetsPadding(WindowInsets.safeDrawing)) {
+            Text(lensText("‹  返回 Lens", "‹  Back to Lens"), color = colors.onSurface,
+                modifier = Modifier.clickable { manageDevices = false }.padding(horizontal = 20.dp, vertical = 12.dp))
+            Box(Modifier.fillMaxWidth().weight(1f)) {
+                val bottom = (tree.bottom * density.density).roundToInt()
+                key(colors, density, resources.configuration.locales, layoutDirection) {
+                    AndroidView(
+                        modifier = Modifier.fillMaxSize(),
+                        factory = { HomeWindow(NativeFeed(it, resources, colors), viewport) },
+                        update = { window ->
+                            window.bind(tree, header, isDarkTheme, menu, choices, swatches, { if (popup == menu) popup = null },
+                                feedback, feedbackActions, inTitle, run)
+                            val shown = isCurrentRoute && tree.body == Body.Content
+                            val host = window.content
+                            val gesture = host.bind(pullSyncTarget, shown && running == null, shown && running == HomeAction.PULL_SWAP) {
+                                pullSyncTarget?.let { actions.start(it, HomeAction.PULL_SWAP) }
+                            }
+                            host.list.bind(devices, tree, transfers, slots, bottom, shown, gesture, onCancelTransfer) { device, button, hold ->
+                                when (button) {
+                                    DeviceButton.Header -> if (hold) options = device else onToggleDeviceExpanded(device.id, !device.unfolded)
+                                    DeviceButton.More -> options = device
+                                    DeviceButton.Compose -> onOpenTextComposer(device.id)
+                                    DeviceButton.Connect -> onInboxSelect(device.id.takeUnless { inboxStatus.id == it })
+                                    DeviceButton.Retry -> onInboxSelect(device.id)
+                                    DeviceButton.Copy -> actions.start(device, HomeAction.COPY)
+                                    DeviceButton.Push -> actions.start(device, HomeAction.PUSH)
+                                    DeviceButton.Files -> if (hold) filePickers.pickFolder(device.id)
+                                        else filePickers.pickFiles(device.id, settings.filePickerPreference)
+                                }
+                            }
+                        },
+                    )
+                }
+            }
+        }
+    } else {
+        key(peer?.id) {
+            LensHomePage(
+                dark = isDarkTheme, body = tree.body, peer = summary, sync = sync, recent = recent, accent = accent,
+                active = visible, onCommand = open,
+                onRecent = { item ->
+                    if (visible) onOpenRecent(item.opId.takeIf { item.incoming && it.isNotBlank() })
+                },
+                transfers = {
+                    for (transfer in transfers) key(transfer.transferId) {
+                        ActiveFile(lens, transfer) { id ->
+                            if (visible && transfers.any { it.transferId == id }) onCancelTransfer(id)
+                        }
+                    }
+                },
+                feedback = {
+                    if (visible && feedback != null) ActionFeedbackBar(feedback, feedbackActions)
+                },
+                pullHost = { content ->
+                    LensPull(
+                        target = dashboardPull, enabled = visible && running == null,
+                        busy = visible && running == HomeAction.PULL_SWAP,
+                        onSwap = {
+                            if (dashboardPull != null && valid(dashboardPull))
+                                actions.start(dashboardPull, HomeAction.PULL_SWAP)
+                        }, content = content,
+                    )
+                },
+            )
+        }
+        if (visible && selecting) LensDevicePicker(
+            lens, devices, peer?.id, select = ::select,
+            edit = {
+                selecting = false
+                if (graph.deviceRepository.findById(it.id) == it) onOpenDeviceSettings(it.id)
+            },
+            add = { selecting = false; run(HomeCommand.Add) },
+            manage = { selecting = false; manageDevices = true },
+            dismiss = { selecting = false },
+        )
+        if (menu != null) {
+            val palette = menu == HomeCommand.Palette
+            val entries = if (palette) choices else buildList {
+                add(UiAction("devices", lensText("管理设备与快捷操作", "Manage devices")) {
+                    popup = null; manageDevices = true
+                })
+                add(UiAction("theme", resources.getString(R.string.home_select_color)) { run(HomeCommand.Palette) })
+                if (peer != null && row != null) {
+                    if (peer.actionPasteText) {
+                        add(UiAction("push", lensText("推送手机剪贴板", "Push phone clipboard"), row.clipboard) {
+                            popup = null
+                            if (valid(peer)) actions.start(peer, HomeAction.PUSH)
+                        })
+                    }
+                    add(UiAction("text", resources.getString(R.string.device_action_quick_text), row.clipboard) {
+                        popup = null
+                        if (valid(peer)) onOpenTextComposer(peer.id)
+                    })
+                }
+                addAll(choices)
+            }
+            LensMenu(lens, if (palette) resources.getString(R.string.home_select_color) else "Lens",
+                entries, if (palette) swatches else emptyList(), palette) { popup = null }
+        }
+        receiveFrom?.let { device ->
+            if (!visible || device != peer || row == null || summary == null) {
+                SideEffect { receiveFrom = null }
+            } else {
+                val close = { receiveFrom = null }
+                LensDialog(lens, lensText("接收文件", "Receive files"), close) {
+                    if (row.state != 0) {
+                        SheetOption(lens,
+                            if (row.connected) lensText("已连接 · " + device.name, "Connected · " + device.name)
+                            else lensText("从灵动岛接收", "Receive from Lens"),
+                            when {
+                                row.connected -> lensText("在电脑上拖入文件，选择这台手机即可。", "Drop files on Lens and choose this phone.")
+                                row.state == 4 -> lensText("其他设备正在后台互联。", "Another computer is linked.")
+                                row.state == 2 -> lensText("点此重试。请检查电脑互联及端口 6780。", "Retry. Check Lens and port 6780.")
+                                else -> lensText("连接电脑，保持应用在前台即可接收文件。", "Connect and keep Lens open to receive files.")
+                            }, Mark.Laptop, enabled = summary.canConnect || row.connected,
+                        ) {
+                            close()
+                            if (!row.connected && valid(device) && !graph.islandInbox.state.value.background)
+                                onInboxSelect(device.id)
+                        }
+                    }
+                    if (device.actionCopy) SheetOption(lens,
+                        lensText("读取电脑剪贴板", "Get from PC clipboard"),
+                        lensText("在电脑上复制文件或文本，再点此接收。", "Copy files or text on the computer first."),
+                        Mark.Clipboard, enabled = row.clipboard,
+                    ) { close(); if (valid(device)) actions.start(device, HomeAction.COPY) }
+                    SheetOption(lens, stringResource(R.string.home_menu_history), glyph = Mark.Transfer) {
+                        close(); onOpenHistory()
                     }
                 }
-            },
-        )
+            }
+        }
     }
 
     options?.let { device ->
@@ -248,7 +456,7 @@ internal fun HomeScreen(
                 onTransferMedia = { filePickers.pickVisualMedia(device.id) },
                 onPing = { actions.start(device, HomeAction.PING) },
                 onSyncClipboard = { actions.start(device, HomeAction.SWAP) },
-                onOpenClipboardSync = { onOpenClipboardSync(device.id) },
+                onOpenClipboardSync = { openSync(device.id) },
                 onEdit = { onOpenDeviceSettings(device.id) },
                 onDelete = { deletingDevice = device },
                 onDismiss = { options = null },
@@ -288,7 +496,7 @@ internal fun HomeScreen(
         })
     }
 
-    if (showAboutDialog) {
+    if (showAboutDialog && isCurrentRoute) {
         ShowPrompt(resources.aboutPrompt(
             onOpenUrl = { url ->
                 if (!FileActionLauncher.openUrl(context, url)) {

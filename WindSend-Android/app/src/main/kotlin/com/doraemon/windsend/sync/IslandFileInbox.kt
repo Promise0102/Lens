@@ -85,7 +85,7 @@ internal class IslandFileInbox(
         link = LumaDropReceiver(
             app,
             { lookup(id)?.takeIf { it.matchesDrop(next) } },
-            { report { Toast.makeText(app, "收到文件，已保存到棱光互联", Toast.LENGTH_SHORT).show() } },
+            { report { Toast.makeText(app, "收到文件，已保存到 Lens", Toast.LENGTH_SHORT).show() } },
             { ready -> report { status.value = IslandFileStatus(id, ready) } },
             { _, _ -> },
             filesOnly = true,

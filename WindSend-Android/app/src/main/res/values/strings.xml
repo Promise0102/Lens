@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">LumaLink</string>
+    <string name="app_name">Lens</string>
     <string name="common_back">Back</string>
     <string name="common_cancel">Cancel</string>
     <string name="common_close">Close</string>
@@ -80,7 +80,7 @@
     <string name="shortcut_pinned">Already on home screen</string>
     <string name="shortcut_add">Add to home screen</string>
     <string name="shortcut_pin_failed">Couldn’t add the shortcut. Check your launcher settings.</string>
-    <string name="shortcut_removed">This device is no longer paired. Create a new shortcut in WindSend.</string>
+    <string name="shortcut_removed">This device is no longer paired. Create a new shortcut in Lens.</string>
     <string name="shortcut_choose_upload">Send clipboard to…</string>
     <string name="shortcut_choose_download">Get clipboard from…</string>
     <string name="shortcut_uploading">Sending clipboard…</string>
@@ -91,13 +91,13 @@
     <string name="clipboard_unchanged">Clipboard unchanged</string>
     <string name="shortcut_upload_failed">Couldn’t send clipboard</string>
     <string name="shortcut_download_failed">Couldn’t get clipboard</string>
-    <string name="shortcut_transfer_not_started">The new transfer didn’t start. Open WindSend to check progress or cancel the current transfer.</string>
+    <string name="shortcut_transfer_not_started">The new transfer didn’t start. Open Lens to check progress or cancel the current transfer.</string>
     <string name="shortcut_notice">Clipboard and files</string>
     <string name="shortcut_background">Transfer continuing in the background</string>
-    <string name="shortcut_no_devices">Open WindSend to pair a device first.</string>
+    <string name="shortcut_no_devices">Open Lens to pair a device first.</string>
 
     <!-- Home -->
-    <string name="home_title">WindSend</string>
+    <string name="home_title">Lens</string>
     <string name="home_pull_swap">Pull to swap clipboard with %1$s</string>
     <string name="home_pull_release">Release to swap clipboard with %1$s</string>
     <string name="home_pull_swapping">Swapping clipboard with %1$s</string>
@@ -110,14 +110,14 @@
     <string name="home_menu_about">About</string>
     <string name="home_add_device">Add device</string>
     <string name="home_empty_title">No devices yet</string>
-    <string name="home_empty_body">Tap + to pair a desktop WindSend peer via LAN Quick Pair, direct IP, or manual setup.</string>
+    <string name="home_empty_body">Tap + to pair your computer using LAN Quick Pair, an IP address, or manual setup.</string>
     <string name="home_restore_from_backup">Restore from backup</string>
-    <string name="home_about_title">WindSend Native</string>
-    <string name="home_about_body">Version %1$s\nPackage: %2$s\n\nNative Kotlin client built for fast cold start, zero-copy file streaming, and structured diagnostics.</string>
+    <string name="home_about_title">Lens</string>
+    <string name="home_about_body">Version %1$s\nPackage: %2$s\n\nLens is based on the open-source WindSend Native client by doraemonkeys.</string>
     <string name="about_link_github_title">GitHub</string>
-    <string name="about_link_github_subtitle">Source code and issue tracker</string>
+    <string name="about_link_github_subtitle">Lens source code and issue tracker</string>
     <string name="about_link_releases_title">Releases</string>
-    <string name="about_link_releases_subtitle">Download latest desktop and mobile builds</string>
+    <string name="about_link_releases_subtitle">Download Lens for Windows and Android</string>
     <string name="about_link_donate_title">Donate</string>
     <string name="about_link_donate_subtitle">Support ongoing WindSend development</string>
     <string name="about_open_url_failed">No browser available to open this link</string>
@@ -203,7 +203,7 @@
     <string name="transfer_result_download_done_title">Download complete</string>
     <string name="transfer_result_upload_failed_title">Upload to %1$s failed</string>
     <string name="transfer_result_download_failed_title">Download from %1$s failed</string>
-    <string name="transfer_notification_title_generic">WindSend transfer in progress</string>
+    <string name="transfer_notification_title_generic">Lens transfer in progress</string>
     <string name="transfer_notification_uploading_to">Uploading to %1$s</string>
     <string name="transfer_notification_downloading_from">Downloading from %1$s</string>
     <plurals name="transfer_notification_cancel_count">
@@ -214,7 +214,7 @@
         <item quantity="one">%1$d active transfer</item>
         <item quantity="other">%1$d active transfers</item>
     </plurals>
-    <string name="share_select_device_title">Send with WindSend</string>
+    <string name="share_select_device_title">Send with Lens</string>
     <string name="share_target_unavailable">The selected device is unavailable. Choose another device.</string>
     <string name="share_payload_text_label">Shared text</string>
     <plurals name="share_payload_files_label">
@@ -222,8 +222,8 @@
         <item quantity="other">%1$d files</item>
     </plurals>
     <string name="share_no_devices_title">No paired devices</string>
-    <string name="share_no_devices_body">Open WindSend to pair a desktop peer before sharing.</string>
-    <string name="share_open_app">Open WindSend</string>
+    <string name="share_no_devices_body">Open Lens to pair a computer before sharing.</string>
+    <string name="share_open_app">Open Lens</string>
     <string name="share_sending_to">Sending to %1$s…</string>
     <string name="share_sending_companion_text">Sending accompanying text…</string>
     <string name="share_sent_to">Sent to %1$s</string>
@@ -268,7 +268,7 @@
     <string name="device_settings_relay_enable_subtitle">Use relay server when direct LAN is unreachable</string>
     <string name="device_settings_relay_disable_needs_host">Set a direct IP address first before disabling relay</string>
     <string name="device_settings_relay_info_title">About Relay Service</string>
-    <string name="device_settings_relay_info_body">Direct LAN is always preferred on local networks. When you switch to cellular or another network, WindSend transparently falls back to your relay server while keeping full end-to-end TLS encryption.</string>
+    <string name="device_settings_relay_info_body">Direct LAN is always preferred on local networks. When you switch to cellular or another network, Lens transparently falls back to your relay server while keeping full end-to-end TLS encryption.</string>
     <string name="device_settings_relay_force">Only use relay</string>
     <string name="device_settings_relay_force_subtitle">Skip direct LAN and always connect via relay</string>
     <string name="device_settings_relay_server">Relay server</string>
@@ -361,7 +361,7 @@
     <string name="settings_vpn_lan">Prefer bypassing VPN for LAN only</string>
     <string name="settings_vpn_relay">Prefer bypassing VPN for relay only</string>
     <string name="settings_vpn_lan_and_relay">Prefer bypassing VPN for LAN and relay</string>
-    <string name="settings_vpn_routing_hint">Applies to new connections when your VPN allows bypass. WindSend may fall back to the system network while establishing TCP. LAN includes discovery and direct connections to private IPv4 addresses on your subnet. Relay connections and DNS lookups outside the VPN may use mobile data.</string>
+    <string name="settings_vpn_routing_hint">Applies to new connections when your VPN allows bypass. Lens may fall back to the system network while establishing TCP. LAN includes discovery and direct connections to private IPv4 addresses on your subnet. Relay connections and DNS lookups outside the VPN may use mobile data.</string>
     <string name="settings_local_device_name">Local device name</string>
     <string name="settings_local_device_name_hint">Shown in desktop notifications when pushing content</string>
     <string name="settings_local_device_name_reset">Use default (%1$s)</string>
@@ -550,8 +550,8 @@
     <string name="diagnostics_refresh">Refresh events</string>
     <string name="diagnostics_clear_logs">Clear logs</string>
     <string name="diagnostics_export">Export diagnostic bundle</string>
-    <string name="diagnostics_export_subject">WindSend Diagnostics</string>
-    <string name="diagnostics_export_chooser">Export WindSend Diagnostics</string>
+    <string name="diagnostics_export_subject">Lens Diagnostics</string>
+    <string name="diagnostics_export_chooser">Export Lens Diagnostics</string>
     <string name="diagnostics_export_failed">Export failed: %1$s</string>
     <string name="diagnostics_search_placeholder">Filter by event, opId, sessionId, device, or error</string>
     <string name="diagnostics_search_clear">Clear filter</string>

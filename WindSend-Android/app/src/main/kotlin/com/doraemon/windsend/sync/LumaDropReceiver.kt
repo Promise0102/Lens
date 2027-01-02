@@ -9,6 +9,8 @@ import android.provider.MediaStore
 import android.util.AtomicFile
 import android.webkit.MimeTypeMap
 import androidx.annotation.RequiresApi
+import androidx.core.content.FileProvider
+import com.doraemon.windsend.WindSendApplication
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import java.io.*
 import java.net.InetSocketAddress
@@ -142,6 +144,11 @@ internal class LumaDropReceiver(
         private var row: Uri? = null
         private var temp: File? = null
         private var saved = ""
+        private val history = LensIncomingHistory(
+            peer.id, peer.name,
+            recorder = { (app as WindSendApplication).appGraph.transferHistory },
+            nextOperationId = { (app as WindSendApplication).appGraph.diagnostics.nextOperationId() },
+        )
 
         private fun checkRunning() {
             context.ensureActive()
@@ -176,8 +183,11 @@ internal class LumaDropReceiver(
 
         override fun begin(metadata: ByteArray) {
             val file = JSONObject(metadata.decodeToString())
+            val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.getString("extension"))
+                ?: file.getString("defaultMime")
+            history.begin(mime)
             if (Build.VERSION.SDK_INT >= 29) {
-                openShared(file)
+                openShared(file, mime)
             } else {
                 val base = app.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: File(app.filesDir, "Downloads")
                 val root = File(base, file.getString("folder"))
@@ -189,9 +199,7 @@ internal class LumaDropReceiver(
         }
 
         @RequiresApi(29)
-        private fun openShared(file: JSONObject) {
-            val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.getString("extension"))
-                ?: file.getString("defaultMime")
+        private fun openShared(file: JSONObject, mime: String) {
             val metadata = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, file.getString("name"))
                 put(MediaStore.MediaColumns.MIME_TYPE, mime)
@@ -208,6 +216,7 @@ internal class LumaDropReceiver(
         override fun write(buffer: ByteArray, count: Int) {
             checkRunning()
             checkNotNull(stream).write(buffer, 0, count)
+            history.wrote(count)
         }
 
         override fun sync() {
@@ -231,6 +240,7 @@ internal class LumaDropReceiver(
                 val publish = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
                 if (resolver.update(uri, publish, null, null) != 1) throw IOException()
                 row = null
+                history.published(saved) { uri.toString() }
             } else {
                 val staging = checkNotNull(temp)
                 val root = checkNotNull(staging.parentFile)
@@ -243,6 +253,9 @@ internal class LumaDropReceiver(
                 }
                 temp = null
                 saved = visible
+                history.published(saved) {
+                    FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", destination).toString()
+                }
             }
             return true
         }
@@ -251,6 +264,7 @@ internal class LumaDropReceiver(
 
         override fun finish(abort: Boolean, disconnect: Boolean) {
             if (abort) {
+                history.abort()
                 runCatching { stream?.close() }
                 row?.let { runCatching { app.contentResolver.delete(it, null, null) } }
                 runCatching { temp?.delete() }

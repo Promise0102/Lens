@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">棱光互联</string>
+    <string name="app_name">Lens</string>
     <string name="common_back">返回</string>
     <string name="common_cancel">取消</string>
     <string name="common_close">关闭</string>
@@ -78,7 +78,7 @@
     <string name="shortcut_pinned">已添加到桌面</string>
     <string name="shortcut_add">添加到桌面</string>
     <string name="shortcut_pin_failed">无法添加快捷方式，请检查桌面设置。</string>
-    <string name="shortcut_removed">该设备已移除，请在 WindSend 中重新创建快捷方式。</string>
+    <string name="shortcut_removed">该设备已移除，请在 Lens 中重新创建快捷方式。</string>
     <string name="shortcut_choose_upload">推送到哪台设备？</string>
     <string name="shortcut_choose_download">从哪台设备获取剪贴板？</string>
     <string name="shortcut_uploading">正在推送剪贴板…</string>
@@ -89,13 +89,13 @@
     <string name="clipboard_unchanged">剪贴板内容未改变</string>
     <string name="shortcut_upload_failed">推送失败</string>
     <string name="shortcut_download_failed">获取失败</string>
-    <string name="shortcut_transfer_not_started">本次传输未开始。可打开 WindSend 查看进度或取消当前传输。</string>
+    <string name="shortcut_transfer_not_started">本次传输未开始。可打开 Lens 查看进度或取消当前传输。</string>
     <string name="shortcut_notice">接收结果</string>
     <string name="shortcut_background">传输已转入后台</string>
-    <string name="shortcut_no_devices">请先打开 WindSend 配对设备。</string>
+    <string name="shortcut_no_devices">请先打开 Lens 配对设备。</string>
 
     <!-- Home -->
-    <string name="home_title">风传</string>
+    <string name="home_title">Lens</string>
     <string name="home_pull_swap">下拉交换剪贴板 · %1$s</string>
     <string name="home_pull_release">松开交换剪贴板 · %1$s</string>
     <string name="home_pull_swapping">正在交换剪贴板 · %1$s</string>
@@ -108,14 +108,14 @@
     <string name="home_menu_about">关于</string>
     <string name="home_add_device">添加设备</string>
     <string name="home_empty_title">暂无设备</string>
-    <string name="home_empty_body">点击右下角 +，通过局域网自动发现、指定地址或手动配置配对桌面端 WindSend。</string>
+    <string name="home_empty_body">点击 +，通过局域网自动发现、指定地址或手动配置与电脑配对。</string>
     <string name="home_restore_from_backup">从备份恢复</string>
-    <string name="home_about_title">WindSend 原生版</string>
-    <string name="home_about_body">版本 %1$s\n包名：%2$s\n\n面向极速冷启、零拷贝直读传输与结构化可观测性打造的原生 Kotlin 客户端。</string>
+    <string name="home_about_title">Lens</string>
+    <string name="home_about_body">版本 %1$s\n包名：%2$s\n\nLens 基于 doraemonkeys 开源的 WindSend 原生版开发。</string>
     <string name="about_link_github_title">GitHub</string>
-    <string name="about_link_github_subtitle">开源仓库与问题反馈</string>
+    <string name="about_link_github_subtitle">Lens 开源仓库与问题反馈</string>
     <string name="about_link_releases_title">Releases</string>
-    <string name="about_link_releases_subtitle">下载最新版桌面端与移动端</string>
+    <string name="about_link_releases_subtitle">下载 Lens 桌面端与移动端</string>
     <string name="about_link_donate_title">赞助支持</string>
     <string name="about_link_donate_subtitle">支持 WindSend 持续开发</string>
     <string name="about_open_url_failed">未找到可打开此链接的浏览器</string>
@@ -199,7 +199,7 @@
     <string name="transfer_result_download_done_title">下载完成</string>
     <string name="transfer_result_upload_failed_title">上传到 %1$s 失败</string>
     <string name="transfer_result_download_failed_title">从 %1$s 下载失败</string>
-    <string name="transfer_notification_title_generic">WindSend 正在传输</string>
+    <string name="transfer_notification_title_generic">Lens 正在传输</string>
     <string name="transfer_notification_uploading_to">正在上传到 %1$s</string>
     <string name="transfer_notification_downloading_from">正在从 %1$s 下载</string>
     <plurals name="transfer_notification_cancel_count">
@@ -215,8 +215,8 @@
         <item quantity="other">%1$d 个文件</item>
     </plurals>
     <string name="share_no_devices_title">尚未配对设备</string>
-    <string name="share_no_devices_body">请先打开 WindSend 配对桌面端设备，然后再分享发送。</string>
-    <string name="share_open_app">打开 WindSend</string>
+    <string name="share_no_devices_body">请先打开 Lens 与电脑配对，然后再分享发送。</string>
+    <string name="share_open_app">打开 Lens</string>
     <string name="share_sending_to">正在发送到 %1$s…</string>
     <string name="share_sending_companion_text">正在发送附带文本…</string>
     <string name="share_sent_to">已发送到 %1$s</string>
@@ -531,8 +531,8 @@
     <string name="diagnostics_refresh">刷新事件</string>
     <string name="diagnostics_clear_logs">清空日志</string>
     <string name="diagnostics_export">导出诊断包</string>
-    <string name="diagnostics_export_subject">WindSend 诊断日志</string>
-    <string name="diagnostics_export_chooser">导出 WindSend 诊断日志</string>
+    <string name="diagnostics_export_subject">Lens 诊断日志</string>
+    <string name="diagnostics_export_chooser">导出 Lens 诊断日志</string>
     <string name="diagnostics_export_failed">导出失败：%1$s</string>
     <string name="diagnostics_search_placeholder">按事件、opId、sessionId、设备或错误筛选</string>
     <string name="diagnostics_search_clear">清除筛选</string>

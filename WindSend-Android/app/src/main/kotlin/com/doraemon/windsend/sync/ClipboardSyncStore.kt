@@ -53,6 +53,11 @@ internal class ClipboardSyncStore(
     fun visibleController(id: String): ClipboardSyncController? =
         owner?.takeIf { it.deviceId == id && destinationNow?.placement == SyncPlacement.CURRENT }?.controller
 
+    /** A read-only lookup for the home indicators. Never creates or resumes a visit. */
+    @Synchronized
+    fun retainedController(id: String): ClipboardSyncController? =
+        owner?.takeIf { it.deviceId == id }?.controller
+
     @Synchronized
     fun releaseLink(controller: ClipboardSyncController) {
         controller.endBackground()

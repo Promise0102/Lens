@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="lens_sync_pause_title">暂停剪贴板同步？</string>
+    <string name="lens_sync_pause_message">后台互联也会关闭，手机将停止在后台接收这台电脑的文件和提醒。可在同步页重新开启。</string>
+    <string name="lens_sync_pause">暂停同步</string>
+    <string name="lens_sync_stop_title">关闭后台互联？</string>
+    <string name="lens_sync_stop_message">离开同步页后，剪贴板将停止同步。手机也会停止在后台接收文件和电脑提醒。</string>
+    <string name="lens_sync_stop">关闭互联</string>
+    <string name="lens_sync_other_title">另一台电脑正在后台互联</string>
+    <string name="lens_sync_other_message">同一时间只能与一台电脑后台互联。要切换电脑，请先在同步页关闭当前连接。</string>
+    <string name="lens_sync_manage">管理当前连接</string>
+</resources>

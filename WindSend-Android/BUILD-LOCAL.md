@@ -1,4 +1,4 @@
-# 棱光互联 Android 构建说明
+# Lens Android 构建说明
 
 本地修改基于 [WindSend v1.8.1](https://github.com/doraemonkeys/WindSend/tree/v1.8.1/android) 原生 Kotlin 版，使用该版本的 app、core、buildSrc 和 Gradle 脚本。上游提交为 4a2780b8a870b8861e05d3af867b845d518333ac，许可文本保留于 LICENSE。编译包使用 cn.lumadesk.windsend，和 WindSend 官方包可独立安装。代码命名空间沿用 com.doraemon.windsend。
 
@@ -40,6 +40,12 @@ javac -encoding UTF-8 -d $test ../simulation/android-clip/DropProtocol.java
 java -Xcheck:jni "-Djava.library.path=$test\debug" -cp $test com.doraemon.windsend.sync.DropProtocol
 ```
 
+## 手机首页
+
+手机端从 1.8.3 起显示为 Lens。首页、设备选择和底部导航使用 Compose，在宽屏上并排显示连接状态与传输操作。按钮和面板用缓存渐变绘制玻璃边缘。光学背景的深浅色 PNG 随源码提供，常规构建无需 Node.js。如需重新生成，在装有 `@resvg/resvg-js` 2.6.2 的环境中运行 `node tools/render-lens-optics.cjs`。
+
+点设备名可切换电脑，长按设备名可打开快捷操作。长按「发送文件」可选择文件夹。点击右上角的亮度图标切换深浅色，长按可选择主题色。「最近传输」从已有历史中显示最近两条文件记录，不显示剪贴板文本。选择「全部」查看传输历史。
+
 ## 构建
 
 在本项目根目录执行以下命令。源码包不包括设备数据、账号信息、签名密钥、工具链和 Gradle 缓存。
@@ -48,7 +54,7 @@ java -Xcheck:jni "-Djava.library.path=$test\debug" -cp $test com.doraemon.windse
 .\Build-Android.ps1
 ~~~
 
-本地文件位于 dist\LumaLink-1.8.2-Android.apk。脚本先执行 release 构建，再签名并核验签名、ZIP 对齐和应用包名，不会安装或连接手机。要只生成未签名包可传入 -Unsigned，依赖已缓存时可传入 -Offline。
+本地文件位于 dist\Lens-1.8.3-Android.apk。脚本先执行 release 构建，再签名并核验签名、ZIP 对齐和应用包名，不会安装或连接手机。要只生成未签名包可传入 -Unsigned，依赖已缓存时可传入 -Offline。
 
 ## 签名与升级
 
@@ -56,6 +62,6 @@ java -Xcheck:jni "-Djava.library.path=$test\debug" -cp $test com.doraemon.windse
 
 ## 灵动岛接收
 
-手机端版本为 1.8.2，versionCode 为 1080201。升级需使用相同的签名。新版 Lens 与手机端均升级后，打开棱光互联即可让已配对电脑显示这台手机。只保存一台电脑时自动连接，多台电脑时在相应设备卡点「连接」。前台连接仅传文件，支持暂停和重试，不会读取剪贴板或接收电脑提醒。离开 App 会结束前台连接，请在传输完成前保持应用可见。若需要保持后台接收文件和任务提醒，仍须主动开启「后台互联」。手机和电脑需要通过可信 IPv4 私网直连，允许 TCP 6780。风传原有的快速配对与手机向电脑传输仍使用其设备设置中的端口。
+Lens 手机端版本为 1.8.3，versionCode 为 1080202。升级时沿用原包名和签名。在电脑上开启互联，在手机上打开 Lens，连接成功后电脑端即可显示这台手机。只保存一台电脑时自动连接，多台电脑时点设备名选择目标。前台连接仅传文件，支持暂停和重试，不会读取剪贴板或接收电脑提醒。离开 App 会结束前台连接，请在传输完成前保持应用可见。若需要保持后台接收文件和任务提醒，仍须主动开启「后台互联」。手机和电脑需要通过可信 IPv4 私网直连，允许 TCP 6780。快速配对与手机向电脑传输仍使用设备设置中的端口。
 
 只编译可用 -Unsigned，可用 -GradleHome 指定已有 Gradle 缓存的绝对目录。用 :app:testDebugUnitTest --tests com.doraemon.windsend.sync.IslandTargetTest 可运行配对选择与连接范围的合成单元测试。

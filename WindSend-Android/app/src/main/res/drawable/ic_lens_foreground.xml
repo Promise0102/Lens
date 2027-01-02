@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Scale the desktop L about its centre to fit the 66 dp adaptive icon safe zone. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="256"
+    android:viewportHeight="256">
+    <group
+        android:scaleX="0.68"
+        android:scaleY="0.68"
+        android:translateX="43"
+        android:translateY="43">
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M43,169 L86,69 Q89,62 97,59 L145,41 L96,151 Q93,158 87,161 L50,178 Q39,183 43,169Z" />
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M57,195 L115,166 Q124,161 134,161 H202 Q214,161 208,172 L195,198 Q192,205 182,205 H60 Q44,205 57,195Z" />
+    </group>
+</vector>
