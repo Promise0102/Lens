@@ -2,7 +2,7 @@
 
 ## 1.1.7.26 发行版构建前检查
 
-本版更新了 Dock 托盘面板和灵动岛的渲染策略。请同时构建主程序与玻璃组件，打包时使用同一输出目录。棱光互联的 Android 版本为 1.8.2，版本代码为 1080201。请用原应用签名构建手机端以保留配对。桌面端和手机端使用同一版本的定向投送协议。风传本身保持上游版本。
+本版更新了 Dock 托盘面板和灵动岛的渲染策略。请同时构建主程序与玻璃组件，打包时使用同一输出目录。Windows 1.1.7.26 随附棱光互联 1.8.2。当前安卓源码单独发布为 Lens 1.8.4，版本代码为 1080203。请用原应用签名构建手机端以保留配对。桌面端和手机端使用同一版本的定向投送协议。风传本身保持上游版本。
 
 模拟验证可用 simulation/link-host/run.ps1、simulation/link-host/receive.ps1、simulation/island-link/run.ps1、simulation/paste-popup/preview.ps1 和 simulation/drop-interop/run.ps1。运行 `.\simulation\paste-popup\worker.ps1` 可编译并执行快捷键和浮窗工作线程测试，不访问系统剪贴板。
 
@@ -58,6 +58,8 @@ cargo fetch --manifest-path rust/Cargo.toml --locked --target x86_64-pc-windows-
 .\LumaDrop\build.ps1
 .\WindSend-Android\Build-Android.ps1
 ```
+
+安卓构建默认生成 `WindSend-Android/dist/Lens-1.8.4-Android.apk`。若要复现 Windows 1.1.7.26 的完整发行包，请使用 [v1.1.7.26 标签](https://github.com/Promise0102/Lens/tree/v1.1.7.26) 的源码和随附的 1.8.2 APK。两个版本的文件名和校验值不同。
 
 WindSend 官方 Rust 版的文件和校验值见 third-party/WindSend-1.8.1/SOURCES.md。打包脚本仅复制其中明确列出的程序、图标和许可。正式包不含个人签名密钥、设备凭据、日志、聊天记录或模拟数据目录。Windows 的互联入口与灵动岛均保留原生执行路径。触发后只向用户指定的手机在线连接传输已明确拖入的本地文件，手机不能请求任意电脑路径。
 

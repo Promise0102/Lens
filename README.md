@@ -19,10 +19,12 @@
 | :--- | :--- | :--- |
 | Windows x64 | **[Lens 1.1.7.26 安装包 ↗](https://github.com/Promise0102/Lens/releases/download/v1.1.7.26/Lens-1.1.7.26-Setup-x64.exe)** | 推荐首次安装或升级。更新时选择原目录 |
 | Windows x64 | **[Lens 1.1.7.26 免安装版 ↗](https://github.com/Promise0102/Lens/releases/download/v1.1.7.26/Lens-1.1.7.26-Windows-x64.zip)** | 完整解压到可写目录，双击 `Lens.exe` |
-| Android 8.0+ | **[棱光互联 1.8.2 APK ↗](https://github.com/Promise0102/Lens/releases/download/v1.1.7.26/LumaLink-1.8.2-Android.apk)** | 文件互传、剪贴板同步和手机提醒。电脑端也已附带这份 APK |
+| Android 8.0+ | **[Lens 1.8.4 APK ↗](https://github.com/Promise0102/Lens/releases/download/android-v1.8.4/Lens-1.8.4-Android.apk)** | 文件互传、剪贴板同步和手机提醒。[安卓更新说明与校验值](https://github.com/Promise0102/Lens/releases/tag/android-v1.8.4) |
 
 > [!IMPORTANT]
-> 升级前请完成文件传输，从托盘退出旧版 Lens，备份安装目录中的 `Data` 和 `Link`。Windows 安装器未做代码签名，可对照 [SHA-256 校验值](https://github.com/Promise0102/Lens/releases/download/v1.1.7.26/SHA256SUMS.txt) 核对下载文件。已安装棱光互联 1.8.2 的手机无需重复更新。
+> 升级前请完成文件传输，从托盘退出旧版 Lens，备份安装目录中的 `Data` 和 `Link`。Windows 安装器未做代码签名，可对照 [SHA-256 校验值](https://github.com/Promise0102/Lens/releases/download/v1.1.7.26/SHA256SUMS.txt) 核对下载文件。
+>
+> Windows 1.1.7.26 随附的手机安装包仍为 1.8.2。要使用新界面和底部滑动导航，请下载上方的 Lens 1.8.4 APK，直接覆盖安装即可，无需先卸载。
 
 ## 这版有什么变化
 
@@ -80,11 +82,11 @@
 
 ## 从电脑发到手机
 
-1. 在安卓手机安装 **棱光互联**。也可以从电脑端的 `Link/Android` 文件夹取得 APK。
+1. 在安卓手机安装 **[Lens 1.8.4](https://github.com/Promise0102/Lens/releases/download/android-v1.8.4/Lens-1.8.4-Android.apk)**。已配对的手机可点首页的设备名切换电脑。
 2. 两端接入同一个可信局域网。电脑开启 **互联**，右键风传托盘图标选择 **快速配对**，手机上添加电脑。
 3. 文件拖到灵动岛，**左侧松手暂存，右侧松手选择手机**。从手机发回电脑的文件，在「互联 → 接收文件夹」中查看或更改保存位置。
 
-只需收文件时，保持手机应用在前台即可。需要持续同步时，在手机设备菜单中打开「连续剪贴板同步」和「后台互联」。后台读取能力取决于手机系统授权。[配对、跨网连接与后台限制 →](使用说明.md#手机互联)
+只需收文件时，保持手机应用在前台即可。需要持续同步时，点手机首页的「共享剪贴板」进入同步页，按提示开启「后台互联」。后台读取能力取决于手机系统授权。[配对、跨网连接与后台限制 →](使用说明.md#手机互联)
 
 <details>
 <summary><strong>隐私与兼容性</strong></summary>
