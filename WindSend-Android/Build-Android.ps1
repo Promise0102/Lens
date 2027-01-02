@@ -31,7 +31,7 @@ $bin=Split-Path (Get-Command javac.exe -ErrorAction Stop).Source
 $java=Join-Path $bin 'java.exe'
 $identity=Join-Path $env:LOCALAPPDATA 'LumaDeskSigning\WindSend-Android'
 $stage=Join-Path $base 'app\build\outputs\apk\release\app-release-unsigned.apk'
-if(!$OutputPath){$OutputPath=Join-Path $base 'dist\Lens-1.8.3-Android.apk'}
+if(!$OutputPath){$OutputPath=Join-Path $base 'dist\Lens-1.8.4-Android.apk'}
 $OutputPath=[IO.Path]::GetFullPath($OutputPath)
 if([IO.Path]::GetExtension($OutputPath) -ne '.apk' -or $OutputPath -eq $stage){throw 'Choose a separate APK output.'}
 $old=@{}

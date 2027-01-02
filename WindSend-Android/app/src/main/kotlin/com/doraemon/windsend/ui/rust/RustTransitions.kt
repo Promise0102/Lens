@@ -1,6 +1,11 @@
 package com.doraemon.windsend.ui.rust
 
 import android.animation.ValueAnimator
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.fillMaxSize
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -30,44 +35,94 @@ internal suspend fun playRustMotion(from: Float, to: Float, track: Int, update: 
     } while (track == 9 || sample != to)
 }
 
-private class Committed<T>(var value: T)
+private class Committed<T>(var value: T, var slide: TabSlide<T>? = null)
 
-// Keep at most one outgoing screen. A new query on the same screen keeps
-// its state provider; a rapid Back reuses the still-mounted keyed screen.
+// Translate the whole strip together. If a tap interrupts a slide, start from
+// the visible fractions of the two pages instead of jumping to either end.
+private class TabSlide<T>(val pages: Map<T, Float>, val distance: Float) {
+    val travel = Animatable(0f)
+}
+
+private fun <T : Any> nextSlide(
+    last: Committed<T>, target: T, key: (T) -> String, tabIndex: ((T) -> Int?)?,
+): TabSlide<T>? {
+    val from = tabIndex?.invoke(last.value) ?: return null
+    val to = tabIndex(target) ?: return null
+    if (from == to) return null
+    val old = last.slide
+    val pages = linkedMapOf<T, Float>()
+    if (old != null) {
+        val travel = old.travel.value
+        for ((page, start) in old.pages) {
+            val offset = start - travel
+            if (abs(offset) < 1f) pages[if (key(page) == key(last.value)) last.value else page] = offset
+        }
+    }
+    if (pages.isEmpty()) pages[last.value] = 0f
+    val returning = pages.keys.firstOrNull { key(it) == key(target) }
+    val distance = returning?.let(pages::remove)
+        ?: if (to > from) pages.values.max() + 1f else pages.values.min() - 1f
+    pages[target] = distance
+    return TabSlide(pages, distance)
+}
+
+// Keep one outgoing screen for ordinary navigation. Interrupted three-tab
+// gestures can briefly retain both visible pages until the new one slides in.
 @Composable
 internal fun <T : Any> RustTransition(
     target: T,
     stateKey: (T) -> String,
     depth: ((T) -> Int)? = null,
+    tabIndex: ((T) -> Int?)? = null,
     content: @Composable (T) -> Unit,
 ) {
     val committed = remember { Committed(target) }
     val id = stateKey(target)
     val exiting = remember(id) { mutableStateOf(committed.value.takeUnless { stateKey(it) == id }) }
     val previous = exiting.value
-    SideEffect { committed.value = target }
+    var motion by remember(id) { mutableStateOf(nextSlide(committed, target, stateKey, tabIndex)) }
+    val slide = motion
+    SideEffect {
+        committed.value = target
+        committed.slide = slide
+    }
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val direction = remember(id, rtl) {
-        if (previous == null || depth == null) null
+        if (previous == null || depth == null || slide != null) null
         else intArrayOf(depth(previous), depth(target), rtl.bit()).also { RustUi.place(5, 1f, it) }
     }
-    RustBox {
-        for (screen in listOfNotNull(previous, target)) key(stateKey(screen)) {
-            val current = stateKey(screen) == id
-            val progress = rustMotion(if (current) 1f else 0f, track = 11,
-                initial = if (previous == null || !current) 1f else 0f)
-            if (!current) LaunchedEffect(id) {
-                snapshotFlow { progress.value }.first { it == 0f }
-                exiting.value = null
-            }
-            if (current || progress.value > 0f) {
-                RustBox(Modifier.inactiveDuringExit(current).graphicsLayer {
+    if (slide != null) LaunchedEffect(slide) {
+        slide.travel.animateTo(slide.distance, tween(280))
+        motion = null
+        exiting.value = null
+    }
+    val pages = slide?.pages ?: listOfNotNull(previous, target).associateWith { 0f }
+    RustBox(Modifier.clipToBounds()) {
+        for ((page, start) in pages) key(stateKey(page)) {
+            val current = stateKey(page) == id
+            val layer = if (slide != null) {
+                Modifier.fillMaxSize().graphicsLayer {
+                    val dx = (start - slide.travel.value) * size.width
+                    translationX = (if (rtl) -dx else dx).roundToInt().toFloat()
+                }
+            } else {
+                val progress = rustMotion(if (current) 1f else 0f, track = 11,
+                    initial = if (previous == null || !current) 1f else 0f)
+                if (!current) LaunchedEffect(id) {
+                    snapshotFlow { progress.value }.first { it == 0f }
+                    exiting.value = null
+                }
+                Modifier.graphicsLayer {
                     alpha = RustUi.motion(22, progress.value, 0f, 0f)
                     if (direction != null) {
                         translationX = RustUi.motion(23, progress.value, size.width,
                             direction[if (current) 0 else 1].toFloat())
                     }
-                }) { content(screen) }
+                }
+            }
+            RustBox(Modifier.inactiveDuringExit(current).then(layer)) {
+                // An incoming request may have been consumed without changing the page key.
+                content(if (current) target else page)
             }
         }
     }

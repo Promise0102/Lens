@@ -10,6 +10,9 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.layout.layout
+import kotlin.math.roundToInt
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -72,15 +75,14 @@ internal fun LensHomePage(
 ) {
     val c = remember(dark, accent) { LensColors(dark, accent) }
     val click: (LensCommand) -> Unit = { if (active) onCommand(it) }
-    Box(Modifier.fillMaxSize().lensField(c).windowInsetsPadding(WindowInsets.safeDrawing)) {
+    Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val wide = maxWidth >= 620.dp && (maxHeight < 820.dp || maxWidth > maxHeight)
             val portraitTablet = maxWidth >= 600.dp && !wide
-            val short = maxHeight < 680.dp
+            val short = maxHeight < 606.dp
             val height = maxHeight
             val width = maxWidth
             val margin = if (maxWidth < 355.dp) 15.dp else 20.dp
-            val nav = if (short) 62.dp else 74.dp
             val top = if (short) 49.dp else 62.dp
             val scroll = rememberScrollState()
             Column(Modifier.widthIn(max = 1080.dp).fillMaxSize().align(Alignment.TopCenter)) {
@@ -112,10 +114,10 @@ internal fun LensHomePage(
                                 if (body == Body.Content && peer != null) {
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                         LensActionButton(c, true, Mark.Send, lensText("发送文件", "Send files"),
-                                            enabled = active && peer.canSend, held = { click(LensCommand.Folder) },
+                                            enabled = peer.canSend, held = { click(LensCommand.Folder) },
                                             tap = { click(LensCommand.Send) })
                                         LensActionButton(c, false, Mark.Receive, lensText("接收文件", "Receive files"),
-                                            enabled = active && peer.canReceive, tap = { click(LensCommand.Receive) })
+                                            enabled = peer.canReceive, tap = { click(LensCommand.Receive) })
                                     }
                                     transfers()
                                     Spacer(Modifier.height(if (short) 10.dp else 15.dp))
@@ -133,7 +135,7 @@ internal fun LensHomePage(
                             }
                         }
                         if (wide && body == Body.Content) {
-                            Row(content.heightIn(min = (height - top - nav).coerceAtLeast(0.dp)).padding(vertical = 12.dp),
+                            Row(content.heightIn(min = (height - top).coerceAtLeast(0.dp)).padding(vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically) {
                                 Box(Modifier.weight(.95f)) { left() }
                                 Box(Modifier.weight(1.05f)) { right() }
@@ -148,31 +150,53 @@ internal fun LensHomePage(
                     }
                     Box(Modifier.align(Alignment.BottomCenter)) { feedback() }
                 }
-                LensNavigation(c, LensCommand.Devices, short, margin, click)
             }
         }
     }
 }
 
+// These indices describe physical neighbours independently of the route back stack.
+internal val LensCommand.tabIndex: Int
+    get() = when (this) {
+        LensCommand.Devices -> 0
+        LensCommand.History -> 1
+        LensCommand.Settings -> 2
+        else -> error("Not a primary destination: $this")
+    }
+
 @Composable
 internal fun LensNavigation(
     c: LensColors, selected: LensCommand, compact: Boolean, margin: Dp, select: (LensCommand) -> Unit,
 ) {
+    val position = animateFloatAsState(
+        targetValue = selected.tabIndex.toFloat(), animationSpec = tween(280), label = "Lens tab position",
+    )
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        Row(
+        Box(
             Modifier.widthIn(max = 500.dp).fillMaxWidth().heightIn(min = if (compact) 62.dp else 74.dp)
                 .padding(horizontal = margin, vertical = 4.dp).lensGlass(c, 34.dp, LensGlass.Floating)
                 .padding(4.dp),
-            verticalAlignment = Alignment.CenterVertically,
         ) {
-            LensTab(c, Mark.Laptop, lensText("设备", "Devices"), selected == LensCommand.Devices, compact) {
-                select(LensCommand.Devices)
-            }
-            LensTab(c, Mark.Transfer, lensText("传输", "Transfers"), selected == LensCommand.History, compact) {
-                select(LensCommand.History)
-            }
-            LensTab(c, Mark.Settings, lensText("设置", "Settings"), selected == LensCommand.Settings, compact) {
-                select(LensCommand.Settings)
+            // Read animated state during placement only. Keep the glass surface cached while it
+            // travels, including on interrupted taps, split-screen resize and RTL layouts.
+            Box(Modifier.matchParentSize().layout { child, bounds ->
+                val width = bounds.maxWidth
+                val cell = (width / 3f).roundToInt()
+                val indicator = child.measure(Constraints.fixed(cell, bounds.maxHeight))
+                layout(width, bounds.maxHeight) {
+                    indicator.placeRelative(((width - cell) * position.value / 2f).roundToInt(), 0)
+                }
+            }.lensGlass(c, 32.dp, LensGlass.Selected))
+            Row(Modifier.fillMaxWidth().selectableGroup(), verticalAlignment = Alignment.CenterVertically) {
+                LensTab(c, Mark.Laptop, lensText("设备", "Devices"), selected == LensCommand.Devices, compact) {
+                    select(LensCommand.Devices)
+                }
+                LensTab(c, Mark.Transfer, lensText("传输", "Transfers"), selected == LensCommand.History, compact) {
+                    select(LensCommand.History)
+                }
+                LensTab(c, Mark.Settings, lensText("设置", "Settings"), selected == LensCommand.Settings, compact) {
+                    select(LensCommand.Settings)
+                }
             }
         }
     }
@@ -399,13 +423,13 @@ private fun RecentFiles(
 private fun RowScope.LensTab(
     c: LensColors, icon: Mark, title: String, selected: Boolean, compact: Boolean, tap: () -> Unit,
 ) {
-    val tint = if (selected) c.ink else c.secondary
-    Column(Modifier.weight(1f).heightIn(min = if (compact) 46.dp else 58.dp).then(
-        if (selected) Modifier.lensGlass(c, 32.dp, LensGlass.Selected) else Modifier.clip(CircleShape))
-        .selectable(selected, role = Role.Tab, onClick = tap),
+    val tint by animateColorAsState(if (selected) c.ink else c.secondary, tween(180), label = "Tab ink")
+    val stroke by animateFloatAsState(if (selected) 1.95f else 1.65f, tween(180), label = "Tab stroke")
+    Column(Modifier.weight(1f).heightIn(min = if (compact) 46.dp else 58.dp).clip(CircleShape)
+        .selectable(selected, interactionSource = null, indication = null, role = Role.Tab, onClick = tap),
         verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-        Glyph(icon, tint, if (compact) 20.dp else 23.dp, if (selected) 1.95f else 1.65f)
+        Glyph(icon, tint, if (compact) 20.dp else 23.dp, stroke)
         Text(title, fontSize = 12.sp, lineHeight = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium, color = tint)
+            fontWeight = FontWeight.Medium, color = tint)
     }
 }

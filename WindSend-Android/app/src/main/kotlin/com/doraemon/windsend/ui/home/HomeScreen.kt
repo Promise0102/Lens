@@ -65,6 +65,10 @@ import com.doraemon.windsend.ui.theme.AppColorSeed
 @Composable
 internal fun HomeScreen(
     graph: AppGraph,
+    manageDevices: Boolean,
+    onManageDevices: (Boolean) -> Unit,
+    requestDevices: Boolean,
+    onDevicesRequested: () -> Unit,
     onOpenRecent: (String?) -> Unit,
     isDarkTheme: Boolean,
     isCurrentRoute: Boolean,
@@ -121,7 +125,6 @@ internal fun HomeScreen(
     var options by remember { mutableStateOf<DeviceProfile?>(null) }
     val cursor = rememberSaveable { intArrayOf(0, 0) }
     val viewport = remember(cursor) { DeviceViewport(cursor) }
-    var manageDevices by rememberSaveable { mutableStateOf(false) }
     val inTitle = manageDevices && devices.isNotEmpty() && homeFeedbackNeedsTitle(viewport, feedback, feedbackActions.review != null)
     val titleFeedback = feedback?.takeIf { inTitle }
     val count = when (deviceStoreState) {
@@ -271,7 +274,8 @@ internal fun HomeScreen(
         })
     }
     val sync = rememberLensSync(graph, peer, visible, ::openSync)
-    val recent = rememberLensRecent(graph.transferHistory, settings, visible)
+    // Keep the file rows intact for the short time that Home is sliding out.
+    val recent = rememberLensRecent(graph.transferHistory, settings, !manageDevices)
     val open: (LensCommand) -> Unit = command@{ cmd ->
         if (!visible) return@command
         when (cmd) {
@@ -306,11 +310,17 @@ internal fun HomeScreen(
             }
         }
     }
+    if (requestDevices && visible) {
+        androidx.compose.runtime.LaunchedEffect(Unit) {
+            onDevicesRequested()
+            open(LensCommand.Devices)
+        }
+    }
     if (manageDevices) {
-        BackHandler(isCurrentRoute && menu == null) { manageDevices = false }
+        BackHandler(isCurrentRoute && menu == null) { onManageDevices(false) }
         Column(Modifier.fillMaxSize().background(colors.surface).windowInsetsPadding(WindowInsets.safeDrawing)) {
             Text(lensText("‹  返回 Lens", "‹  Back to Lens"), color = colors.onSurface,
-                modifier = Modifier.clickable { manageDevices = false }.padding(horizontal = 20.dp, vertical = 12.dp))
+                modifier = Modifier.clickable { onManageDevices(false) }.padding(horizontal = 20.dp, vertical = 12.dp))
             Box(Modifier.fillMaxWidth().weight(1f)) {
                 val bottom = (tree.bottom * density.density).roundToInt()
                 key(colors, density, resources.configuration.locales, layoutDirection) {
@@ -380,14 +390,14 @@ internal fun HomeScreen(
                 if (graph.deviceRepository.findById(it.id) == it) onOpenDeviceSettings(it.id)
             },
             add = { selecting = false; run(HomeCommand.Add) },
-            manage = { selecting = false; manageDevices = true },
+            manage = { selecting = false; onManageDevices(true) },
             dismiss = { selecting = false },
         )
         if (menu != null) {
             val palette = menu == HomeCommand.Palette
             val entries = if (palette) choices else buildList {
                 add(UiAction("devices", lensText("管理设备与快捷操作", "Manage devices")) {
-                    popup = null; manageDevices = true
+                    popup = null; onManageDevices(true)
                 })
                 add(UiAction("theme", resources.getString(R.string.home_select_color)) { run(HomeCommand.Palette) })
                 if (peer != null && row != null) {
